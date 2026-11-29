@@ -4076,6 +4076,77 @@ def main():
         C_Container, GameTooltip, C_Timer, ns.Bank.Items, ns.Bank.DepositItems = unpack(saved, 1, 5)
       end)() end
 
+      do (function() -- Trade: place every stack (6-slot cap); credit only a completed trade; rows refresh tooltip.
+        local saved = { C_Container, GameTooltip, TradeFrame, GetTradePlayerItemInfo, GetTradePlayerItemLink,
+          ClickTradeButton, ERR_TRADE_COMPLETE, ns.Mail.KeyForName, ns.Mail.ItemsFor, ns.Requests.OnItemSent }
+        local bagItems = { { 2592, 20 }, { 2592, 20 }, { 2592, 5 }, { 2589, 1 }, { 2589, 1 }, { 2589, 1 }, { 2589, 1 } }
+        local cursor, slots = nil, {}
+        C_Container = {
+          GetContainerNumSlots = function(bag) return bag == 0 and #bagItems or 0 end,
+          GetContainerItemInfo = function(bag, slot)
+            local b = bag == 0 and bagItems[slot]
+            if b and b[2] > 0 then return { itemID = b[1], stackCount = b[2] } end
+          end,
+          PickupContainerItem = function(_, slot) cursor = { bagItems[slot][1], bagItems[slot][2] } bagItems[slot][2] = 0 end,
+          SplitContainerItem = function(_, slot, n) cursor = { bagItems[slot][1], n } bagItems[slot][2] = bagItems[slot][2] - n end,
+        }
+        GetTradePlayerItemInfo = function(i) if slots[i] then return "Item", 134400, slots[i][2] end end
+        GetTradePlayerItemLink = function(i) return slots[i] and ("item:" .. slots[i][1]) end
+        ClickTradeButton = function(i) slots[i], cursor = cursor, nil end
+        TradeFrame = MockWidget()
+        local tt, spy = __TooltipSpy()
+        tt.SetOwner = function(_, o) spy.owner = o end
+        GameTooltip = tt
+        local list = { { item = 2592, n = 45, inBags = 45, inBank = 0 } }
+        ns.Mail.KeyForName = function() return "Vez-Realm" end
+        ns.Mail.ItemsFor = function() return list end
+        local credited = {}
+        ns.Requests.OnItemSent = function(to, item, qty) credited[#credited + 1] = to .. ":" .. item .. "x" .. qty end
+        ERR_TRADE_COMPLETE = "Trade complete."
+        f.onEvent(f, "TRADE_SHOW")
+        assert(spy.owner, "trade test setup: row hovered")
+        spy.items = {}
+        ns.Trade.UpdatePanel()
+        assert(#spy.items == 0, "trade rows: unchanged row keeps its tooltip")
+        spy.owner.scripts.OnClick(spy.owner)
+        local placed = 0
+        for i = 1, 6 do if slots[i] then placed = placed + slots[i][2] end end
+        assert(placed == 45, "trade: row click places every stack needed, placed " .. placed)
+        list = { { item = 2589, n = 4, inBags = 4, inBank = 0 } }
+        ComradeCraftTradeButton.scripts.OnClick(ComradeCraftTradeButton)
+        local used = 0
+        for i = 1, 7 do if slots[i] then used = used + 1 end end
+        assert(used == 6 and not slots[7], "trade: Place stops at the 6 trade slots, used " .. used)
+        f.onEvent(f, "TRADE_PLAYER_ITEM_CHANGED")
+        f.onEvent(f, "TRADE_ACCEPT_UPDATE", 1, 1)
+        f.onEvent(f, "TRADE_CLOSED")
+        assert(#credited == 0, "trade: not credited before the trade-complete message")
+        f.onEvent(f, "UI_INFO_MESSAGE", 0, "Trade complete.")
+        assert(#credited == 2, "trade: credited on trade complete, got " .. #credited)
+        credited = {}
+        f.onEvent(f, "TRADE_SHOW")
+        f.onEvent(f, "TRADE_PLAYER_ITEM_CHANGED")
+        f.onEvent(f, "TRADE_ACCEPT_UPDATE", 1, 1)
+        f.onEvent(f, "TRADE_CLOSED")
+        f.onEvent(f, "TRADE_SHOW") -- the trade failed: no complete message came
+        f.onEvent(f, "UI_INFO_MESSAGE", 0, "Trade complete.")
+        assert(#credited == 0, "trade: failed double-accept not credited")
+        f.onEvent(f, "TRADE_PLAYER_ITEM_CHANGED")
+        f.onEvent(f, "TRADE_ACCEPT_UPDATE", 1, 1)
+        f.onEvent(f, "UI_INFO_MESSAGE", 0, "Trade complete.")
+        f.onEvent(f, "TRADE_CLOSED")
+        f.onEvent(f, "TRADE_CLOSED")
+        assert(#credited == 2, "trade: message before close credits once, got " .. #credited)
+        credited, ERR_TRADE_COMPLETE = {}, nil
+        f.onEvent(f, "TRADE_SHOW")
+        f.onEvent(f, "TRADE_PLAYER_ITEM_CHANGED")
+        f.onEvent(f, "TRADE_ACCEPT_UPDATE", 1, 1)
+        f.onEvent(f, "TRADE_CLOSED")
+        assert(#credited == 2, "trade: no trade-complete constant falls back to crediting on close")
+        C_Container, GameTooltip, TradeFrame, GetTradePlayerItemInfo, GetTradePlayerItemLink,
+          ClickTradeButton, ERR_TRADE_COMPLETE, ns.Mail.KeyForName, ns.Mail.ItemsFor, ns.Requests.OnItemSent = unpack(saved, 1, 10)
+      end)() end
+
       -- Log: commands and their output are kept, colors stripped; errors logged then re-raised.
       local log = ComradeCraftDB.log
       local joined = table.concat(log, " / ")

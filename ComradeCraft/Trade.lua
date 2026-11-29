@@ -10,6 +10,8 @@ ns.Trade = Trade
 local PANEL_W, MAX_ROWS, MAX_SLOTS = 248, 6, 6
 local isOpen, dismissed, partnerKey = false, false, nil
 local tradeSnap, bothAccepted, castDuringTrade = nil, false, {}
+local pendingCredit, completeSeen = nil, false -- credit sent items only once the trade completed
+local STEP_DELAY = 0.25 -- seconds between placements, so the bag slot locks
 
 local function NotifyBags()
   if ns.Bags and ns.Bags.Refresh then ns.Bags.Refresh() end
@@ -61,42 +63,51 @@ local function FreeTradeSlot()
   end
 end
 
--- Places one item stack (or split) into the next free trade slot. Never accepts trade.
-function Trade.PlaceItem(item, n)
-  if not isOpen or (InCombatLockdown and InCombatLockdown()) then return false end
+-- Paced placement queue: one bag stack (or split) per step into the next free trade slot.
+local queue, running = {}, false
+local function ResetQueue() queue, running = {}, false end
+
+local function Step()
+  local job = queue[1]
+  if not job or not isOpen or (InCombatLockdown and InCombatLockdown()) then return ResetQueue() end
   local slotIdx = FreeTradeSlot()
   if not slotIdx then
     ns.Print(L["Trade window is full (%d slots)."]:format(MAX_SLOTS))
-    return false
+    return ResetQueue()
   end
-  local bag, slot, stack = FindInBags(item)
-  if not bag then return false end
-  local take = math.min(n or stack, stack)
-  if take < stack and C_Container.SplitContainerItem then
-    C_Container.SplitContainerItem(bag, slot, take)
-  elseif C_Container.PickupContainerItem then
-    C_Container.PickupContainerItem(bag, slot)
+  local bag, slot, stack = FindInBags(job.item)
+  if bag then
+    local take = math.min(job.n, stack)
+    if take < stack and C_Container.SplitContainerItem then
+      C_Container.SplitContainerItem(bag, slot, take)
+    elseif C_Container.PickupContainerItem then
+      C_Container.PickupContainerItem(bag, slot)
+    end
+    if ClickTradeButton then ClickTradeButton(slotIdx) end
+    if CursorHasItem and CursorHasItem() and ClearCursor then ClearCursor() end
+    job.n = job.n - take
   end
-  if ClickTradeButton then ClickTradeButton(slotIdx) end
-  if CursorHasItem and CursorHasItem() and ClearCursor then ClearCursor() end
+  if not bag or job.n <= 0 then table.remove(queue, 1) end
+  if #queue == 0 then return ResetQueue() end
+  if C_Timer and C_Timer.After then C_Timer.After(STEP_DELAY, Step) else ResetQueue() end
+end
+
+-- Queues `n` of `item` (several bag stacks if needed) for the trade window. Never accepts trade.
+function Trade.PlaceItem(item, n)
+  if not isOpen or (InCombatLockdown and InCombatLockdown()) or not (n and n > 0) then return false end
+  for _, job in ipairs(queue) do if job.item == item then return true end end -- already queued
+  queue[#queue + 1] = { item = item, n = n }
+  if not running then
+    running = true
+    Step()
+  end
   return true
 end
 
 function Trade.PlaceAll()
   if not (isOpen and partnerKey and ns.Mail) then return end
-  local items = ns.Mail.ItemsFor(partnerKey)
-  local delay = 0
-  for _, it in ipairs(items) do
-    local qty = it.inBags or 0
-    if qty > 0 then
-      local item = it.item
-      if C_Timer and delay > 0 then
-        C_Timer.After(delay, function() Trade.PlaceItem(item, qty) end)
-      else
-        if not Trade.PlaceItem(item, qty) then break end
-      end
-      delay = delay + 0.25
-    end
+  for _, it in ipairs(ns.Mail.ItemsFor(partnerKey)) do
+    if (it.inBags or 0) > 0 then Trade.PlaceItem(it.item, it.inBags) end
   end
 end
 
@@ -222,18 +233,15 @@ function Trade.UpdatePanel()
   end
   local chars = ns.AllChars()
   panel.sub:SetText(L["For %s"]:format(ns.ClassColored(partnerKey, chars[partnerKey] and chars[partnerKey].class)))
-  for _, r in ipairs(rows) do
-    r:Hide()
-    r.itemID, r.qtyNum, r.enchantSpell = nil, nil, nil
-  end
-  local y, bagReady, rIdx = -48, 0, 0
+  local y, bagReady, rIdx = -48, 0, 0 -- rows stay shown across redraws; the unused tail is hidden below
   for _, er in ipairs(enchants) do
     if rIdx >= MAX_ROWS then break end
     rIdx = rIdx + 1
     local r = rows[rIdx]
     if not r then r = CreateRow(panel) rows[rIdx] = r end
     local ico = (C_Spell and C_Spell.GetSpellTexture and C_Spell.GetSpellTexture(er.spell)) or 136244
-    r.enchantSpell = er.spell
+    local changed = r.mode ~= "enchant" or r.enchantSpell ~= er.spell
+    r.mode, r.enchantSpell, r.itemID, r.qtyNum = "enchant", er.spell, nil, nil
     r:ClearAllPoints()
     r:SetPoint("TOPLEFT", 10, y)
     r.icon:SetTexture(ico)
@@ -243,6 +251,7 @@ function Trade.UpdatePanel()
     r.qty:SetText("|cff40ff40" .. L["Enchant"] .. "|r")
     r.sub:SetText(L["Click to open recipe (trade slot 7)"])
     r:Show()
+    if changed and GameTooltip and GameTooltip:IsOwned(r) then r:GetScript("OnEnter")(r) end
     y = y - 30
   end
   for i = 1, #items do
@@ -255,7 +264,8 @@ function Trade.UpdatePanel()
     local inBags, inBank = it.inBags or 0, it.inBank or 0
     local bankOnly = inBags == 0
     if not bankOnly then bagReady = bagReady + 1 end
-    r.itemID, r.qtyNum = it.item, inBags
+    local changed = r.mode ~= "item" or r.itemID ~= it.item
+    r.mode, r.itemID, r.qtyNum, r.enchantSpell = "item", it.item, inBags, false
     r:ClearAllPoints()
     r:SetPoint("TOPLEFT", 10, y)
     r.icon:SetTexture(icon)
@@ -266,7 +276,12 @@ function Trade.UpdatePanel()
     r.qty:SetText(bankOnly and ("|cff888888x%d (%s)|r"):format(inBank, L["in bank"]) or ("|cffffd100x" .. inBags .. "|r"))
     r.sub:SetText(ItemReason(it))
     r:Show()
+    if changed and GameTooltip and GameTooltip:IsOwned(r) then r:GetScript("OnEnter")(r) end
     y = y - 30
+  end
+  for i = rIdx + 1, #rows do
+    rows[i]:Hide()
+    rows[i].mode, rows[i].itemID, rows[i].qtyNum, rows[i].enchantSpell = nil, nil, nil, nil
   end
   if #items > 0 then
     button:SetEnabled(bagReady > 0)
@@ -300,6 +315,8 @@ end
 
 ns.On("TRADE_SHOW", function()
   isOpen, dismissed, tradeSnap, bothAccepted, castDuringTrade = true, false, nil, false, {}
+  pendingCredit, completeSeen = nil, false
+  ResetQueue()
   local name = ns.UnitFullName and ns.UnitFullName("NPC") or (UnitName and UnitName("NPC"))
   if name and (issecretvalue and issecretvalue(name)) then name = nil end
   partnerKey = name and ns.Mail and ns.Mail.KeyForName(name) or nil
@@ -317,20 +334,40 @@ ns.On("TRADE_ACCEPT_UPDATE", function(playerAccepted, targetAccepted)
     bothAccepted = (playerAccepted == 1 and targetAccepted == 1)
   end
 end)
-ns.On("TRADE_CLOSED", function()
-  if bothAccepted and partnerKey and ns.Requests then
-    if tradeSnap and ns.Requests.OnItemSent then
-      for itemID, qty in pairs(tradeSnap) do ns.Requests.OnItemSent(partnerKey, itemID, qty) end
-    end
-    for _, er in ipairs(Trade.EnchantRequestsFor(partnerKey)) do
-      if castDuringTrade[er.spell] then
-        ns.Requests.Set(er.id, "done")
-        if ns.PlaySound then ns.PlaySound("shipped") end
-      end
+local function Credit(rec)
+  if rec.snap and ns.Requests.OnItemSent then
+    for itemID, qty in pairs(rec.snap) do ns.Requests.OnItemSent(rec.partner, itemID, qty) end
+  end
+  for _, er in ipairs(Trade.EnchantRequestsFor(rec.partner)) do
+    if rec.casts[er.spell] then
+      ns.Requests.Set(er.id, "done")
+      if ns.PlaySound then ns.PlaySound("shipped") end
     end
   end
+end
+
+-- Both accepting is not completion (full bags, Escape): wait for ERR_TRADE_COMPLETE, which may
+-- arrive before or after TRADE_CLOSED. Without that global string, credit on close as before.
+ns.On("TRADE_CLOSED", function()
+  if partnerKey and ns.Requests then
+    local rec = { partner = partnerKey, snap = tradeSnap, casts = castDuringTrade }
+    if completeSeen or (bothAccepted and not ERR_TRADE_COMPLETE) then Credit(rec)
+    elseif bothAccepted then pendingCredit = rec end
+  end
   isOpen, partnerKey, tradeSnap, bothAccepted, castDuringTrade = false, nil, nil, false, {}
+  completeSeen = false
+  ResetQueue()
   if panel then panel:Hide() end
   NotifyBags()
+end)
+ns.On("UI_INFO_MESSAGE", function(a, b)
+  if not ERR_TRADE_COMPLETE or (a ~= ERR_TRADE_COMPLETE and b ~= ERR_TRADE_COMPLETE) then return end
+  if pendingCredit then
+    local rec = pendingCredit
+    pendingCredit = nil
+    Credit(rec)
+  elseif isOpen then
+    completeSeen = true
+  end
 end)
 ns.On("BAG_UPDATE_DELAYED", function() if isOpen then Trade.UpdatePanel() end end)
