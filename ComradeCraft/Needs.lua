@@ -875,8 +875,9 @@ end
 -- Shared bank alts never reserve materials for leveling: all of their stock is group surplus.
 -- Deducts consumed stock across multiple professions on the same character so shared mats
 -- (e.g. Tailoring + First Aid cloth, Blacksmithing + Engineering bars) are never double-counted.
--- Gold a route costs: mats at their value plus recipes to learn.
-local function RouteCost(gross, plan, known)
+-- Gold a route costs: mats at their value plus recipes to learn, minus what its crafts sell back
+-- in "profit" mode. all: every recipe the character knows (any profession: Mining smelts too).
+function ns.RouteNetCost(gross, plan, all, mode)
   local v = 0
   for item, k in pairs(gross or {}) do v = v + k * (ns.ItemValue(item) or 0) end
   local seen = {}
@@ -884,11 +885,12 @@ local function RouteCost(gross, plan, known)
     local spells = { st.spell }
     for x in pairs(st.subs or {}) do spells[#spells + 1] = x end
     for _, s in ipairs(spells) do
-      if not known[s] and not seen[s] then
+      if not all[s] and not seen[s] then
         seen[s] = true
         v = v + (ns.RecipeLearnCost and ns.RecipeLearnCost(s) or 0)
       end
     end
+    if mode == "profit" then v = v - (st.back or 0) end
   end
   return v
 end
@@ -920,7 +922,7 @@ function ns.QuestAlternatives(p, target, known, all, owned, learnable, mode, sto
     local uses = false
     for _, st in ipairs(p2) do if st.spell == a.spell or (st.subs and st.subs[a.spell]) then uses = true end end
     if uses and r2 >= base.reached then
-      local save = base.cost - RouteCost(g2, p2, known)
+      local save = base.cost - ns.RouteNetCost(g2, p2, all or known, mode)
       if save >= math.max(10000, base.cost * 0.05) then
         out[#out + 1] = { spell = a.spell, quest = a.quest, save = save }
       end
@@ -935,11 +937,7 @@ end
 -- few: retry without each (dearest per point first) and keep a cheaper route that reaches as far.
 local MAX_DROP_TRIES = 6
 function ns.DropCostlyBuys(rank, target, known, all, owned, learnable, mode, stock, breaks, gross, reached, plan, info)
-  local function Cost(g, pl)
-    local v = RouteCost(g, pl, known)
-    if mode == "profit" then for _, st in ipairs(pl) do v = v - (st.back or 0) end end
-    return v
-  end
+  local function Cost(g, pl) return ns.RouteNetCost(g, pl, all or known, mode) end
   local cost, tried, tries, dropped = Cost(gross, plan), {}, 0, nil
   while tries < MAX_DROP_TRIES do
     local pts, cands = {}, {}
@@ -1073,7 +1071,7 @@ function ns.UpdateNeeds(c)
     end
     local oGross, oReached, _, oInfo = ns.ComputeNeeds(p.rank, target, known, all, remOwned, learnable, other, remStock, breaks)
     local alternatives = ns.QuestAlternatives(p, target, known, all, remOwned, learnable, mode, remStock, breaks,
-      { reached = reached, cost = RouteCost(gross, plan, known) })
+      { reached = reached, cost = ns.RouteNetCost(gross, plan, all, mode) })
     -- Other route's missing mats, against what is left before this route takes its share
     -- (no Lesser/Greater conversion: close enough for the comparison).
     ns.resaleCtx = nil

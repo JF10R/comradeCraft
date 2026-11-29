@@ -3866,6 +3866,33 @@ def main():
         ns.resaleCtx = nil
         ns.Calibration = oCal
         ns.Recipes[998731], ns.Recipes[998732] = nil, nil
+        -- Route cost: a sub's recipe known in another profession (Mining smelt) costs nothing.
+        ns.RecipeLearnCost = function(s) return s == 998742 and 500 or nil end
+        local rp = { { spell = 998741, from = 1, to = 2, subs = { [998742] = 1 }, back = 70 } }
+        assert(ns.RouteNetCost({}, rp, { [998741] = true, [998742] = true }, "cheap") == 0
+          and ns.RouteNetCost({}, rp, { [998741] = true }, "cheap") == 500
+          and ns.RouteNetCost({}, rp, { [998741] = true }, "profit") == 430, "route cost: all professions' recipes known")
+        -- Quest alternative in "profit": dearer mats but a product that sells back more.
+        local lib = LibStub("LibProfessionDB-1.0")
+        local oSrc = lib.GetRecipeSources
+        ns.Recipes[998751] = { 197, 20, 40, 1, 998752, 1, { 998753, 1 } }
+        ns.Recipes[998754] = { 197, 20, 40, 1, 998755, 1, { 998756, 1 } }
+        ns.InvalidateProducers()
+        ns.ItemPrices[998755] = { 10000, 0 }
+        lib.GetRecipeSources = function(self, spell)
+          if spell == 998754 then return { quest = { { id = 321 } } } end
+          return oSrc(self, spell)
+        end
+        ns.PriceSource = function(i) return ({ [998753] = 2000, [998756] = 5000 })[i] end
+        ns.RecipeLearnCost = function() return nil end
+        local qk = { [998751] = true }
+        local qg, qr, qp = ns.ComputeNeeds(1, 10, qk, qk, {}, {}, "profit")
+        local qa = ns.QuestAlternatives({ skillLine = 197, rank = 1, max = 75 }, 10, qk, qk, {}, {}, "profit", nil, nil,
+          { reached = qr, cost = ns.RouteNetCost(qg, qp, qk, "profit") })
+        assert(qa and qa[1].spell == 998754 and qa[1].save > 50000, "quest alternative: profit compared net of resale")
+        lib.GetRecipeSources = oSrc
+        ns.Recipes[998751], ns.Recipes[998754] = nil, nil
+        ns.InvalidateProducers()
         ns.PriceSource = oPS
         ns.ItemPrices, ns.RecipeLearnCost, ns.resaleCtx = oIP, oLC, oCtx
       end)() end
