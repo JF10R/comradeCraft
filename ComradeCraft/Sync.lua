@@ -16,6 +16,8 @@ local HELLO_DEBOUNCE = 60   -- seconds between a local meta change and the next 
 local STOCK_DEBOUNCE = 15   -- seconds between a stock-only change and a lightweight Stock Delta ("S")
 local REPLY_COOLDOWN = 30   -- seconds between two HELLO replies to the same peer
 local MAX_CHARS, MAX_PROFS, MAX_RECIPES, MAX_ITEMS, MAX_FARM, MAX_TRANSIT = 50, 20, 3000, 2000, 40, 30
+local MAX_SKEW = 86400                    -- a remote `updated` later than now + 1 day is rejected
+local MAX_STUBS, STUB_TTL = 50, 30 * 86400 -- players not in the group: name and last seen only
 
 local Sync = {}
 ns.Sync = Sync
@@ -97,6 +99,7 @@ function Sync.CleanSummary(s)
   if type(s) ~= "table" then return nil end
   local out = { u = Num(s.u, 0, 2 ^ 31) or 0, cl = Class(s.cl), lv = Num(s.lv, 1, 200),
     sp = Str(s.sp, 40), ba = s.ba and true or nil, p = {} }
+  if out.u > time() + MAX_SKEW then return nil end
   local n = 0
   for line, x in pairs(type(s.p) == "table" and s.p or {}) do
     line = Num(line, 1, 2 ^ 24)
@@ -119,6 +122,8 @@ function Sync.CleanRecord(r)
     specOverride = Str(r.specOverride, 24), bankAlt = r.bankAlt and true or nil,
     route = r.route == "profit" and "profit" or nil,
     professions = {}, known = {}, bags = {}, equipped = {} }
+  if out.updated > time() + MAX_SKEW then return nil end -- would freeze the owner's real updates
+  local reserved = type(r.reserved) == "table" and r.reserved or {}
   -- Planned skill per profession: { [skillLine] = target }.
   local nt = 0
   for line, t in pairs(type(r.targets) == "table" and r.targets or {}) do
@@ -161,7 +166,7 @@ function Sync.CleanRecord(r)
   local items = 0
   for item, count in pairs(type(r.owned) == "table" and r.owned or {}) do
     item, count = Num(item, 1, 2 ^ 31), Num(count, 1, 1000000)
-    if item and count and (out.bankAlt or ns.ItemPrices[item] or (r.reserved and r.reserved[item])) and items < MAX_ITEMS then
+    if item and count and (out.bankAlt or ns.ItemPrices[item] or reserved[item]) and items < MAX_ITEMS then
       out.bags[item] = count
       items = items + 1
     end
@@ -230,7 +235,7 @@ function Sync.CleanRecord(r)
   out.wishlist = #wl > 0 and wl or nil
   -- Reserved items tagged by this character for a specific group member (max 40).
   local res, nr = {}, 0
-  for item, rv in pairs(type(r.reserved) == "table" and r.reserved or {}) do
+  for item, rv in pairs(reserved) do
     item = Num(item, 1, 2 ^ 31)
     if item and type(rv) == "table" and nr < MAX_FARM then
       local to, qty = Str(rv.t or rv.to, 80), Num(rv.q or rv.qty, 1, 1000000)
@@ -409,10 +414,22 @@ end
 -- Transport -------------------------------------------------------------------------------
 
 local queue = {}       -- messages waiting for the player to leave an instance
+local queued = {}      -- [QueueKey] = index in queue: a newer message replaces the waiting one
 local whispered = {}   -- [name] = time, to hide "No player named X" after our whispers
 
 local function Blocked()
   return IsInInstance and (IsInInstance()) and true or false
+end
+
+-- Type + target, plus what tells two messages of a type apart (record key, request id, keys asked).
+local function QueueKey(msg, dist, target)
+  local parts = { tostring(msg.t), dist or "", target or "", tostring(msg.key or ""), tostring(msg.orig or ""),
+    tostring(msg.rid or (type(msg.q) == "table" and msg.q.rid) or "") }
+  for _, k in ipairs(type(msg.k) == "table" and msg.k or {}) do parts[#parts + 1] = tostring(k) end
+  for _, rk in ipairs(type(msg.rk) == "table" and msg.rk or {}) do
+    if type(rk) == "table" then parts[#parts + 1] = tostring(rk.p) .. ">" .. tostring(rk.k) end
+  end
+  return table.concat(parts, "|")
 end
 
 -- Overridable for tests: sends an encoded string.
@@ -423,7 +440,9 @@ end
 
 function Sync.Send(msg, dist, target)
   if Blocked() then
-    queue[#queue + 1] = { msg = msg, dist = dist, target = target }
+    local qk = QueueKey(msg, dist, target)
+    local i = queued[qk] or #queue + 1
+    queue[i], queued[qk] = { msg = msg, dist = dist, target = target }, i
     return
   end
   local text = Sync.Encode(msg)
@@ -435,7 +454,7 @@ end
 function Sync.Flush()
   if Blocked() or #queue == 0 then return end
   local pending = queue
-  queue = {}
+  queue, queued = {}, {}
   for _, q in ipairs(pending) do Sync.Send(q.msg, q.dist, q.target) end
 end
 Sync.QueueSize = function() return #queue end
@@ -491,7 +510,7 @@ local function IsLocalChar(db, key, rec)
   end
   local meKey = ns.CharKey and ns.CharKey()
   if meKey and meKey ~= "" then
-    local _, pCls = UnitClass and UnitClass("player")
+    local pCls = UnitClass and select(2, UnitClass("player")) -- the class token (2nd value)
     if ns.IsSameChar and ns.IsSameChar(key, meKey, probe, pCls and { class = pCls } or nil) then return true end
   end
   return false
@@ -535,7 +554,7 @@ local function RequestChanged(id, meshTable)
       if origPeer and origPeer.included and type(cmap) == "table" then
         for key, ts in pairs(cmap) do
           key = Str(key, 80)
-          ts = Num(ts, 1, 2 ^ 31)
+          ts = Num(ts, 1, time() + MAX_SKEW)
           local have = key and db.remote[key]
           if key and ts and not IsLocalChar(db, key) and (not have or (have.updated or 0) < ts) and #rkeys < MAX_CHARS then
             rkeys[#rkeys + 1] = { p = origId, k = key }
@@ -733,6 +752,56 @@ function Sync.SenderAllowed(db, id, peer, sender)
   return false
 end
 
+-- Players not in the group are stubs (name, last seen): at most MAX_STUBS, none older than STUB_TTL.
+function Sync.PrunePeers()
+  local db, now, stubs = DB(), time(), {}
+  for id, p in pairs(db.peers) do
+    if not p.included then
+      if now - (p.seen or 0) > STUB_TTL then db.peers[id] = nil else stubs[#stubs + 1] = id end
+    end
+  end
+  if #stubs <= MAX_STUBS then return end
+  table.sort(stubs, function(a, b) -- "wants to join" kept longest, then the most recently seen
+    local pa, pb = db.peers[a], db.peers[b]
+    if (pa.asked and 1 or 0) ~= (pb.asked and 1 or 0) then return not pa.asked end
+    return (pa.seen or 0) < (pb.seen or 0)
+  end)
+  for i = 1, #stubs - MAX_STUBS do db.peers[stubs[i]] = nil end
+end
+
+-- A received record's needs are computed at once (one record); the group-wide refreshes
+-- (alerts, bags, farm tracker, window) run once, 0.5 s after a burst of messages.
+local refreshQueued, recsChanged = false, false
+local function FlushRefresh()
+  refreshQueued = false
+  if recsChanged then
+    recsChanged = false
+    if ns.Alerts then ns.Alerts.CheckUpgrades() end
+    if ns.Bags and ns.Bags.Refresh then ns.Bags.Refresh() end
+    if ns.RefreshFarm then ns.RefreshFarm() end
+  end
+  if ns.RefreshWindow then ns.RefreshWindow() end
+end
+Sync.FlushRefresh = FlushRefresh
+local function RefreshSoon(rec)
+  if rec then
+    ns.UpdateNeeds(rec)
+    if ns.ClearGiveCache then ns.ClearGiveCache() end
+    recsChanged = true
+  end
+  if refreshQueued then return end
+  refreshQueued = true
+  if C_Timer then C_Timer.After(0.5, FlushRefresh) else FlushRefresh() end
+end
+
+local function Invalidate() if ns.InvalidateAllChars then ns.InvalidateAllChars() end end
+
+local function OwnedKeys(db, ownerId)
+  local n = 0
+  for _, rec in pairs(db.remote) do if rec.peer == ownerId then n = n + 1 end end
+  return n
+end
+
 function Sync.OnMessage(text, dist, sender)
   if not ComradeCraftDB then return end
   sender = Ambiguate and Ambiguate(sender or "", "none") or sender
@@ -743,7 +812,8 @@ function Sync.OnMessage(text, dist, sender)
   local id = Str(msg.id, 32)
   if not id or id == db.accountId then return end
   local peer = db.peers[id]
-  if not peer then
+  local isNew = not peer
+  if isNew then
     peer = { included = false, chars = {} }
     db.peers[id] = peer
   end
@@ -753,7 +823,7 @@ function Sync.OnMessage(text, dist, sender)
     if peer.included and not (peer.refusedAlts and peer.refusedAlts[sender]) and peer.pendingAlt ~= sender then
       peer.pendingAlt = sender
       ns.Print(ns.L["%s says it is a character of %s: accept or refuse it in Manage group."]:format(sender, tostring(peer.name)))
-      if ns.RefreshWindow then ns.RefreshWindow() end
+      RefreshSoon()
     end
     -- The directory answer is guild-public and goes to the server-given sender: id not needed.
     if msg.t == "P" and ns.Directory then ns.Directory.OnPing(sender, dist) end
@@ -761,6 +831,7 @@ function Sync.OnMessage(text, dist, sender)
   end
   peer.names[sender] = true
   peer.name, peer.seen = sender, time()
+  if isNew then Sync.PrunePeers() end
   -- Craft requests: whatever they have not acknowledged yet goes out now that they are online.
   if peer.included and ns.Requests then ns.Requests.OnPeerSeen(id) end
 
@@ -787,14 +858,16 @@ function Sync.OnMessage(text, dist, sender)
         n = n + 1
       end
     end
-    peer.chars = chars
-    peer.skillups = Sync.CleanSkillups(msg.sk)
     local low, shortLow = sender:lower(), (sender:match("^[^-]+") or sender):lower()
     if db.pendingAdd[low] or db.pendingAdd[shortLow] or (Sync.pendingAdd and (Sync.pendingAdd[low] or Sync.pendingAdd[shortLow])) then
       db.pendingAdd[low], db.pendingAdd[shortLow] = nil, nil
       if Sync.pendingAdd then Sync.pendingAdd[low], Sync.pendingAdd[shortLow] = nil, nil end
       peer.included = true
     end
+    -- Character data only from players in the group; others stay a stub (name, last seen).
+    if not peer.included then chars = {} end
+    peer.chars = chars
+    peer.skillups = peer.included and Sync.CleanSkillups(msg.sk) or nil
     -- They added us (only added players get HELLOs). Not added back: shown as "wants to
     -- join" + toast so you can accept on the spot. Added: answer once, then fetch changes.
     if not peer.included then
@@ -838,9 +911,11 @@ function Sync.OnMessage(text, dist, sender)
     for key, rec in pairs(db.remote) do
       if rec.peer == id and not chars[key] then db.remote[key] = nil end
     end
+    Invalidate()
   elseif msg.t == "F" then
+    -- Shared game data, accepted from any guildmate; ForeverDB keeps one store per sender.
     if (peer.included or dist == "GUILD") and ns.ForeverDB and ns.ForeverDB.OnRemote then
-      ns.ForeverDB.OnRemote(id, msg)
+      ns.ForeverDB.OnRemote(id, msg, sender)
     end
   elseif msg.t == "R" then
     if not peer.included then
@@ -886,16 +961,13 @@ function Sync.OnMessage(text, dist, sender)
           have.wishlist = clean.wishlist
           have.reserved = clean.reserved
           have.inTransit = clean.inTransit
-          ns.UpdateNeeds(have)
+          RefreshSoon(have)
           if clean.inTransit then
             for _, tr in ipairs(clean.inTransit) do
               local tc = db.chars[tr.to] or db.remote[tr.to]
-              if tc then ns.UpdateNeeds(tc) end
+              if tc then RefreshSoon(tc) end
             end
           end
-          if ns.ClearGiveCache then ns.ClearGiveCache() end
-          if ns.Bags and ns.Bags.Refresh then ns.Bags.Refresh() end
-          if ns.RefreshFarm then ns.RefreshFarm() end
         end
       elseif peer.name then
         -- We don't have the base record yet: request the full record once.
@@ -907,23 +979,24 @@ function Sync.OnMessage(text, dist, sender)
     local origId = msg.orig and Str(msg.orig, 32) or nil
     local ownerId = origId or id
     local ownerPeer = db.peers[ownerId]
-    if peer.included and ownerPeer and ownerPeer.included and key then
+    local have = key and db.remote[key]
+    -- A key stays with its owner; a direct record only for a character the sender announced.
+    local mayStore = (not have or have.peer == ownerId) and (origId or (peer.chars and peer.chars[key]))
+    if peer.included and ownerPeer and ownerPeer.included and key and mayStore then
       local rec = Sync.CleanRecord(msg.rec)
-      if rec and not IsLocalChar(db, key, rec) then
-        local have = db.remote[key]
+      if rec and not IsLocalChar(db, key, rec) and (have or OwnedKeys(db, ownerId) < MAX_CHARS) then
         if not origId or not have or (have.updated or 0) < (rec.updated or 0) then
           rec.peer = ownerId
           if origId then rec.relayedBy = id end
           rec.localTargets = have and have.localTargets -- your kit target survives their updates
           db.remote[key] = rec
-          ns.UpdateNeeds(rec)
-          if ns.Alerts then ns.Alerts.CheckUpgrades() end
-          if ns.Bags and ns.Bags.Refresh then ns.Bags.Refresh() end
+          Invalidate()
+          RefreshSoon(rec)
         end
       end
     end
   end
-  if ns.RefreshWindow then ns.RefreshWindow() end
+  RefreshSoon()
 end
 
 -- Group membership ------------------------------------------------------------------------
@@ -932,6 +1005,7 @@ function Sync.Include(id)
   local peer = DB().peers[id]
   if not peer then return end
   peer.included, peer.asked = true, nil
+  Invalidate()
   if peer.name then Sync.Send(Sync.Hello(), "WHISPER", peer.name) end
   RequestChanged(id)
   if ns.RefreshWindow then ns.RefreshWindow() end
@@ -942,9 +1016,13 @@ function Sync.Exclude(id)
   local peer = db.peers[id]
   if not peer then return end
   peer.included = false
+  peer.chars, peer.skillups = {}, nil
   for key, rec in pairs(db.remote) do
     if rec.peer == id then db.remote[key] = nil end
   end
+  Invalidate()
+  -- A HELLO listing no character: their client drops the ones we shared (r = no reply wanted).
+  if peer.name then Sync.Send({ t = "H", v = PROTO, id = db.accountId, r = true, c = {} }, "WHISPER", peer.name) end
   if ns.RefreshWindow then ns.RefreshWindow() end
 end
 
@@ -970,6 +1048,7 @@ end
 function Sync.ForgetPeer(id)
   Sync.Exclude(id)
   DB().peers[id] = nil
+  if ns.ForeverDB and ns.ForeverDB.ForgetPeer then ns.ForeverDB.ForgetPeer(id) end
   if ns.RefreshWindow then ns.RefreshWindow() end
 end
 
@@ -1076,7 +1155,7 @@ function Sync.QuickAddCandidates()
       local unit = prefix .. i
       if UnitExists and UnitExists(unit) and (not UnitIsConnected or UnitIsConnected(unit))
         and (not UnitIsUnit or not UnitIsUnit(unit, "player")) then
-        local _, cls = UnitClass and UnitClass(unit)
+        local cls = UnitClass and select(2, UnitClass(unit))
         Push(ns.UnitFullName and ns.UnitFullName(unit) or (UnitName and UnitName(unit)), cls, "party")
       end
     end
@@ -1108,7 +1187,10 @@ end
 -- Wiring ----------------------------------------------------------------------------------
 
 ns.On("PLAYER_LOGIN", function()
-  DB()
+  for _, p in pairs(DB().peers) do -- older versions kept summaries of players outside the group
+    if not p.included then p.chars, p.skillups = {}, nil end
+  end
+  Sync.PrunePeers()
   local comm = LibStub and LibStub("AceComm-3.0", true)
   if comm then
     comm:Embed(Sync)

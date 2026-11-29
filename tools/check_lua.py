@@ -50,6 +50,8 @@ LOCALIZED_CLASS_NAMES_MALE = { MAGE = "Mage" }
 GetItemInfo = function(id) return "Item" .. id, "|Hitem:" .. id .. "|h", nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, 0 end
 GetItemIcon = function() return 134400 end
 C_Timer = { After = function(_, fn) fn() end }
+__errors = {}
+geterrorhandler = function() return function(e) __errors[#__errors + 1] = tostring(e) end end
 DEFAULT_CHAT_FRAME = { AddMessage = function(_, m) __log[#__log + 1] = m end }
 __log = {}
 SlashCmdList = {}
@@ -1042,9 +1044,10 @@ def main():
       From({ t = "P", v = 1, id = "peerVez" }, "Vez")
       local pv = ComradeCraftDB.peers.peerVez
       assert(pv and not pv.included and #sent == 0, "sync: a ping makes a suggestion, no reply")
-      From({ t = "H", v = 1, id = "peerVez", c = { ["Vez-Realm"] = { u = 100, cl = "DRUID", lv = 20,
-        p = { [197] = { 50, 75, "Tailoring" } } }, ["bad|key"] = { u = 1 } } }, "Vez")
-      assert(pv.asked and pv.chars["Vez-Realm"] and not pv.chars["bad|key"], "sync: hello stored, bad key dropped")
+      local vezHello = { t = "H", v = 1, id = "peerVez", c = { ["Vez-Realm"] = { u = 100, cl = "DRUID", lv = 20,
+        p = { [197] = { 50, 75, "Tailoring" } } }, ["bad|key"] = { u = 1 } } }
+      From(vezHello, "Vez")
+      assert(pv.asked and not next(pv.chars), "sync: hello from a player we did not add: stub only")
       assert(#sent == 0, "sync: no reply to a player we did not add")
       c.shared = true
       From({ t = "R", v = 1, id = "peerVez", k = { "Test-Realm" } }, "Vez")
@@ -1052,6 +1055,9 @@ def main():
       ns.Sync.Include("peerVez")
       assert(sent[1] and sent[1].msg.t == "H" and sent[1].msg.c["Test-Realm"] and sent[1].target == "Vez",
         "sync: adding whispers our shared summaries")
+      vezHello.r = true -- their answer to our HELLO
+      From(vezHello, "Vez")
+      assert(pv.chars["Vez-Realm"] and not pv.chars["bad|key"], "sync: hello stored, bad key dropped")
       assert(sent[2] and sent[2].msg.t == "R" and sent[2].msg.k[1] == "Vez-Realm", "sync: adding requests their data")
       sent = {}
       From({ t = "D", v = 1, id = "peerVez", key = "Vez-Realm", rec = { class = "DRUID", level = 20, updated = 100,
@@ -1269,7 +1275,7 @@ def main():
       c.reserved = { [2589] = { to = "Vez-Realm", qty = 3, t = 1 } }
       ComradeCraftDB.shopLists = ComradeCraftDB.shopLists or {}
       ComradeCraftDB.shopLists["Vez-Realm:197"] = "Tailoring"
-      From({ t = "H", v = 1, id = "peerVez", c = { ["Vez Ironcrest-Realm"] = { u = 2 ^ 31 - 1, cl = "DRUID", lv = 20 } } }, "Vez")
+      From({ t = "H", v = 1, id = "peerVez", c = { ["Vez Ironcrest-Realm"] = { u = time() + 60, cl = "DRUID", lv = 20 } } }, "Vez")
       local vi = ComradeCraftDB.remote["Vez Ironcrest-Realm"]
       assert(vi and vi.localTargets and vi.localTargets[197] == 60 and not ComradeCraftDB.remote["Vez-Realm"]
         and ComradeCraftDB.favorites["Vez Ironcrest-Realm"] and not ComradeCraftDB.favorites["Vez-Realm"],
@@ -1285,7 +1291,7 @@ def main():
         "rename: data arriving later with the old name lands on the new one")
       end
       ComradeCraftDB.requests["rn-1"], c.reserved, ComradeCraftDB.shopLists["Vez Ironcrest-Realm:197"] = nil, nil, nil
-      From({ t = "D", v = 1, id = "peerVez", key = "Vez Ironcrest-Realm", rec = { class = "DRUID", updated = 2 ^ 31 - 1 } }, "Vez")
+      From({ t = "D", v = 1, id = "peerVez", key = "Vez Ironcrest-Realm", rec = { class = "DRUID", updated = time() + 60 } }, "Vez")
       assert(ComradeCraftDB.remote["Vez Ironcrest-Realm"].localTargets[197] == 60, "sync: target kept when their record arrives")
       assert(ns.Sync.UpgradedKey("Wo-R", { ["Wo A-R"] = {}, ["Wo B-R"] = {} }, {}) == nil
         and ns.Sync.UpgradedKey("Wo-R", { ["Wox A-R"] = {} }, {}) == nil, "sync: ambiguous or other first name: no rename")
@@ -1693,6 +1699,10 @@ def main():
       assert(not dir["Wis-Realm"], "directory: whisper outside the ping window dropped")
       ns.Sync.Announce()
       FromD(wis, "Wis", "WHISPER")
+      assert(not dir["Wis-Realm"], "directory: whisper from outside the guild roster dropped")
+      GetNumGuildMembers, GetGuildRosterInfo = function() return 1 end, function() return "Wis-Realm" end
+      FromD(wis, "Wis", "WHISPER")
+      GetNumGuildMembers, GetGuildRosterInfo = nil, nil
       assert(dir["Wis-Realm"], "directory: whispered answer to our ping kept")
       time = realTime
       dir["Wis-Realm"].seen = time() - 31 * 86400
@@ -1788,16 +1798,16 @@ def main():
       assert(ns.CharData().shared == true, "core: autoShareNew shares newly created character")
       ComradeCraftDB.chars["FreshAlt-Realm"], ComradeCraftDB.chars["Alt2-Realm"], ComradeCraftDB.settings.autoShareNew = nil, nil, nil
       ComradeCraftDB.chars["Test-Realm"].shared = true
-      -- Broken "Name-" and spaced vs normalized realm duplicates are merged (newest data + share flags kept).
+      -- Broken "Name-" and spaced vs normalized realm duplicates are merged (newest record kept with its own share flags).
       ComradeCraftDB.chars["Test-"] = { class = "MAGE", level = 26, listed = true, updated = 1 }
       ComradeCraftDB.chars["Dup-My Realm PvE"] = { class = "MAGE", level = 26, shared = true, updated = 100 }
       ComradeCraftDB.chars["Dup-MyRealmPvE"] = { class = "MAGE", level = 29, updated = 200 }
       f.onEvent(f, "PLAYER_ENTERING_WORLD")
-      assert(ComradeCraftDB.chars["Test-"] == nil and ComradeCraftDB.chars["Test-Realm"].listed == true,
-        "core: broken trailing-dash char key merged and removed")
+      assert(ComradeCraftDB.chars["Test-"] == nil and not ComradeCraftDB.chars["Test-Realm"].listed,
+        "core: broken trailing-dash char key merged and removed, listed flag not taken over")
       assert(ComradeCraftDB.chars["Dup-MyRealmPvE"] == nil and ComradeCraftDB.chars["Dup-My Realm PvE"]
-        and ComradeCraftDB.chars["Dup-My Realm PvE"].level == 29 and ComradeCraftDB.chars["Dup-My Realm PvE"].shared == true,
-        "core: spaced vs normalized realm duplicate merged keeping newest level and shared flag")
+        and ComradeCraftDB.chars["Dup-My Realm PvE"].level == 29 and not ComradeCraftDB.chars["Dup-My Realm PvE"].shared,
+        "core: spaced vs normalized realm duplicate merged keeping newest level, survivor stays unshared")
       ComradeCraftDB.chars["Dup-My Realm PvE"] = nil
       ComradeCraftDB.chars["Test-Realm"].listed = nil
       -- Trainer refusal (GOSSIP_SHOW with 0 options) and scanned trainer spell filtering.
@@ -3210,9 +3220,11 @@ def main():
           assert(fpay and fpay.b and fpay.b[2963] and fpay.b[2963][1] == origY + 7, "foreverdb: recipeBounds encoded from {y,g}")
           assert(fpay.cr and fpay.cr[999501] and fpay.cr[999501][1] == 197, "foreverdb: customRecipes encoded")
           assert(fpay.de and fpay.de["2:15:0"] and fpay.de["2:15:0"][1] == 5, "foreverdb: DE buckets encoded")
-          -- Receive on a clean peer side: custom recipe & bounds applied immediately.
+          -- Receive on a clean peer side: custom recipe & bounds applied once two senders agree.
           ns.Recipes[999501], ComradeCraftDB.customRecipes[999501], ComradeCraftDB.recipeBounds[2963] = nil, nil, nil
-          assert(FDB.OnRemote("peer-fdb2", fpay), "foreverdb: OnRemote merges cr + bounds + de")
+          assert(FDB.OnRemote("peer-fdb2", fpay, "Fdb2-Realm"), "foreverdb: OnRemote merges cr + bounds + de")
+          assert(not ns.Recipes[999501] and not ComradeCraftDB.recipeBounds[2963], "foreverdb: one sender alone changes nothing")
+          FDB.OnRemote("peer-fdb3", fpay, "Fdb3-Realm")
           assert(ns.Recipes[999501] and ns.Recipes[999501][1] == 197, "foreverdb: custom recipe injected into ns.Recipes")
           assert(ns.Recipes[2963][2] == origY + 7 and ns.Recipes[2963][3] == origG + 11, "foreverdb: ApplyRecipeBounds applied live")
           -- Empirical DE overrides Classic estimate once >= 5 samples.
@@ -3227,7 +3239,7 @@ def main():
           ns.Recipes[2963][2], ns.Recipes[2963][3] = origY, origG
           ns.Recipes[999501], ComradeCraftDB.customRecipes[999501], ComradeCraftDB.recipeBounds[2963] = nil, nil, nil
           ComradeCraftDB.disenchants = { raw = {} }
-          if ComradeCraftDB.foreverPeers then ComradeCraftDB.foreverPeers["peer-fdb2"] = nil end
+          if ComradeCraftDB.foreverPeers then ComradeCraftDB.foreverPeers["peer-fdb2"], ComradeCraftDB.foreverPeers["peer-fdb3"] = nil, nil end
           ns.InvalidateDECache()
           do -- DE bucket: reqLevel 0 falls back to item level; pre-fix peer buckets (no dv) are dropped.
             ComradeCraftDB.disenchants = { raw = { { item = 88802, ilvl = 58, reqLevel = 0, quality = 2, classID = 4,
@@ -3291,7 +3303,8 @@ def main():
             local r1, r2 = { ns.Recipes[2963][2], ns.Recipes[2963][3] }, { ns.Recipes[2385][2], ns.Recipes[2385][3] }
             ComradeCraftDB.recipeBounds, ComradeCraftDB.customRecipes = {}, {}
             local db = ns.DataBuild()
-            FDB.OnRemote("peer-val", { t = "F", b = {
+            local function Both(m) FDB.OnRemote("peer-val", m, "Val-Realm") FDB.OnRemote("peer-val2", m, "Val2-Realm") end
+            Both({ t = "F", b = {
               [2963] = { 0, 60, db },              -- half bound: accepted
               [2385] = { 90, 40, db },             -- yellow > grey: rejected
               [2386] = { 10, 999, db },            -- above 450: rejected
@@ -3303,7 +3316,7 @@ def main():
             assert(not rb[2385] and not rb[2386] and not rb[2387], "foreverdb: invalid bounds / build rejected")
             assert(not ComradeCraftDB.customRecipes[999601] and ComradeCraftDB.customRecipes[999602], "foreverdb: custom bounds validated")
             ComradeCraftDB.recipeBounds[2385] = { y = 30, b = db }   -- own yellow, grey filled by a peer
-            FDB.OnRemote("peer-val", { t = "F", b = { [2385] = { 0, 70, db } } })
+            Both({ t = "F", b = { [2385] = { 0, 70, db } } })
             assert(rb[2385].g == 70 and rb[2385].pg, "foreverdb: peer half fills a local bound, flagged")
             local pay = FDB.Payload()
             assert(pay and pay.b and pay.b[2385] and pay.b[2385][1] == 30 and pay.b[2385][2] == 0
@@ -3311,7 +3324,7 @@ def main():
             ns.Recipes[999602] = nil
             ns.Recipes[2963][2], ns.Recipes[2963][3], ns.Recipes[2385][2], ns.Recipes[2385][3] = r1[1], r1[2], r2[1], r2[2]
             ComradeCraftDB.recipeBounds, ComradeCraftDB.customRecipes = savedB, savedCR
-            ComradeCraftDB.foreverPeers["peer-val"] = nil
+            ComradeCraftDB.foreverPeers["peer-val"], ComradeCraftDB.foreverPeers["peer-val2"] = nil, nil
           end
 
           -- 20b. Sync Bank Alt non-ItemPrices + Stock Delta ("S") + Mail In-Transit.
@@ -3426,8 +3439,8 @@ def main():
           f.onEvent(f, "PLAYER_LOGIN")
           assert(ComradeCraftDB.chars["Jhf-Realm"] == nil, "dedup: merged 1-word Jhf (MAGE) into Jhf Mage despite Jhf Priest")
           assert(ComradeCraftDB.chars["Jhf Mage-RealmAlias"] == nil, "dedup: merged Forever realm-alias duplicate")
-          assert(ComradeCraftDB.chars["Jhf Mage-Realm"].level == 34 and ComradeCraftDB.chars["Jhf Mage-Realm"].listed == true,
-            "dedup: kept newer level 34 record and preserved flags")
+          assert(ComradeCraftDB.chars["Jhf Mage-Realm"].level == 34 and not ComradeCraftDB.chars["Jhf Mage-Realm"].listed,
+            "dedup: kept newer level 34 record with its own flags")
           assert(ComradeCraftDB.chars["Jhf Priest-Realm"] ~= nil, "dedup: untouched distinct alt Jhf Priest")
           assert(ComradeCraftDB.remote["Jhf Mage-OtherSpelling"] == nil and ComradeCraftDB.remote["Jhf-Realm"] == nil,
             "dedup: purged stale remote copies of own character")
@@ -4236,6 +4249,317 @@ def main():
           ComradeCraftDB.ahSeen, ComradeCraftDB.ahPrices = unpack(saved, 1, 6)
       end)() end
 
+      -- Sync audit fixes: peer caps, Forever quorum, D integrity, queue, debounces, handlers.
+      do (function()
+        local S, FDB, db, fr = ns.Sync, ns.ForeverDB, ComradeCraftDB, __frame
+        local fails = {}
+        local function T(name, fn)
+          local ok, err = pcall(fn)
+          if not ok then fails[#fails + 1] = name .. ": " .. tostring(err) end
+        end
+        local oT, oTimer, oInst, oAmb = S.transport, C_Timer, IsInInstance, Ambiguate
+        local sent = {}
+        S.transport = function(text, dist, target) sent[#sent + 1] = { msg = S.Decode(text), dist = dist, target = target } end
+        local function Now() C_Timer = { After = function(_, fn) fn() end } end
+        Now()
+        IsInInstance = function() return false end
+        Ambiguate = function(n) return n end
+        local function Msg(m, d, who) m.v = S.PROTO S.OnMessage(S.Encode(m), d, who) end
+        local now = time()
+
+        T("peer stubs capped and expire", function()
+          local saved = db.peers
+          db.peers = { inc = { included = true, name = "Inc-Realm", seen = 1, chars = {} },
+            old = { included = false, name = "Old-Realm", seen = now - 31 * 86400, chars = {} } }
+          for i = 1, 60 do Msg({ t = "P", id = "stub" .. i, u = 0 }, "GUILD", "Stub" .. i .. "-Realm") end
+          local n = 0
+          for _, p in pairs(db.peers) do if not p.included then n = n + 1 end end
+          local ok = n <= 50 and db.peers.inc and not db.peers.old
+          db.peers = saved
+          assert(ok, "stubs <= 50, stale dropped, included kept (n=" .. n .. ")")
+        end)
+
+        T("hello from a stranger keeps no character data", function()
+          local hc = { ["Strange-Realm"] = { u = 100, cl = "MAGE", lv = 10, p = {} } }
+          Msg({ t = "H", id = "strH", c = hc }, "WHISPER", "Strange")
+          local p = db.peers.strH
+          assert(p and p.asked and not next(p.chars or {}), "stranger HELLO: stub only")
+          sent = {}
+          S.Include("strH")
+          Msg({ t = "H", id = "strH", r = true, c = hc }, "WHISPER", "Strange")
+          local req
+          for _, m in ipairs(sent) do if m.msg.t == "R" then req = m end end
+          assert(req and req.msg.k[1] == "Strange-Realm", "include, then their HELLO: data requested")
+          Msg({ t = "D", id = "strH", key = "Strange-Realm", rec = { class = "MAGE", level = 10, updated = 100 } }, "WHISPER", "Strange")
+          assert(db.remote["Strange-Realm"] and db.remote["Strange-Realm"].peer == "strH", "add flow: record stored")
+        end)
+        S.ForgetPeer("strH")
+
+        T("forever: one sender cannot set recipes or bounds alone", function()
+          local sB, sC, g0 = db.recipeBounds, db.customRecipes, ns.Recipes[2963][3]
+          db.recipeBounds, db.customRecipes = {}, {}
+          local bld = ns.DataBuild()
+          local function FM(id) return { t = "F", id = id, cr = { [999701] = { 197, 30, 50, 1, 0, 1, { 2589, 1 } } },
+            b = { [2963] = { 0, 77, bld } } } end
+          local ok, err = pcall(function()
+            Msg(FM("fq1"), "GUILD", "Liar-Realm")
+            Msg(FM("fq2"), "GUILD", "Liar-Realm")
+            assert(not ns.Recipes[999701] and not db.customRecipes[999701], "one sender, two ids: no recipe")
+            assert(not (db.recipeBounds[2963] and db.recipeBounds[2963].g == 77), "one sender: no bound")
+            Msg(FM("fq3"), "GUILD", "Honest-Realm")
+            assert(ns.Recipes[999701] and db.customRecipes[999701] and db.customRecipes[999701].peer, "two senders: recipe")
+            assert(db.recipeBounds[2963] and db.recipeBounds[2963].g == 77 and ns.Recipes[2963][3] == 77, "two senders: bound")
+            local pay = FDB.Payload()
+            assert(not (pay and pay.cr and pay.cr[999701]), "agreed peer recipe not re-shared")
+            S.ForgetPeer("fq3")
+            assert(not db.foreverPeers.fq3, "forget drops the forever store")
+            assert(not ns.Recipes[999701] and not db.customRecipes[999701], "quorum lost: recipe removed")
+          end)
+          S.ForgetPeer("fq1") S.ForgetPeer("fq2") S.ForgetPeer("fq3")
+          ns.Recipes[999701], ns.Recipes[2963][3] = nil, g0
+          db.recipeBounds, db.customRecipes = sB, sC
+          assert(ok, err)
+        end)
+
+        T("forever stores capped and expire", function()
+          local saved = db.foreverPeers
+          db.foreverPeers = { stale = { seen = now - 61 * 86400, from = "Z", bounds = {}, drops = {}, vendors = {}, de = {} } }
+          for i = 1, 210 do FDB.OnRemote("fs" .. i, { t = "F", d = { [88883] = { 1, 20 } } }, "Fs" .. i .. "-Realm") end
+          local n = 0
+          for _ in pairs(db.foreverPeers) do n = n + 1 end
+          local ok = n <= 200 and not db.foreverPeers.stale
+          db.foreverPeers = saved
+          assert(ok, "forever stores <= 200, stale dropped (n=" .. n .. ")")
+        end)
+
+        T("drop rate: one sender's many ids count once", function()
+          local sP, sD = db.foreverPeers, db.foreverDrops
+          db.foreverPeers, db.foreverDrops = {}, { [88884] = { d = 1, k = 51 } }
+          for i = 1, 5 do Msg({ t = "F", id = "dr" .. i, d = { [88884] = { 500, 500 } } }, "GUILD", "Spam-Realm") end
+          local pct = FDB.DropRate(88884)
+          db.foreverPeers, db.foreverDrops = sP, sD
+          for i = 1, 5 do db.peers["dr" .. i] = nil end
+          assert(pct and pct < 70, "drop rate bounded: " .. tostring(pct))
+        end)
+
+        T("data: owner, announced keys, future dates, key cap", function()
+          db.peers.dA = { included = true, name = "Da-Realm", names = { ["Da-Realm"] = true }, chars = { ["KeyA-Realm"] = { u = 100 } } }
+          db.peers.dB = { included = true, name = "Db-Realm", names = { ["Db-Realm"] = true }, chars = {} }
+          db.remote["KeyB-Realm"] = { peer = "dB", class = "WARRIOR", updated = 100 }
+          local function R(u) return { class = "MAGE", level = 10, updated = u } end
+          Msg({ t = "D", id = "dA", key = "KeyX-Realm", rec = R(100) }, "WHISPER", "Da-Realm")
+          assert(not db.remote["KeyX-Realm"], "direct D for an unannounced key rejected")
+          db.peers.dA.chars["KeyB-Realm"] = { u = 200 }
+          Msg({ t = "D", id = "dA", key = "KeyB-Realm", rec = R(200) }, "WHISPER", "Da-Realm")
+          assert(db.remote["KeyB-Realm"].peer == "dB", "direct D cannot take another owner's key")
+          Msg({ t = "D", id = "dA", orig = "dB", key = "KeyB-Realm", rec = R(now + 3 * 86400) }, "WHISPER", "Da-Realm")
+          assert(db.remote["KeyB-Realm"].updated == 100, "relayed D with a future date rejected")
+          Msg({ t = "D", id = "dA", orig = "dB", key = "KeyB-Realm", rec = R(150) }, "WHISPER", "Da-Realm")
+          assert(db.remote["KeyB-Realm"].updated == 150 and db.remote["KeyB-Realm"].peer == "dB", "relay still works")
+          Msg({ t = "D", id = "dA", key = "KeyA-Realm", rec = R(100) }, "WHISPER", "Da-Realm")
+          assert(db.remote["KeyA-Realm"], "direct D for an announced key stored")
+          assert(S.CleanSummary({ u = now + 3 * 86400 }) == nil, "future summary date rejected")
+          for i = 1, 60 do Msg({ t = "D", id = "dA", orig = "dB", key = "Relay" .. i .. "-Realm", rec = R(100) }, "WHISPER", "Da-Realm") end
+          local n = 0
+          for _, r in pairs(db.remote) do if r.peer == "dB" then n = n + 1 end end
+          assert(n <= 50, "keys per owner capped: " .. n)
+        end)
+        S.ForgetPeer("dA") S.ForgetPeer("dB")
+
+        T("instance queue keeps the latest message per type and target", function()
+          IsInInstance = function() return true end
+          local q0 = S.QueueSize()
+          S.Send({ t = "S", v = S.PROTO, key = "K1", s = { u = 1 } }, "WHISPER", "Qa")
+          S.Send({ t = "S", v = S.PROTO, key = "K1", s = { u = 2 } }, "WHISPER", "Qa")
+          S.Send({ t = "H", v = S.PROTO, c = {} }, "WHISPER", "Qa")
+          S.Send({ t = "H", v = S.PROTO, c = {} }, "WHISPER", "Qa")
+          S.Send({ t = "D", v = S.PROTO, key = "K1" }, "WHISPER", "Qa")
+          S.Send({ t = "D", v = S.PROTO, key = "K2" }, "WHISPER", "Qa")
+          local n = S.QueueSize() - q0
+          IsInInstance = function() return false end
+          sent = {}
+          S.Flush()
+          local lastS
+          for _, m in ipairs(sent) do if m.msg.t == "S" then lastS = m.msg.s.u end end
+          assert(n == 4 and lastS == 2, "queue deduped: " .. n .. " queued, S u=" .. tostring(lastS))
+        end)
+        IsInInstance = function() return false end
+
+        T("malformed reserved does not throw", function()
+          local r = S.CleanRecord({ class = "MAGE", owned = { [999999] = 1 }, reserved = 5 })
+          assert(r and not r.bags[999999], "reserved number ignored")
+        end)
+
+        T("quick add colors party members", function()
+          local o = { GetNumGroupMembers, UnitExists, UnitIsUnit, UnitClass, UnitName }
+          GetNumGroupMembers, UnitExists, UnitIsUnit = function() return 1 end, function() return true end, function() return false end
+          UnitClass = function() return "Priest", "PRIEST" end
+          UnitName = function(u) return u == "party1" and "Pally" or "Test" end
+          local cls
+          local ok, err = pcall(function()
+            for _, q in ipairs(S.QuickAddCandidates()) do if q.name == "Pally" then cls = q.class end end
+          end)
+          GetNumGroupMembers, UnitExists, UnitIsUnit, UnitClass, UnitName = o[1], o[2], o[3], o[4], o[5]
+          assert(ok and cls == "PRIEST", "party member class: " .. tostring(cls) .. " " .. tostring(err))
+        end)
+
+        T("one failing handler does not skip the next", function()
+          local ran = false
+          ns.On("CC_TEST_EVENT", function() error("first fails") end)
+          ns.On("CC_TEST_EVENT", function() ran = true end)
+          local n0 = #__errors
+          pcall(fr.onEvent, fr, "CC_TEST_EVENT")
+          local n1 = #__errors
+          for i = n1, n0 + 1, -1 do table.remove(__errors, i) end
+          assert(ran and n1 == n0 + 1, "second handler ran, error reported once")
+        end)
+
+        T("merge keeps the survivor's sharing flags", function()
+          db.chars["Bobx-Realm"] = { class = "MAGE", updated = 200 }
+          db.chars["Bobx-Re'alm"] = { class = "MAGE", updated = 100, shared = true, listed = true, bankAlt = true }
+          fr.onEvent(fr, "FRIENDLIST_UPDATE")
+          local c = db.chars["Bobx-Realm"]
+          local ok = c and not c.shared and not c.listed and not c.bankAlt and not db.chars["Bobx-Re'alm"]
+          db.chars["Bobx-Realm"], db.chars["Bobx-Re'alm"] = nil, nil
+          assert(ok, "unshared survivor stays unshared")
+        end)
+
+        T("legacy key rename needs the same class", function()
+          local o = { IsInGuild, GetNumGuildMembers, GetGuildRosterInfo }
+          IsInGuild, GetNumGuildMembers = function() return true end, function() return 1 end
+          GetGuildRosterInfo = function() return "Daxo Smith-Realm", nil, nil, nil, nil, nil, nil, nil, true, nil, "WARRIOR" end
+          db.chars["Daxo-Realm"] = { class = "PRIEST", updated = 1 }
+          fr.onEvent(fr, "GUILD_ROSTER_UPDATE")
+          local ok = db.chars["Daxo-Realm"] and not db.chars["Daxo Smith-Realm"]
+          db.chars["Daxo-Realm"], db.chars["Daxo Smith-Realm"] = nil, nil
+          if db.renamed then db.renamed["Daxo-Realm"] = nil end
+          IsInGuild, GetNumGuildMembers, GetGuildRosterInfo = o[1], o[2], o[3]
+          assert(ok, "Priest not renamed to a Warrior guildmate")
+        end)
+
+        T("sync coalesces window refreshes", function()
+          local q = {}
+          C_Timer = { After = function(_, fn) q[#q + 1] = fn end }
+          local oR, calls = ns.RefreshWindow, 0
+          ns.RefreshWindow = function() calls = calls + 1 end
+          S.FlushRefresh() -- earlier sections dropped their timers: start from a clean state
+          calls = 0
+          for i = 1, 3 do Msg({ t = "P", id = "rf1", u = i }, "GUILD", "Rf-Realm") end
+          local before = calls
+          for _, fn in ipairs(q) do fn() end
+          ns.RefreshWindow = oR
+          Now()
+          db.peers.rf1 = nil
+          assert(before == 0 and calls == 1, "refresh: " .. before .. " immediate, " .. calls .. " total")
+        end)
+        Now()
+
+        T("guild roster updates are debounced", function()
+          local q, scans = {}, 0
+          C_Timer = { After = function(_, fn) q[#q + 1] = fn end }
+          local o = { IsInGuild, GetNumGuildMembers, GetGuildRosterInfo }
+          IsInGuild, GetGuildRosterInfo = function() return true end, function() end
+          GetNumGuildMembers = function() scans = scans + 1 return 0 end
+          for _ = 1, 5 do fr.onEvent(fr, "GUILD_ROSTER_UPDATE") end
+          local before, nq = scans, #q
+          for _, fn in ipairs(q) do fn() end
+          IsInGuild, GetNumGuildMembers, GetGuildRosterInfo = o[1], o[2], o[3]
+          Now()
+          assert(before == 0 and nq == 1 and scans >= 1, "roster: " .. before .. " immediate scans, " .. nq .. " timers")
+        end)
+        Now()
+
+        T("directory whisper only from guild members", function()
+          local o = { IsInGuild, GetNumGuildMembers, GetGuildRosterInfo }
+          IsInGuild, GetNumGuildMembers = function() return true end, function() return 1 end
+          GetGuildRosterInfo = function() return "Member-Realm", nil, nil, nil, nil, nil, nil, nil, true, nil, "MAGE" end
+          db.directory = db.directory or {}
+          ns.Directory.NotePing()
+          Msg({ t = "G", id = "dirX", c = { ["Outsider-Realm"] = { cl = "MAGE", p = {} } } }, "WHISPER", "Outsider-Realm")
+          Msg({ t = "G", id = "dirM", c = { ["Member-Realm"] = { cl = "MAGE", p = {} } } }, "WHISPER", "Member-Realm")
+          local ok1, ok2 = not db.directory["Outsider-Realm"], db.directory["Member-Realm"] ~= nil
+          db.directory["Outsider-Realm"], db.directory["Member-Realm"], db.peers.dirX, db.peers.dirM = nil, nil, nil, nil
+          IsInGuild, GetNumGuildMembers, GetGuildRosterInfo = o[1], o[2], o[3]
+          assert(ok1 and ok2, "outsider rejected: " .. tostring(ok1) .. ", member accepted: " .. tostring(ok2))
+        end)
+
+        T("share now says when nothing was sent", function()
+          db.peers.sn1 = { included = true, name = "Sn-Realm", chars = {} }
+          db.foreverDrops = db.foreverDrops or {}
+          db.foreverDrops[88885] = { d = 1, k = 1 }
+          FDB.ShareNow()
+          local n2 = FDB.ShareNow()
+          local last = __log[#__log]
+          db.peers.sn1, db.foreverDrops[88885] = nil, nil
+          assert(n2 == 0 and last:find("Nothing", 1, true), "second share: " .. tostring(n2) .. " " .. tostring(last))
+        end)
+
+        T("exclude tells the peer to drop our characters", function()
+          db.peers.ex1 = { included = true, name = "Ex-Realm", chars = { ["ExC-Realm"] = { u = 1 } } }
+          sent = {}
+          S.Exclude("ex1")
+          local h = sent[1]
+          local ok = h and h.target == "Ex-Realm" and h.msg.t == "H" and h.msg.r and not next(h.msg.c)
+          local dropped = not next(db.peers.ex1.chars or {})
+          db.peers.ex1 = nil
+          assert(ok and dropped, "empty HELLO sent, summaries dropped")
+        end)
+
+        T("disenchant cancelled: no sample", function()
+          local oScan, oN, oL, oI = ns.ScanBagContents, GetNumLootItems, GetLootSlotLink, GetLootSlotInfo
+          local oDE, bag, q = db.disenchants, {}, {}
+          ns.ScanBagContents = function() return bag end
+          GetNumLootItems, GetLootSlotLink = function() return 1 end, function() return "|Hitem:10940:0|h" end
+          GetLootSlotInfo = function() return nil, nil, 1 end
+          db.disenchants = { raw = {} }
+          C_Timer = { After = function(_, fn) q[#q + 1] = fn end }
+          local function Run() local t = q q = {} for _, fn in ipairs(t) do fn() end end
+          local function Ev(e, g) fr.onEvent(fr, e, "player", g, 13262) end
+          local function Cast(evs)
+            bag = { [90003] = 1, [159] = 5 }
+            for _, e in ipairs(evs) do Ev(e[1], e[2]) end
+            Run()
+            bag = { [159] = 4 }
+            fr.onEvent(fr, "LOOT_OPENED") fr.onEvent(fr, "LOOT_CLOSED")
+            Run()
+            return #db.disenchants.raw
+          end
+          local ok, err = pcall(function()
+            assert(Cast({ { "UNIT_SPELLCAST_START", "c1" }, { "UNIT_SPELLCAST_INTERRUPTED", "c1" } }) == 0, "interrupted")
+            assert(Cast({ { "UNIT_SPELLCAST_START", "c2" }, { "UNIT_SPELLCAST_FAILED", "c2" } }) == 0, "failed")
+            assert(Cast({ { "UNIT_SPELLCAST_START", "c3" }, { "UNIT_SPELLCAST_STOP", "c3" } }) == 0, "stopped, no success")
+            assert(Cast({ { "UNIT_SPELLCAST_START", "c4" }, { "UNIT_SPELLCAST_FAILED", "c9" },
+              { "UNIT_SPELLCAST_STOP", "c4" }, { "UNIT_SPELLCAST_SUCCEEDED", "c4" } }) == 1, "stop then success")
+            assert(Cast({ { "UNIT_SPELLCAST_START", "c5" }, { "UNIT_SPELLCAST_SUCCEEDED", "c5" },
+              { "UNIT_SPELLCAST_STOP", "c5" } }) == 2, "success then stop")
+          end)
+          ns.ScanBagContents, GetNumLootItems, GetLootSlotLink, GetLootSlotInfo = oScan, oN, oL, oI
+          db.disenchants = oDE
+          Now()
+          assert(ok, err)
+        end)
+        Now()
+
+        T("AllChars memo: one build per frame, writes visible", function()
+          local oGT = GetTime
+          GetTime = function() return 4242 end
+          local ok, err = pcall(function()
+            assert(ns.AllChars() == ns.AllChars(), "same frame: same table")
+            db.peers.mm1 = { included = true, name = "Mm-Realm", names = { ["Mm-Realm"] = true }, chars = { ["Memo-Realm"] = { u = 5 } } }
+            Msg({ t = "D", id = "mm1", key = "Memo-Realm", rec = { class = "MAGE", level = 5, updated = 5 } }, "WHISPER", "Mm-Realm")
+            assert(ns.AllChars()["Memo-Realm"], "new key visible in the same frame")
+            S.ForgetPeer("mm1")
+            assert(not ns.AllChars()["Memo-Realm"], "forget visible in the same frame")
+          end)
+          GetTime = oGT
+          db.peers.mm1, db.remote["Memo-Realm"] = nil, nil
+          assert(ok, err)
+        end)
+
+        S.transport, C_Timer, IsInInstance, Ambiguate = oT, oTimer, oInst, oAmb
+        assert(#fails == 0, "sync audit fixes: " .. table.concat(fails, " // "))
+      end)() end
+
       -- Log: commands and their output are kept, colors stripped; errors logged then re-raised.
       local log = ComradeCraftDB.log
       local joined = table.concat(log, " / ")
@@ -4247,6 +4571,7 @@ def main():
       assert(not ok, "log: error must be re-raised")
       assert(log[#log]:find("ERROR", 1, true) and log[#log]:find("kaboom", 1, true), "log: error line")
 
+      assert(#__errors == 0, "event handler errors: " .. table.concat(__errors, " / "))
       local n = 0 for _ in pairs(ns.Recipes) do n = n + 1 end
       return n
     end""")
