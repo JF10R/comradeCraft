@@ -3891,8 +3891,23 @@ def main():
         local qa = ns.QuestAlternatives({ skillLine = 197, rank = 1, max = 75 }, 10, qk, qk, {}, {}, "profit", nil, nil,
           { reached = qr, cost = ns.RouteNetCost(qg, qp, qk, "profit") })
         assert(qa and qa[1].spell == 998754 and qa[1].save > 50000, "quest alternative: profit compared net of resale")
+        -- Same, through a sub known in another profession (998759, learn 50000): not charged.
+        ns.Recipes[998757] = { 197, 20, 40, 1, 998752, 1, { 998758, 1 } }
+        ns.Recipes[998759] = { 186, 1, 50, 1, 998758, 1, { 998756, 1 } }
+        ns.InvalidateProducers()
+        lib.GetRecipeSources = function(self, spell)
+          if spell == 998757 then return { quest = { { id = 322 } } } end
+          return oSrc(self, spell)
+        end
+        ns.PriceSource = function(i) return ({ [998753] = 3000, [998758] = 1000, [998756] = 10 })[i] end
+        ns.RecipeLearnCost = function(s) return s == 998759 and 50000 or nil end
+        local xa = { [998751] = true, [998759] = true }
+        local xg, xr, xp = ns.ComputeNeeds(1, 10, qk, xa, {}, {}, "cheap")
+        local xq = ns.QuestAlternatives({ skillLine = 197, rank = 1, max = 75 }, 10, qk, xa, {}, {}, "cheap", nil, nil,
+          { reached = xr, cost = ns.RouteNetCost(xg, xp, xa, "cheap") })
+        assert(xq and xq[1].spell == 998757, "quest alternative: sub known in another profession is free")
         lib.GetRecipeSources = oSrc
-        ns.Recipes[998751], ns.Recipes[998754] = nil, nil
+        ns.Recipes[998751], ns.Recipes[998754], ns.Recipes[998757], ns.Recipes[998759] = nil, nil, nil, nil
         ns.InvalidateProducers()
         -- Two known recipes make the intermediate 998762: the cheaper one is used, whatever pairs() order.
         ns.PriceSource = function(i) return ({ [998762] = 1000, [998763] = 10, [998764] = 300 })[i] end
@@ -3933,6 +3948,7 @@ def main():
         local fa = ns.FarmAdvice.Evaluate(2320, 5, 100000)
         ns.FarmAdvice.Spot = oSpot
         assert(fa.action == "buy" and spotCalls == 0, "farm advice: vendor item skips Spot")
+        ns.InvalidateProducers() -- test recipes removed above
         ns.PriceSource = oPS
         ns.ItemPrices, ns.RecipeLearnCost, ns.resaleCtx = oIP, oLC, oCtx
       end)() end
