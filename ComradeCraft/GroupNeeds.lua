@@ -255,12 +255,12 @@ end
 -- Includes convertible partner surplus (e.g. 3x Lesser -> 1x Greater and 1x Greater -> 3x Lesser).
 function ns.GroupSupply(item, except)
   local total, list = 0, {}
-  if ns.IsBoP(item) then return total, list end
+  if ns.IsBoP(item) ~= false then return total, list end -- unknown bind: not offered yet
   local t = ns.ITEM_TRANSFORMS[item]
   for key, c in pairs(ns.AllChars()) do
     if not (except and (ns.IsSameChar and ns.IsSameChar(key, except) or key == except)) then
       local n = ns.Surplus(c, item)
-      if t and not ns.IsBoP(t.other) then
+      if t and ns.IsBoP(t.other) == false then
         local os = ns.Surplus(c, t.other)
         if os > 0 then
           n = n + (t.isSmall and (os * t.ratio) or math.floor(os / t.ratio))
@@ -300,7 +300,7 @@ function ns.GiveList(key)
     for item in pairs(src) do
       if not seenItem[item] then
         seenItem[item] = true
-        local bound = ns.IsBoP(item) or (c.bound and c.bound[item] and (c.bank and c.bank[item] or 0) == 0)
+        local bound = ns.IsBoP(item) ~= false or (c.bound and c.bound[item] and (c.bank and c.bank[item] or 0) == 0)
         local sp = not bound and ns.Surplus(c, item) or 0
         if sp > 0 then
           spareOf[item] = sp

@@ -330,6 +330,17 @@ local function Winner(votes)
   return best, bestX
 end
 
+-- Peer rows saved before the quorum rule stay valid: tagged once, never dropped by consensus.
+function FDB.MarkLegacy()
+  local db = DB()
+  if db.consensusV then return end
+  for _, row in pairs(db.customRecipes) do if type(row) == "table" and row.peer then row.legacy = true end end
+  for _, b in pairs(db.recipeBounds) do
+    if type(b) == "table" and (b.peer or b.py or b.pg) then b.legacy = true end
+  end
+  db.consensusV = 1
+end
+
 -- Rebuilds the peer-learned rows of customRecipes and recipeBounds from the stores: a value is
 -- used only once QUORUM distinct senders agree. Own observations are never touched.
 function FDB.ApplyConsensus()
@@ -353,7 +364,7 @@ function FDB.ApplyConsensus()
   end
   -- Custom recipes: drop peer rows that lost agreement, add the agreed ones.
   for spell, row in pairs(db.customRecipes) do
-    if type(row) == "table" and row.peer and Winner(crVotes[spell]) ~= RecipeSig(row) then
+    if type(row) == "table" and row.peer and not row.legacy and Winner(crVotes[spell]) ~= RecipeSig(row) then
       db.customRecipes[spell] = nil
       if ns.Recipes and ns.Recipes[spell] == row then ns.Recipes[spell], recipesChanged = nil, true end
     end
@@ -368,7 +379,7 @@ function FDB.ApplyConsensus()
   end
   -- Bounds: strip peer-filled values, then fill again from agreed values only.
   for spell, b in pairs(db.recipeBounds) do
-    if type(b) == "table" then
+    if type(b) == "table" and not b.legacy then
       if b.peer then db.recipeBounds[spell] = nil
       else
         if b.py then b.y, b.py = nil, nil end
@@ -621,7 +632,8 @@ ns.On("LOOT_READY", function() FDB.ObserveLoot() end)
 ns.On("PLAYER_LOGIN", function()
   if not ComradeCraftDB then return end
   FDB.Prune()
-  FDB.ApplyConsensus() -- also drops single-source peer rows saved by older versions
+  FDB.MarkLegacy()
+  FDB.ApplyConsensus()
   if C_Timer and C_Timer.After then C_Timer.After(25, FDB.BroadcastGuild) end
 end)
 

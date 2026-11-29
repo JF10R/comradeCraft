@@ -47,7 +47,8 @@ function Loot.RecipeStatus(itemID)
         local locProf = ns.ProfName and ns.ProfName(info.line, pname) or pname
         local e = { key = key, class = c.class, prof = locProf, rank = p.rank or 0, max = p.max or 0, req = info.req }
         -- Own character whose profession window was never opened: status unknown, not "unknown by".
-        local blind = not has and not info.isRankBook and not c.peer and not (c.known and c.known[info.line])
+        local blind = not has and not info.isRankBook and not c.peer
+          and not (c.known and c.known[info.line] and not (c.knownPartial and c.knownPartial[info.line]))
         if has then known[#known + 1] = e elseif blind then unscanned[#unscanned + 1] = e else unknown[#unknown + 1] = e end
       end
     end

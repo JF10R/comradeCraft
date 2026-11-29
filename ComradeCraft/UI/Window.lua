@@ -777,7 +777,7 @@ end
 
 -- Only redraw on GET_ITEM_INFO_RECEIVED when an item WE actually needed just finished caching
 -- (ignores background item loads from TSM, Auctionator, Questie, tooltips, etc. — zero lag loop!).
-local pending = false
+local pending, replan = false, false
 ns.On("GET_ITEM_INFO_RECEIVED", function(itemID, success)
   if not (success and itemID and missingItems[itemID]) then return end
   missingItems[itemID] = nil
@@ -785,10 +785,12 @@ ns.On("GET_ITEM_INFO_RECEIVED", function(itemID, success)
   local resolved = get and get(itemID)
   if resolved and ns.RememberItemName then ns.RememberItemName(itemID, resolved) end
   if ns.Audit and ns.Audit.Invalidate then ns.Audit.Invalidate() end
+  if ns.bindUnknown and ns.bindUnknown[itemID] then ns.bindUnknown[itemID], replan = nil, true end
   if pending then return end
   pending = true
   local function Redraw()
     pending = false
+    if replan and ns.RequestRefresh then replan = false ns.RequestRefresh() end
     if frame and frame:IsShown() then ns.RefreshWindow() end
     if ns.RefreshTracker then ns.RefreshTracker() end
     if ns.Wishlist and ns.Wishlist.RefreshTracker then ns.Wishlist.RefreshTracker() end

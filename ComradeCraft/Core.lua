@@ -852,6 +852,7 @@ function ns.RequestRefresh()
       combatRefreshPending = true
       return
     end
+    -- Kept on purpose: the audit also reads TSM/Auctionator prices, which no signature can see.
     if ns.Audit and ns.Audit.Invalidate then ns.Audit.Invalidate() end
     if ns.ClearGiveCache then ns.ClearGiveCache() end
     if ns.PruneInTransit then ns.PruneInTransit() end

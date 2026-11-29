@@ -544,7 +544,8 @@ local function RequestChanged(id, meshTable)
   local keys = {}
   for key, s in pairs(peer.chars or {}) do
     local have = db.remote[key]
-    if not IsLocalChar(db, key, s) and (not have or (have.updated or 0) < (s.u or 0)) then keys[#keys + 1] = key end
+    local owned = have and have.peer and have.peer ~= id -- another owner's: the record would be refused
+    if not owned and not IsLocalChar(db, key, s) and (not have or (have.updated or 0) < (s.u or 0)) then keys[#keys + 1] = key end
   end
   local rkeys = {}
   if type(meshTable) == "table" then
@@ -556,7 +557,8 @@ local function RequestChanged(id, meshTable)
           key = Str(key, 80)
           ts = Num(ts, 1, time() + MAX_SKEW)
           local have = key and db.remote[key]
-          if key and ts and not IsLocalChar(db, key) and (not have or (have.updated or 0) < ts) and #rkeys < MAX_CHARS then
+          local owned = have and have.peer and have.peer ~= origId
+          if key and ts and not owned and not IsLocalChar(db, key) and (not have or (have.updated or 0) < ts) and #rkeys < MAX_CHARS then
             rkeys[#rkeys + 1] = { p = origId, k = key }
           end
         end
@@ -1189,10 +1191,18 @@ end
 
 -- Wiring ----------------------------------------------------------------------------------
 
+-- A far-future date saved before the skew check would freeze that record: let the owner update it.
+function Sync.ResetFutureDates()
+  for _, rec in pairs(DB().remote) do
+    if type(rec) == "table" and (rec.updated or 0) > time() + MAX_SKEW then rec.updated = 0 end
+  end
+end
+
 ns.On("PLAYER_LOGIN", function()
   for _, p in pairs(DB().peers) do -- older versions kept summaries of players outside the group
     if not p.included then p.chars, p.skillups = {}, nil end
   end
+  Sync.ResetFutureDates()
   Sync.PrunePeers()
   local comm = LibStub and LibStub("AceComm-3.0", true)
   if comm then

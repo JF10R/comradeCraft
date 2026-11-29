@@ -41,7 +41,7 @@ function Synergies.Find()
         for _, step in ipairs(need.plan or {}) do
           local r = ns.Recipes[step.spell]
           local item = r and r[5]
-          if item and item ~= 0 and not seen[key .. "|" .. item] and not (ns.IsBoP and ns.IsBoP(item)) then
+          if item and item ~= 0 and not seen[key .. "|" .. item] and ns.IsBoP(item) == false then
             local yield = ns.DisenchantYield(item)
             if yield then
               local qty = math.max(1, math.ceil((step.crafts or 1) * math.max(1, r[6] or 1) - 1e-9))
@@ -140,7 +140,7 @@ end
 -- Helper for Plan step hints: returns an enchanter short name if this crafted item should be
 -- sent to a group enchanter to disenchant instead of vendored.
 function Synergies.DisenchantTarget(crafterKey, item)
-  if not (item and item ~= 0 and ns.DisenchantYield) or (ns.IsBoP and ns.IsBoP(item)) then return nil end
+  if not (item and item ~= 0 and ns.DisenchantYield) or ns.IsBoP(item) ~= false then return nil end
   local yield = ns.DisenchantYield(item)
   if not yield then return nil end
   local chars = ns.AllChars()

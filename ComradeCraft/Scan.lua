@@ -304,6 +304,7 @@ local function ScanKnownRecipes()
   local best, most = nil, 0
   for line, set in pairs(found) do
     c.known[line] = set
+    if c.knownPartial then c.knownPartial[line] = nil end
     local n = 0
     for _ in pairs(set) do n = n + 1 end
     if n > most then best, most = line, n end
@@ -570,7 +571,11 @@ ns.On("NEW_RECIPE_LEARNED", function(spell)
   local c = ns.CharData()
   local line = ns.Recipes[spell][1]
   c.known = c.known or {}
-  c.known[line] = c.known[line] or {}
+  if not c.known[line] then -- profession never scanned: one recipe is not the full list
+    c.known[line] = {}
+    c.knownPartial = c.knownPartial or {}
+    c.knownPartial[line] = true
+  end
   c.known[line][spell] = true
   if ComradeCraftDB.skippedLearn then ComradeCraftDB.skippedLearn[spell] = nil end
   ns.RequestRefresh()

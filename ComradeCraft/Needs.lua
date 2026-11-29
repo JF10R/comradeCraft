@@ -846,7 +846,7 @@ function ns.GroupStock(c)
         for item in pairs(src) do
           if not seen[item] then
             seen[item] = true
-            if bop[item] == nil then bop[item] = ns.IsBoP(item) or false end
+            if bop[item] == nil then bop[item] = ns.IsBoP(item) ~= false end -- unknown bind: not counted
             if not bop[item] then
               local spare = ns.Surplus(o, item)
               local taken = math.min(spare, claim[item] or 0)

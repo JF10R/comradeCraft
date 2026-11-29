@@ -430,7 +430,7 @@ function U.RenderBankAlt(key, c, filter)
   local stock = {}
   for _, src in ipairs({ c.bags or {}, c.bank or {}, c.mail or {} }) do
     for item, n in pairs(src) do
-      if n > 0 and not (ns.IsBoP and ns.IsBoP(item)) then
+      if n > 0 and ns.IsBoP(item) == false then
         stock[item] = (stock[item] or 0) + n
       end
     end

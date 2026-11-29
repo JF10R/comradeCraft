@@ -851,15 +851,15 @@ def main():
       ns.PriceSource = function(i) return i == 11287 and 149 or nil end
       local rw = ns.ResaleOptions(11287)
       assert(rw.vendor == 110 and rw.deposit == 5 and math.abs(rw.ah - (149 * 0.95 - 1.25)) < 0.01
-        and ns.ResaleValue(11287) > 110, "resale: 5% deposit, AH wins " .. tostring(rw.ah))
+        and ns.BestResale(ns.ResaleOptions(11287)) > 110, "resale: 5% deposit, AH wins " .. tostring(rw.ah))
       ns.PriceSource = function(i) return i == 11287 and 118 or nil end
-      assert(ns.ResaleValue(11287) == 110, "resale: AH under merchant + 10%, merchant wins")
+      assert(ns.BestResale(ns.ResaleOptions(11287)) == 110, "resale: AH under merchant + 10%, merchant wins")
       ns.PriceSource = function(i) return i == 11287 and 149 or nil end
       ns.LearnDeposit(11287, 130, 13)
       assert(ns.ResaleOptions(11287).deposit == 10 and ns.AuctionDeposit(11288) == 10, "resale: measured deposit")
-      assert(ns.ResaleValue(11287) > 130, "resale: low measured deposit, AH wins")
+      assert(ns.BestResale(ns.ResaleOptions(11287)) > 130, "resale: low measured deposit, AH wins")
       ns.PriceSource = function(i) return i == 11287 and 125 or nil end
-      assert(ns.ResaleValue(11287) == 110, "resale: AH must beat the merchant by 10%")
+      assert(ns.BestResale(ns.ResaleOptions(11287)) == 110, "resale: AH must beat the merchant by 10%")
       ns.PriceSource, ComradeCraftDB.deposits = oldPS, nil
       ComradeCraftDB.ui.sel = "Test-Realm"
       ComradeCraftDB.ui.tab = "plan"
@@ -4566,6 +4566,82 @@ def main():
 
         S.transport, C_Timer, IsInInstance, Ambiguate = oT, oTimer, oInst, oAmb
         assert(#fails == 0, "sync audit fixes: " .. table.concat(fails, " // "))
+      end)() end
+
+      -- Follow-ups: legacy peer rows kept, future dates reset, owned keys not re-requested,
+      -- partial known set, unknown bind not offered to the group.
+      do (function() -- own function: the outer one is at the 200-locals limit
+        local db, FDB, S = ComradeCraftDB, ns.ForeverDB, ns.Sync
+        -- Saves from before the quorum rule stay valid.
+        local sC, sB, sV = db.customRecipes, db.recipeBounds, db.consensusV
+        db.customRecipes = { [999790] = { 197, 1, 2, 1, 0, 1, { 2589, 1 }, peer = true } }
+        db.recipeBounds = { [2963] = { y = 1, g = 99, peer = true } }
+        db.consensusV = nil
+        FDB.MarkLegacy()
+        FDB.ApplyConsensus()
+        assert(db.customRecipes[999790] and db.recipeBounds[2963] and db.recipeBounds[2963].g == 99,
+          "forever: single-source rows saved before the quorum rule are kept")
+        db.consensusV = 1
+        db.customRecipes = { [999791] = { 197, 1, 2, 1, 0, 1, { 2589, 1 }, peer = true } }
+        FDB.ApplyConsensus()
+        assert(not db.customRecipes[999791], "forever: new single-source rows still need the quorum")
+        db.customRecipes, db.recipeBounds, db.consensusV = sC, sB, sV
+        if ns.Recipes[999790] then ns.Recipes[999790] = nil end
+        if ns.Recipes[999791] then ns.Recipes[999791] = nil end
+        if ns.InvalidateProducers then ns.InvalidateProducers() end
+
+        -- A far-future date saved by an older version is reset so the owner can update it.
+        db.remote["Future-Realm"] = { peer = "pfut", updated = time() + 10 * 86400 }
+        db.remote["Normal-Realm"] = { peer = "pfut", updated = 100 }
+        S.ResetFutureDates()
+        assert(db.remote["Future-Realm"].updated == 0 and db.remote["Normal-Realm"].updated == 100,
+          "sync: far-future dates reset at login, others kept")
+        db.remote["Future-Realm"], db.remote["Normal-Realm"] = nil, nil
+
+        -- A character owned by another account is not re-requested on every HELLO.
+        local oT, oTimer, oAmb = S.transport, C_Timer, Ambiguate
+        local sent = {}
+        S.transport = function(text, dist, target) sent[#sent + 1] = S.Decode(text) end
+        C_Timer = { After = function(_, fn) fn() end }
+        Ambiguate = function(n) return n end
+        local savedPeers = db.peers
+        db.peers = { pown = { included = true, name = "Owner-Realm", seen = time(), chars = {}, names = { ["Owner-Realm"] = true } } }
+        db.remote["Taken-Realm"] = { peer = "pother", updated = 100 }
+        local m = { t = "H", v = S.PROTO, id = "pown", r = true,
+          c = { ["Taken-Realm"] = { u = 500, cl = "MAGE", lv = 10, p = {} }, ["Own-Realm"] = { u = 500, cl = "MAGE", lv = 10, p = {} } } }
+        S.OnMessage(S.Encode(m), "WHISPER", "Owner-Realm")
+        local asked = {}
+        for _, x in ipairs(sent) do
+          if x and x.t == "R" then for _, k in ipairs(x.k or {}) do asked[k] = true end end
+        end
+        assert(asked["Own-Realm"] and not asked["Taken-Realm"], "sync: another owner's character is not requested")
+        db.peers, db.remote["Taken-Realm"], db.remote["Own-Realm"] = savedPeers, nil, nil
+        S.transport, C_Timer, Ambiguate = oT, oTimer, oAmb
+
+        -- Learning one recipe in a never-opened profession does not make it "scanned".
+        local me = ns.CharData()
+        local sKnown, sPart = me.known, me.knownPartial
+        me.known, me.knownPartial = {}, nil
+        __frame.onEvent(__frame, "NEW_RECIPE_LEARNED", 2963)
+        local line = ns.Recipes[2963][1]
+        assert(me.known[line] and me.known[line][2963] and me.knownPartial and me.knownPartial[line],
+          "scan: a recipe learned in a never-opened profession marks it partial")
+        me.known, me.knownPartial = sKnown, sPart
+
+        -- Unknown bind (not cached, not in ItemMeta): not offered as group stock until it loads.
+        local oGet = GetItemInfo
+        GetItemInfo = function(id) if id == 999795 then return nil end return oGet(id) end
+        local oCI = C_Item
+        C_Item = nil
+        ns.bindUnknown = nil
+        db.chars["Giver-Realm"] = { class = "MAGE", bags = { [999795] = 5 } }
+        if ns.InvalidateAllChars then ns.InvalidateAllChars() end
+        local total = ns.GroupSupply(999795)
+        db.chars["Giver-Realm"] = nil
+        if ns.InvalidateAllChars then ns.InvalidateAllChars() end
+        assert(total == 0 and ns.bindUnknown and ns.bindUnknown[999795], "group: unknown bind not offered, replan queued")
+        GetItemInfo, C_Item = oGet, oCI
+        ns.bindUnknown = nil
       end)() end
 
       -- Log: commands and their output are kept, colors stripped; errors logged then re-raised.

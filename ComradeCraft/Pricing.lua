@@ -181,6 +181,8 @@ function ns.IsBoP(item)
   local meta = bind == nil and ns.ItemMeta and ns.ItemMeta[item]
   if meta then bind = meta[1] end -- cold cache: the client's own data (ItemSparse)
   if bind == nil then -- not cached yet: unknown, ask the client to load it
+    ns.bindUnknown = ns.bindUnknown or {} -- plans re-run once it loads (UI/Window.lua)
+    ns.bindUnknown[item] = true
     if ns.RequestItemData then ns.RequestItemData(item) end
     return nil
   end
@@ -216,9 +218,4 @@ function ns.BestResale(o)
   local other = math.max(o.vendor or 0, o.de or 0)
   if o.ah and o.ah > other * ns.AH_MARGIN then return o.ah end
   return other
-end
-
--- What the "profitable" route counts on.
-function ns.ResaleValue(item)
-  return ns.BestResale(ns.ResaleOptions(item))
 end
