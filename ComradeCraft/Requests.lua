@@ -10,13 +10,26 @@ ns.Requests = Requests
 
 local RESEND = 60          -- seconds between two resends of unacknowledged changes to a peer
 local KEEP_DAYS = 14       -- finished requests are forgotten after this
+local OPEN_DAYS = 60       -- open requests with no change for this long are forgotten too
+local TOMB_DAYS = 35       -- removed ids stay blocked longer than a mail lives (30 days)
 local STATUS = { pending = true, accepted = true, crafting = true, shipped = true, declined = true, done = true, cancelled = true }
 local BY_CRAFTER = { accepted = true, crafting = true, shipped = true, declined = true, done = true }
+-- Precedence: a higher rank always wins (a cancel beats a later accept); equal ranks go by time.
+local RANK = { pending = 1, accepted = 1, crafting = 1, cancelled = 2, declined = 2, shipped = 3, done = 4 }
 
 local function Now() return (GetServerTime and GetServerTime()) or time() end
 local function DB()
   ComradeCraftDB.requests = ComradeCraftDB.requests or {}
   return ComradeCraftDB.requests
+end
+-- Ids of removed or pruned requests, so an old inbox mail or resend does not bring them back.
+local function Tombs()
+  ComradeCraftDB.requestTombs = ComradeCraftDB.requestTombs or {}
+  return ComradeCraftDB.requestTombs
+end
+local function Forget(rid)
+  DB()[rid] = nil
+  Tombs()[rid] = Now()
 end
 
 -- Role of this account in a request: "crafter" (it is for one of our characters) or "requester".
@@ -99,6 +112,23 @@ function Requests.Label(r)
   return r and r.spell and ns.SpellName and ns.SpellName(r.spell) or "?"
 end
 
+-- True when `key` is the whisper sender or a character peer `id` announced or shared with us.
+local function PeerOwns(id, key, sender)
+  local Same = ns.IsSameChar or function(a, b) return a == b end
+  if Same(key, sender) then return true end
+  local peer = ComradeCraftDB.peers and ComradeCraftDB.peers[id]
+  for k in pairs(peer and peer.chars or {}) do if Same(key, k) then return true end end
+  for k, rec in pairs(ComradeCraftDB.remote or {}) do
+    if rec.peer == id and Same(key, k) then return true end
+  end
+  return false
+end
+
+local function KnownChar(key)
+  for k in pairs(ns.AllChars()) do if k == key or (ns.IsSameChar and ns.IsSameChar(key, k)) then return true end end
+  return false
+end
+
 -- A request (new or changed) from peer `id`, whispered by `sender`. Acknowledged either way.
 function Requests.OnRemote(id, q, sender)
   local clean = Requests.Clean(q)
@@ -109,7 +139,12 @@ function Requests.OnRemote(id, q, sender)
     ns.Sync.Send({ t = "A", v = ns.Sync.PROTO, id = ComradeCraftDB.accountId, rid = clean.id, u = clean.updated },
       "WHISPER", sender)
   end
+  if not mine and Tombs()[clean.id] then Ack() return end -- removed here: stays removed
+  if not mine and ComradeCraftDB.chars[clean.to] and not PeerOwns(id, clean.from, sender) then
+    return -- not acked: resent once their character list (HELLO) has reached us
+  end
   if not mine then
+    if clean.deliverTo and not KnownChar(clean.deliverTo) then clean.deliverTo = nil end -- ship to the requester
     -- New: only kept when it is for one of our characters and still open. Always acknowledged
     -- (or it would be re-sent forever); one for a character we do not have is declined.
     if not (ComradeCraftDB.chars[clean.to] and clean.status == "pending") then
@@ -136,7 +171,9 @@ function Requests.OnRemote(id, q, sender)
           if not (ComradeCraftFrame and ComradeCraftFrame:IsShown()) then ns.ToggleWindow() else ns.RefreshWindow() end
         end } } })
     end
-  elseif clean.updated > (mine.updated or 0) and OtherPeer(mine) == id
+  elseif OtherPeer(mine) == id
+    and ((RANK[clean.status] or 0) > (RANK[mine.status] or 0)
+      or (RANK[clean.status] == RANK[mine.status] and clean.updated > (mine.updated or 0)))
     -- Each side may only make its own moves: the requester cancels, the crafter answers.
     and ((Requests.Role(mine) == "crafter" and clean.status == "cancelled")
       or (Requests.Role(mine) == "requester" and BY_CRAFTER[clean.status])) then
@@ -207,7 +244,7 @@ end
 
 -- Forgets a finished request on this side only.
 function Requests.Remove(rid)
-  DB()[rid] = nil
+  Forget(rid)
   if ns.RefreshWindow then ns.RefreshWindow() end
 end
 
@@ -323,13 +360,21 @@ ns.On("UNIT_SPELLCAST_SUCCEEDED", function(unit, _, spellID)
   if changed and ns.RefreshWindow then ns.RefreshWindow() end
 end)
 
-ns.On("PLAYER_LOGIN", function()
-  if not ComradeCraftDB then return end
-  local cutoff = Now() - KEEP_DAYS * 86400
+-- Login prune: finished requests after KEEP_DAYS, open ones after OPEN_DAYS without change.
+function Requests.Prune()
+  local now = Now()
   for rid, r in pairs(DB()) do
     local finished = r.status == "done" or r.status == "shipped" or r.status == "declined" or r.status == "cancelled"
-    if finished and (r.updated or 0) < cutoff then DB()[rid] = nil end
+    local age = now - math.max(r.updated or 0, r.created or 0) -- mail requests start at updated = 0
+    if age > (finished and KEEP_DAYS or OPEN_DAYS) * 86400 then Forget(rid) end
   end
+  for rid, t in pairs(Tombs()) do
+    if now - t > TOMB_DAYS * 86400 then Tombs()[rid] = nil end
+  end
+end
+
+ns.On("PLAYER_LOGIN", function()
+  if ComradeCraftDB then Requests.Prune() end
 end)
 
 -- Requests by mail (opt-in, off by default): for players who are never online together.
@@ -365,7 +410,7 @@ function Requests.ScanInbox()
     local spell, qty, rid = Requests.ParseSubject(subject)
     local from, peer = SenderKey(sender)
     local p = peer and ComradeCraftDB.peers and ComradeCraftDB.peers[peer]
-    if spell and ns.Recipes[spell] and from and p and p.included and not db[rid] then
+    if spell and ns.Recipes[spell] and from and p and p.included and not db[rid] and not Tombs()[rid] then
       local now = Now()
       db[rid] = { id = rid, from = from, to = ns.CharKey(), fromPeer = peer, spell = spell,
         item = ns.Recipes[spell][5], qty = math.max(1, math.min(1000, qty)), status = "pending",
