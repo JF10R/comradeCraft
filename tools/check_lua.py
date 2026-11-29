@@ -3851,8 +3851,21 @@ def main():
           local _, _, fp = ns.ComputeNeeds(50, 51, { [998721] = true }, nil, {}, { [998724] = 10 }, mode)
           assert(fp[1] and fp[1].spell == 998724, "fixed: recipe price not scaled by crafts per point (" .. mode .. ")")
         end
-        ns.Calibration = oCal
         ns.Recipes[998721], ns.Recipes[998724] = nil, nil
+        -- Intermediate-only recipe (998732 makes 998733, learn 500): in the outlay, once.
+        ns.Recipes[998731] = { 197, 20, 40, 1, 998734, 1, { 998733, 1 } }
+        ns.Recipes[998732] = { 197, 1, 1, 1, 998733, 1, { 998735, 1 } }
+        ns.PriceSource = function(i) return ({ [998733] = 1000, [998735] = 10 })[i] end
+        ns.RecipeLearnCost = function(s) return s == 998732 and 500 or nil end
+        local _, ir, _, ii = ns.ComputeNeeds(1, 3, { [998731] = true }, nil, {}, { [998732] = 1 }, "cheap")
+        assert(ir == 3 and math.abs((ii.peak or 0) - 520) < 1e-6, "outlay: intermediate recipe paid once, peak "
+          .. tostring(ii.peak))
+        ns.resaleCtx = { budget = 100, deBy = function() return nil end }
+        local _, br, _, bi2 = ns.ComputeNeeds(1, 3, { [998731] = true }, nil, {}, { [998732] = 1 }, "cheap")
+        assert(br == 1 and bi2.reason == "budget", "outlay: budget covers the intermediate's recipe")
+        ns.resaleCtx = nil
+        ns.Calibration = oCal
+        ns.Recipes[998731], ns.Recipes[998732] = nil, nil
         ns.PriceSource = oPS
         ns.ItemPrices, ns.RecipeLearnCost, ns.resaleCtx = oIP, oLC, oCtx
       end)() end

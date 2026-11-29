@@ -225,9 +225,13 @@ function ns.ComputeNeeds(rank, target, known, allKnown, owned, learnable, mode, 
           or craftable[item] or ns.PriceSource(item) or ns.IsVendorItem(item)) then return end
       end
     end
+    a.learnSubs = {} -- intermediates' recipes to buy first (paid once, in Outlay)
     for sub in pairs(a.subs) do
       local req = learnable and learnable[sub]
-      if req and not (allKnown or known)[sub] then a.minRank = math.max(a.minRank, req) end
+      if req and not (allKnown or known)[sub] then
+        a.minRank = math.max(a.minRank, req)
+        a.learnSubs[#a.learnSubs + 1] = sub
+      end
     end
     a.mats = Total(a.raw)
     local q = math.max(1, r[6])
@@ -279,6 +283,9 @@ function ns.ComputeNeeds(rank, target, known, allKnown, owned, learnable, mode, 
       if consume then have[item] = h - use end
     end
     if a.learn and not bought[a.spell] then v = v + (ns.RecipeLearnCost and ns.RecipeLearnCost(a.spell) or 0) end
+    for _, s in ipairs(a.learnSubs) do
+      if not bought[s] then v = v + (ns.RecipeLearnCost and ns.RecipeLearnCost(s) or 0) end
+    end
     return v
   end
   local function Marginal(a, crafts)
@@ -372,6 +379,7 @@ function ns.ComputeNeeds(rank, target, known, allKnown, owned, learnable, mode, 
     -- Mats are paid before this point's crafts sell: peak taken before its income.
     if spent - income > (info.peak or 0) then info.peak = spent - income end
     bought[best.spell] = true
+    for _, s in ipairs(best.learnSubs) do bought[s] = true end
     for item, c in pairs(best.raw) do
       local need = c * bestN
       acc[item] = (acc[item] or 0) + need
