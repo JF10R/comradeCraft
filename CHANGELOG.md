@@ -33,6 +33,7 @@ A reliability release: a full code audit, with every finding fixed.
 - **Trade**: items count as delivered only when the trade actually completes.
 - Panel rows no longer flicker, and the tooltip always matches the row under your mouse.
 - **Auction House**: the bargain reference price is no longer skewed by the same listings counted several times.
+- **With ComradeGoblin installed**, gear upgrades (recipe tooltips, trainer, alerts, audit) use its gear score, so both addons agree. Without it, ComradeCraft keeps its own.
 
 ### Requests, Wishlist & Alerts
 - A craft request you removed no longer comes back from your mailbox. Open requests expire after 60 days. A cancel now wins over an accept sent at the same time.

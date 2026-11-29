@@ -76,14 +76,22 @@ function ns.ItemScore(item, c, offHand)
   local get = (C_Item and C_Item.GetItemInfo) or GetItemInfo
   local name, link, _, ilvl = get(item)
   if type(item) == "string" then link = item end
-  if not (name or link) then return 0, "ilvl" end
+  local api = type(ComradeGearAPI) == "table" and type(ComradeGearAPI.GetSpecScore) == "function" and ComradeGearAPI
+  if not (name or link or api) then return 0, "ilvl" end -- ComradeGoblin scores uncached items too
   local spec = (ns.GearScore and ns.GearScore.GetSpec and ns.GearScore.GetSpec(c)) or (c and c.spec) or ""
   local key = tostring(item) .. "|" .. tostring(c and c.class or "") .. "|" .. tostring(spec)
-    .. (offHand and "|oh" or "") .. (PawnCommon and "|p" or "")
+    .. "|" .. tostring(c and c.level or "") .. (offHand and "|oh" or "") .. (PawnCommon and "|p" or "")
+    .. (api and "|cg" or "")
   local cached = scoreCache[key]
   if cached then return cached[1], cached[2] end
   local val, how
-  if ns.GearScore and ns.GearScore.ScoreItem then
+  -- ComradeGoblin installed: its score (same scale for any two items of one character), one
+  -- opinion across both addons. nil = item unknown to it: fall through to our own scoring.
+  if api and c and c.class and spec ~= "" then
+    local ok, s = pcall(api.GetSpecScore, link or item, c.class, spec, c.level or 60, offHand and 17 or nil)
+    if ok and type(s) == "number" then val, how = s, "stats" end
+  end
+  if not val and ns.GearScore and ns.GearScore.ScoreItem then
     local s, h = ns.GearScore.ScoreItem(item, c, offHand)
     if s then val, how = s, h end
   end

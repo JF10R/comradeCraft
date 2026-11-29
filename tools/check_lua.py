@@ -260,6 +260,28 @@ def main():
       local up3, gain3, how3 = ns.UpgradeFor(99001, mageFrost)
       assert(up3 and gain3 == 20 and how3 == "pawn", "pawn: score decides (50 vs 30), not item level")
       PawnCommon, PawnGetItemData, PawnGetSingleValueFromItem = nil, nil, nil
+      -- ComradeGoblin's ComradeGearAPI, when present, gives the score (one opinion for both addons).
+      do (function() -- own function: the outer one is at the 200-locals limit
+      local cgArgs
+      ComradeGearAPI = { GetSpecScore = function(item, class, spec, level, hand)
+        cgArgs = { class, spec, level, hand }
+        if tostring(item):find("99003") then return nil end -- unknown to it
+        return tostring(item):find("99001") and 90 or 40, 0.5
+      end }
+      ns.ClearScoreCache()
+      local up4, gain4, how4 = ns.UpgradeFor(99001, { class = "MAGE", spec = "Frost", level = 20, equipped = { [5] = 99002 } })
+      assert(up4 and gain4 == 50 and how4 == "stats" and cgArgs[1] == "MAGE" and cgArgs[2] == "frost"
+        and cgArgs[3] == 20, "gear api: its score decides, class/spec/level passed")
+      ns.ItemScore(99002, { class = "MAGE", spec = "Frost", level = 20 }, true)
+      assert(cgArgs[4] == 17, "gear api: off-hand passes slot 17")
+      local s5, how5 = ns.ItemScore(99003, { class = "MAGE", spec = "Frost", level = 20 })
+      assert(s5 == 20 and how5 == "ilvl", "gear api: nil falls back to our own scoring")
+      ComradeGearAPI = { GetSpecScore = function() error("boom") end }
+      ns.ClearScoreCache()
+      assert(ns.ItemScore(99001, { class = "MAGE", spec = "Frost", level = 20 }) == 15, "gear api: an error is ignored")
+      ComradeGearAPI = nil
+      ns.ClearScoreCache()
+      end)() end
       GetItemInfo = fitsGet
       GetItemInfo = oldGet
       local gm = ns.GroupMaterials()

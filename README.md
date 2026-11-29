@@ -126,7 +126,7 @@ Static guides don't know what's in your bags. Economy addons don't coordinate yo
 | **Bags & Bank** | **Blizzard Bags**, **Bagnon**, **BagBrother**, **Combuctor**, **Baganator**, **BetterBags**, **ElvUI**, **EllesmereUI**, **ArkInventory** | Native in-bag borders, violet lock & mailbox badges, Mail/Trade focus dimming, `Alt+Right-Click` item reservations, Bank quick-withdraw docking, plus native **`ComradeCraft` auto-sort category** in **Baganator** & **BetterBags** |
 | **Mailbox** | **Blizzard Mail**, **Postbox**, **Postal**, **ElvUI**, **TSM Mailing** | Seamless mailbox side-panel docking, live recipient focus, 1-click attach, and WoW Forever `"First Last"` name resolution (`Postbox` recipient history supported) |
 | **Map, Waypoints & Drops** | **TomTom**, **Questie**, **Forever Drops**, **Lootified** | 1-click TomTom map arrows, exact Questie NPC/vendor/mob coordinates (with built-in fallback coords for all 34 Expert/Artisan trainers), and optional live server drop rates on top of the built-in 358 Classic recipe drop table |
-| **Gear & DataText Bars** | **Pawn**, **Titan Panel**, **Bazooka**, **ChocolateBar**, **ElvUI DataTexts** | Optional custom Pawn stat-weight fallback (fast standalone 9-class / 29-spec BiS engine built in) and live LibDataBroker counter + Blizzard Addon Compartment support |
+| **Gear & DataText Bars** | **Pawn**, **Titan Panel**, **Bazooka**, **ChocolateBar**, **ElvUI DataTexts** | Uses ComradeGoblin's gear score when installed, else an optional custom Pawn stat-weight fallback (fast standalone 9-class / 29-spec BiS engine built in) and live LibDataBroker counter + Blizzard Addon Compartment support |
 
 ---
 
