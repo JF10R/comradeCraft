@@ -106,10 +106,14 @@ function ns.SkillupTotals(color)
 end
 
 -- Calibration factor per color: observed skill-ups / formula expectation (group-wide).
+-- ns.calibrationMemo: per-pass memo set by ns.UpdateNeeds (totals do not change mid-pass).
 function ns.Calibration(color)
+  local memo = ns.calibrationMemo
+  if memo and memo[color] ~= nil then return memo[color] or nil end
   local n, gained, expected = ns.SkillupTotals(color)
-  if n < MIN_SAMPLES or expected <= 0 then return nil end
-  return gained / expected
+  local f = n >= MIN_SAMPLES and expected > 0 and gained / expected or false
+  if memo then memo[color] = f end
+  return f or nil
 end
 
 -- Text lines of the measured skill-up rates (group-wide), for /comrade stats and the window.

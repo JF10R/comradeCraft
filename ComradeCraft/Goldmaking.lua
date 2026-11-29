@@ -8,21 +8,29 @@ ns.GOLD_SHARE = 0.30 -- share of an item's daily AH sales you can expect to take
 ns.GOLD_BATCH = 20   -- crafts per day at most, for one recipe
 ns.GOLD_TOP = 5
 
-local producersOf, producersN
-local function ProducersOf(item)
-  local n = 0
-  for _ in pairs(ns.Recipes) do n = n + 1 end
-  if not producersOf or n ~= producersN then -- custom recipes can join ns.Recipes later
-    producersOf, producersN = {}, n
+-- Recipe indexes (recipes per product, per skill line). Rebuilt when ns.Recipes or its build
+-- changes; code adding recipes at runtime (custom, peer) must call ns.InvalidateProducers().
+local index, recipesGen = nil, 0
+function ns.InvalidateProducers() recipesGen = recipesGen + 1 end
+local function Index()
+  if not (index and index.src == ns.Recipes and index.build == ns.RecipesBuild and index.gen == recipesGen) then
+    index = { src = ns.Recipes, build = ns.RecipesBuild, gen = recipesGen, producers = {}, byLine = {} }
     for spell, r in pairs(ns.Recipes) do
       if r[5] and r[5] ~= 0 then
-        producersOf[r[5]] = producersOf[r[5]] or {}
-        table.insert(producersOf[r[5]], spell)
+        index.producers[r[5]] = index.producers[r[5]] or {}
+        table.insert(index.producers[r[5]], spell)
+      end
+      if r[1] then
+        index.byLine[r[1]] = index.byLine[r[1]] or {}
+        table.insert(index.byLine[r[1]], spell)
       end
     end
   end
-  return producersOf[item]
+  return index
 end
+local function ProducersOf(item) return Index().producers[item] end
+-- Spell ids of one skill line (may hold ids removed from ns.Recipes since: check them).
+function ns.RecipesOfLine(line) return Index().byLine[line] or {} end
 
 -- Cheapest way to get one item: buy it (AH, or merchant for vendor mats) or craft it with a
 -- recipe in `can` ({ [spell] = true }), recursively. Returns copper (nil: no price anywhere)

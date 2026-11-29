@@ -806,6 +806,7 @@ function ns.GroupStock(c)
   for _, src in ipairs({ c.bags or {}, c.bank or {}, c.mail or {} }) do
     for item, n in pairs(src) do Add(item, n) end
   end
+  local bop = {} -- IsBoP once per item, not once per character holding it
   for _, o in pairs(ns.AllChars()) do
     if o ~= c then
       local seen = {}
@@ -813,7 +814,8 @@ function ns.GroupStock(c)
         for item in pairs(src) do
           if not seen[item] then
             seen[item] = true
-            if not ns.IsBoP(item) then Add(item, ns.Surplus(o, item)) end
+            if bop[item] == nil then bop[item] = ns.IsBoP(item) or false end
+            if not bop[item] then Add(item, ns.Surplus(o, item)) end
           end
         end
       end
@@ -888,8 +890,9 @@ function ns.QuestAlternatives(p, target, known, all, owned, learnable, mode, sto
   local lib = LibStub and LibStub("LibProfessionDB-1.0", true)
   if not (lib and lib.GetRecipeSources and ns.PriceSource) then return nil end
   local cands = {}
-  for spell, r in pairs(ns.Recipes) do
-    if r[1] == p.skillLine and not known[spell] and not learnable[spell] and r[2] > p.rank then
+  for _, spell in ipairs(ns.RecipesOfLine(p.skillLine)) do
+    local r = ns.Recipes[spell]
+    if r and r[1] == p.skillLine and not known[spell] and not learnable[spell] and r[2] > p.rank then
       local src = lib:GetRecipeSources(spell)
       local q = src and src.quest and src.quest[1]
       local req = ns.RequiredSkill(spell, lib.GetRequiredSkill and lib:GetRequiredSkill(p.skillLine, spell))
@@ -974,6 +977,7 @@ function ns.UpdateNeeds(c)
     return
   end
   if not (c.professions and c.known) then return end
+  ns.calibrationMemo = {} -- skill-up calibration read once per pass (SkillLog)
   local foundKey
   for key, ch in pairs(ns.AllChars and ns.AllChars() or {}) do
     if ch == c then foundKey = key break end
@@ -1121,5 +1125,6 @@ function ns.UpdateNeeds(c)
   if ns.Wishlist and ns.Wishlist.InjectNeeds and foundKey then
     ns.Wishlist.InjectNeeds(c, foundKey)
   end
+  ns.calibrationMemo = nil
   if ns.ClearGiveCache then ns.ClearGiveCache() end
 end

@@ -637,6 +637,7 @@ def main():
         ns.Recipes[999841] = { 202, 100, 120, 1, 999831, 1, { 999832, 1, 999833, 1 } }
         ns.Recipes[999842] = { 202, 100, 120, 1, 999832, 1, { 999834, 1, 999835, 1 } }
         ns.Recipes[999843] = { 202, 100, 120, 1, 999836, 1, { 999833, 2 } }
+        ns.InvalidateProducers() -- recipes added at runtime
         ns.PriceSource = function(i)
           return ({ [999831] = 3000, [999832] = 1864, [999833] = 100, [999834] = 183, [999835] = 100, [999836] = 900 })[i]
         end
@@ -707,6 +708,7 @@ def main():
         local oldSrc, oldPS = lib.GetRecipeSources, ns.PriceSource
         ns.Recipes[999821] = { 197, 20, 40, 1, 999822, 1, { 999823, 1 } }
         ns.Recipes[999824] = { 197, 20, 40, 1, 999825, 1, { 2589, 1 } }
+        ns.InvalidateProducers()
         lib.GetRecipeSources = function(self, spell)
           if spell == 999824 then return { quest = { { id = 123 } } } end
           return oldSrc(self, spell)
@@ -3785,6 +3787,40 @@ def main():
 
         db.peers["p-fx"], db.remote["Fixa-Realm"] = nil, nil
         ns.Sync.Send, GetServerTime = oSend, oST
+      end)() end
+
+      -- Planner audit fixes (ids 9987xx).
+      do (function() -- own function: the outer one is at the 200-locals limit
+        local oPS = ns.PriceSource
+        ns.PriceSource = function(i) return ({ [998703] = 10, [998702] = 5000 })[i] end
+        -- Producers index: no per-call count; rebuilt on InvalidateProducers or a new ns.Recipes.
+        ns.Recipes[998701] = { 202, 1, 10, 1, 998702, 1, { 998703, 1 } }
+        ns.InvalidateProducers()
+        local _, via = ns.UnitCost(998702, { [998701] = true }, {})
+        assert(via == 998701, "producers: a recipe added then invalidated is a producer")
+        local oRec, copy = ns.Recipes, {}
+        for k, v in pairs(oRec) do copy[k] = v end
+        copy[998704] = { 202, 1, 10, 1, 998702, 2, { 998703, 1 } }
+        ns.Recipes = copy
+        _, via = ns.UnitCost(998702, { [998701] = true, [998704] = true }, {})
+        assert(via == 998704, "producers: a replaced ns.Recipes table is re-indexed")
+        ns.Recipes = oRec
+        ns.Recipes[998701] = nil
+        ns.InvalidateProducers()
+        -- Calibration: memoized only during a pass (ns.UpdateNeeds clears it at the end).
+        local oSk, oPeers = ComradeCraftDB.skillups, ComradeCraftDB.peers
+        ComradeCraftDB.peers = {}
+        ComradeCraftDB.skillups = { raw = {}, colors = { yellow = { n = 100, gained = 50, expected = 100 } } }
+        ns.calibrationMemo = {}
+        assert(ns.Calibration("yellow") == 0.5, "calibration: measured factor")
+        ComradeCraftDB.skillups.colors.yellow.gained = 100
+        assert(ns.Calibration("yellow") == 0.5 and ns.Calibration("green") == nil, "calibration: memo within a pass")
+        ns.calibrationMemo = nil
+        assert(ns.Calibration("yellow") == 1, "calibration: fresh outside a pass")
+        ns.UpdateNeeds(ComradeCraftDB.chars["Test-Realm"])
+        assert(ns.calibrationMemo == nil, "calibration: memo cleared after UpdateNeeds")
+        ComradeCraftDB.skillups, ComradeCraftDB.peers = oSk, oPeers
+        ns.PriceSource = oPS
       end)() end
 
       -- Log: commands and their output are kept, colors stripped; errors logged then re-raised.
