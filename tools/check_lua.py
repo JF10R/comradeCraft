@@ -3644,9 +3644,11 @@ def main():
         ns.Sync.Send = function(msg) out[#out + 1] = msg end
         local now = 2000000000
         GetServerTime = function() return now end
-        db.peers["p-fx"] = { included = true, name = "Fixa", names = { Fixa = true },
+        db.peers["p-fx"] = { included = true, name = "Fixa", names = { Fixa = true, ["Fixa Old-Realm"] = true },
           chars = { ["Fixa Alt-Realm"] = { cl = "MAGE", lv = 20 } } }
         db.remote["Fixa-Realm"] = { peer = "p-fx", class = "MAGE", level = 20, updated = 1 }
+        local savedRq = db.requests
+        db.requests = {} -- (the prune below would wipe earlier fixtures)
         local rqs = db.requests
         local function Q(t)
           local q = { spell = 2963, qty = 1, u = now }
@@ -3662,6 +3664,10 @@ def main():
         ns.Requests.OnRemote("p-fx", Q({ rid = "fx-3", from = "Fixa-Realm", to = myKey, status = "pending",
           deliverTo = "Fixa-Realm" }), "Fixa")
         assert(rqs["fx-3"] and rqs["fx-3"].deliverTo == "Fixa-Realm", "requests: known deliverTo kept")
+        ns.Requests.OnRemote("p-fx", Q({ rid = "fx-4", from = "Fixa Old-Realm", to = myKey, status = "pending",
+          deliverTo = "Fixa Alt-Realm" }), "Fixa")
+        assert(rqs["fx-4"] and rqs["fx-4"].deliverTo == "Fixa Alt-Realm",
+          "requests: name bound to the peer accepted; deliverTo to an announced alt kept")
         -- 7. A cancel wins over a later accept, on both sides; a later shipment still lands.
         rqs["fx-r1"] = { id = "fx-r1", from = myKey, to = "Fixa-Realm", toPeer = "p-fx", spell = 2963, item = 2996,
           qty = 1, status = "cancelled", created = now - 100, updated = now - 100 }
@@ -3695,7 +3701,7 @@ def main():
         assert(not db.requestTombs["fx-m1"], "requests: tombstones expire after 35 days")
         db.settings.mailRequests, GetInboxNumItems, GetInboxHeaderInfo = nil, nil, nil
         for _, rid in ipairs({ "fx-2", "fx-3", "fx-r1", "fx-c1", "fx-m2" }) do rqs[rid] = nil end
-        db.requestTombs = nil
+        db.requestTombs, db.requests = nil, savedRq
 
         -- 2. Two wishlist entries share 10 bars: the first is ready, the second misses 10.
         ns.Recipes[999871] = { 197, 1, 10, 1, 999872, 1, { 999873, 10 } }

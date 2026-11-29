@@ -112,14 +112,18 @@ function Requests.Label(r)
   return r and r.spell and ns.SpellName and ns.SpellName(r.spell) or "?"
 end
 
--- True when `key` is the whisper sender or a character peer `id` announced or shared with us.
+-- True when `key` is the whisper sender or a character bound to peer `id` (as in Sync.SenderAllowed).
 local function PeerOwns(id, key, sender)
   local Same = ns.IsSameChar or function(a, b) return a == b end
   if Same(key, sender) then return true end
   local peer = ComradeCraftDB.peers and ComradeCraftDB.peers[id]
+  for k in pairs(peer and peer.names or {}) do if Same(key, k) then return true end end
   for k in pairs(peer and peer.chars or {}) do if Same(key, k) then return true end end
   for k, rec in pairs(ComradeCraftDB.remote or {}) do
     if rec.peer == id and Same(key, k) then return true end
+  end
+  for k, e in pairs(ComradeCraftDB.directory or {}) do
+    if type(e) == "table" and e.peer == id and Same(key, k) then return true end
   end
   return false
 end
@@ -140,11 +144,13 @@ function Requests.OnRemote(id, q, sender)
       "WHISPER", sender)
   end
   if not mine and Tombs()[clean.id] then Ack() return end -- removed here: stays removed
-  if not mine and ComradeCraftDB.chars[clean.to] and not PeerOwns(id, clean.from, sender) then
+  if not mine and clean.status == "pending" and ComradeCraftDB.chars[clean.to] and not PeerOwns(id, clean.from, sender) then
     return -- not acked: resent once their character list (HELLO) has reached us
   end
   if not mine then
-    if clean.deliverTo and not KnownChar(clean.deliverTo) then clean.deliverTo = nil end -- ship to the requester
+    if clean.deliverTo and not (KnownChar(clean.deliverTo) or PeerOwns(id, clean.deliverTo, sender)) then
+      clean.deliverTo = nil -- unknown: ship to the requester
+    end
     -- New: only kept when it is for one of our characters and still open. Always acknowledged
     -- (or it would be re-sent forever); one for a character we do not have is declined.
     if not (ComradeCraftDB.chars[clean.to] and clean.status == "pending") then
