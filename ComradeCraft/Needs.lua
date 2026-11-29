@@ -809,7 +809,10 @@ end
 function ns.SetGroupObjective(v)
   ComradeCraftDB.settings = ComradeCraftDB.settings or {}
   ComradeCraftDB.settings.groupObjective = v == "solo" and "solo" or "group"
-  for _, c in pairs(ns.AllChars()) do ns.UpdateNeeds(c) end
+  local all, keys = ns.AllChars(), {}
+  for k in pairs(all) do keys[#keys + 1] = k end
+  table.sort(keys) -- GroupStock's claim order: earlier keys' needs are fresh when later ones plan
+  for _, k in ipairs(keys) do ns.UpdateNeeds(all[k]) end
   ns.RequestRefresh()
 end
 
@@ -823,8 +826,20 @@ function ns.GroupStock(c)
   for _, src in ipairs({ c.bags or {}, c.bank or {}, c.mail or {} }) do
     for item, n in pairs(src) do Add(item, n) end
   end
+  local all = ns.AllChars()
+  -- Others' spare goes first to characters sorted before c (by key), up to their missing mats.
+  -- Deterministic, but favors lower keys and uses their last computed needs.
+  local keys, claim = {}, {}
+  for k in pairs(all) do keys[#keys + 1] = k end
+  table.sort(keys)
+  for _, k in ipairs(keys) do
+    if all[k] == c then break end
+    for _, need in pairs(all[k].needs or {}) do
+      for item, n in pairs(need.items or {}) do claim[item] = (claim[item] or 0) + n end
+    end
+  end
   local bop = {} -- IsBoP once per item, not once per character holding it
-  for _, o in pairs(ns.AllChars()) do
+  for _, o in pairs(all) do
     if o ~= c then
       local seen = {}
       for _, src in ipairs({ o.bags or {}, o.bank or {} }) do
@@ -832,7 +847,12 @@ function ns.GroupStock(c)
           if not seen[item] then
             seen[item] = true
             if bop[item] == nil then bop[item] = ns.IsBoP(item) or false end
-            if not bop[item] then Add(item, ns.Surplus(o, item)) end
+            if not bop[item] then
+              local spare = ns.Surplus(o, item)
+              local taken = math.min(spare, claim[item] or 0)
+              claim[item] = (claim[item] or 0) - taken
+              Add(item, spare - taken)
+            end
           end
         end
       end

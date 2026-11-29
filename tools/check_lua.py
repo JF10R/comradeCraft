@@ -3905,6 +3905,16 @@ def main():
           assert(pp[1] and pp[1].subs[cheapS] and not pp[1].subs[dearS], "producers: cheapest known recipe, " .. cheapS)
         end
         ns.Recipes[998761], ns.Recipes[998765], ns.Recipes[998766] = nil, nil, nil
+        -- Group stock: B and D spare 300 Linen; A (sorted first) needs 150, so C gets only 150.
+        local oAll = ns.AllChars
+        local gA = { needs = { [197] = { items = { [2589] = 150 } } } }
+        local gC = { needs = {} }
+        local gChars = { ["A-R"] = gA, ["B-R"] = { bags = { [2589] = 200 } }, ["C-R"] = gC,
+          ["D-R"] = { bank = { [2589] = 100 } } }
+        ns.AllChars = function() return gChars end
+        local sA, sC = ns.GroupStock(gA)[2589], ns.GroupStock(gC)[2589]
+        ns.AllChars = oAll
+        assert(sA == 300 and sC == 150, "group stock: spare not promised twice, A " .. tostring(sA) .. " C " .. tostring(sC))
         ns.PriceSource = oPS
         ns.ItemPrices, ns.RecipeLearnCost, ns.resaleCtx = oIP, oLC, oCtx
       end)() end
