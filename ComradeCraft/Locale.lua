@@ -942,6 +942,10 @@ translations.frFR = {
     ["Wishlist completed: %s"] = "Liste de souhaits terminée : %s",
     ["measured"] = "mesuré",
     -- Target skill (Plan tab)
+    ["Not listed? %s instead (%s)"] = "Pas en vente ? %s à la place (%s)",
+    ["same cost"] = "même coût",
+    ["only to %d"] = "seulement jusqu'à %d",
+    ["Click at the auction house: search it. Not listed: the plan drops it for a day."] = "Clic à l'hôtel des ventes : la rechercher. Absente : le plan l'écarte pour une journée.",
     ["Click: buy %dx (%s)"] = "Clic : acheter %dx (%s)",
     ["Nothing sent: already shared recently, or nothing to share yet."] = "Rien d'envoyé : déjà partagé récemment, ou rien à partager pour l'instant.",
     ["Price mats (%d/%d)"] = "Chiffrer les mats (%d/%d)",

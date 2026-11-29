@@ -374,8 +374,39 @@ end
 -- Captures live lowest unit buyout prices while browsing the AH (modern & classic APIs).
 -- `prev` keeps the price from before this scan (deal benchmark); `exact` buyouts (item or
 -- commodity search) beat a browse minPrice, which may be a bid.
-local function RecordAHPrice(item, unitPrice, exact)
-  if not (ComradeCraftDB and item and unitPrice and unitPrice > 0) then return end
+-- Last unfiltered AH name search ({ text = lowercase, exact, t }), set by the hooks below.
+local ahQuery
+
+-- After a search whose results are complete: a watched recipe item (ns.ahRecipeItems) whose name
+-- matches the search but is absent from `present` is marked unlisted for a day.
+local function MarkAHMissing(present)
+  local q = ahQuery
+  if not (q and ComradeCraftDB) or time() - q.t > 30 or ns.IsNeutralAH() then return end
+  local get = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+  ComradeCraftDB.ahMissing = ComradeCraftDB.ahMissing or {}
+  local miss, now, changed = ComradeCraftDB.ahMissing, time(), false
+  for id, t in pairs(miss) do
+    if type(t) ~= "number" or now - t >= ns.AH_MISSING_TTL then miss[id] = nil end
+  end
+  for item, spell in pairs(ns.ahRecipeItems or {}) do
+    -- Name not cached: the taught spell's name is part of the pattern's ("Formula: <spell>").
+    local name = get and get(item) or (C_Spell and C_Spell.GetSpellName and C_Spell.GetSpellName(spell))
+      or (GetSpellInfo and GetSpellInfo(spell))
+    name = type(name) == "string" and name:lower()
+    local match = name and (q.exact and name == q.text or not q.exact and name:find(q.text, 1, true))
+    if match and not present[item] and not miss[item] then miss[item], changed = now, true end
+  end
+  if changed and ns.RequestRefresh then ns.RequestRefresh() end
+end
+
+-- n: listings of the item in a browse result (crowding for ns.SaleCap), nil when unknown.
+local function RecordAHPrice(item, unitPrice, exact, n)
+  if not (ComradeCraftDB and item and unitPrice and unitPrice > 0) or ns.IsNeutralAH() then return end
+  local miss = ComradeCraftDB.ahMissing
+  if miss and miss[item] then
+    miss[item] = nil
+    if ns.RequestRefresh then ns.RequestRefresh() end
+  end
   ComradeCraftDB.ahPrices = ComradeCraftDB.ahPrices or {}
   local cur = ComradeCraftDB.ahPrices[item]
   local now = time()
@@ -385,7 +416,9 @@ local function RecordAHPrice(item, unitPrice, exact)
     local prev, prevT = cur and cur.prev, cur and cur.prevT
     if cur and not fresh then prev, prevT = cur.price, cur.t end
     ComradeCraftDB.ahPrices[item] = { price = math.floor(unitPrice), t = now,
-      prev = prev, prevT = prevT, exact = exact or nil }
+      prev = prev, prevT = prevT, exact = exact or nil, n = n or (fresh and cur.n) or nil }
+  elseif n then
+    cur.n = n
   end
 end
 
@@ -393,9 +426,18 @@ local function ScanAHBrowse()
   if not (C_AuctionHouse and C_AuctionHouse.GetBrowseResults) then return end
   local ok, res = pcall(C_AuctionHouse.GetBrowseResults)
   if not (ok and type(res) == "table") then return end
+  local present = {}
   for _, e in ipairs(res) do
     local id = e.itemKey and e.itemKey.itemID
-    if id and e.minPrice and e.minPrice > 0 then RecordAHPrice(id, e.minPrice) end
+    if id then present[id] = true end
+    if id and e.minPrice and e.minPrice > 0 then
+      RecordAHPrice(id, e.minPrice, nil, type(e.totalQuantity) == "number" and e.totalQuantity or nil)
+    end
+  end
+  local full = C_AuctionHouse.HasFullBrowseResults
+  if full then
+    local okF, isFull = pcall(full)
+    if okF and isFull then MarkAHMissing(present) end
   end
   ns.DetectPriceSource()
 end
@@ -431,15 +473,60 @@ end
 
 local function ScanAHClassic()
   if not (GetNumAuctionItems and GetAuctionItemInfo) then return end
-  local n = GetNumAuctionItems("list") or 0
+  local n, total = GetNumAuctionItems("list")
+  n = n or 0
+  local present = {}
   for i = 1, math.min(n, 200) do
     local _, _, count, _, _, _, _, _, _, buyout, _, _, _, _, _, _, itemID = GetAuctionItemInfo("list", i)
+    if itemID then present[itemID] = true end
     if itemID and buyout and buyout > 0 and count and count > 0 then
       RecordAHPrice(itemID, buyout / count)
     end
   end
+  -- Only one page holding every result proves an item is not listed.
+  if total and n >= total and n <= 200 then MarkAHMissing(present) end
   ns.DetectPriceSource()
 end
+-- Unfiltered name searches only: a level, quality, category or "usable" filter could hide the pattern.
+if hooksecurefunc and type(QueryAuctionItems) == "function" then
+  hooksecurefunc("QueryAuctionItems", function(name, minLevel, maxLevel, page, isUsable, quality, getAll, exact, filterData)
+    local text = type(name) == "string" and name:lower() or ""
+    local plain = text ~= "" and (tonumber(page) or 0) == 0 and not isUsable and not getAll
+      and (tonumber(quality) or 0) <= 0 and (tonumber(minLevel) or 0) == 0 and (tonumber(maxLevel) or 0) == 0
+      and filterData == nil
+    ahQuery = plain and { text = text, exact = exact and true or nil, t = time() } or nil
+  end)
+end
+-- Browse filters (Enum.AuctionHouseFilter, numbers as on the modern client) that can hide a
+-- pattern: usable/uncollected/upgrades only, or a quality left unticked.
+local function AHF(name, n)
+  local e = Enum and Enum.AuctionHouseFilter
+  return e and e[name] or n
+end
+function ns.BrowseFiltersHide(filters)
+  if type(filters) ~= "table" then return false, false end
+  local set = {}
+  for _, f in ipairs(filters) do set[f] = true end
+  if set[AHF("UncollectedOnly", 0)] or set[AHF("UsableOnly", 1)] or set[AHF("UpgradesOnly", 2)] then return true end
+  local quality = { AHF("CommonQuality", 5), AHF("UncommonQuality", 6), AHF("RareQuality", 7), AHF("EpicQuality", 8) }
+  local anyQ = set[AHF("PoorQuality", 4)] or false
+  for _, q in ipairs(quality) do anyQ = anyQ or set[q] or false end
+  if anyQ then
+    for _, q in ipairs(quality) do if not set[q] then return true end end
+  end
+  return false, set[AHF("ExactMatch", 3)] or false
+end
+if hooksecurefunc and C_AuctionHouse and type(C_AuctionHouse.SendBrowseQuery) == "function" then
+  hooksecurefunc(C_AuctionHouse, "SendBrowseQuery", function(q)
+    local text = type(q) == "table" and type(q.searchString) == "string" and q.searchString:lower() or ""
+    local hides, exact = ns.BrowseFiltersHide(type(q) == "table" and q.filters)
+    local plain = text ~= "" and not hides and not (q.itemClassFilters and #q.itemClassFilters > 0)
+      and (tonumber(q.minLevel) or 0) == 0 and (tonumber(q.maxLevel) or 0) == 0
+    ahQuery = plain and { text = text, exact = exact or nil, t = time() } or nil
+  end)
+end
+-- Test hook: set the last search as the hooks would.
+function ns.SetAHQueryForTest(text, exact) ahQuery = text and { text = text:lower(), exact = exact, t = time() } or nil end
 ns.On("AUCTION_HOUSE_BROWSE_RESULTS_ADDED", ScanAHBrowse)
 ns.On("COMMODITY_SEARCH_RESULTS_UPDATED", ScanAHCommodity)
 ns.On("ITEM_SEARCH_RESULTS_UPDATED", ScanAHItemSearch)

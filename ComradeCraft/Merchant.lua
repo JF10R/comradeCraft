@@ -74,7 +74,7 @@ function Merchant.RecipeItems()
           if not bop or u.key == meKey then
             if u.rank >= u.req then canLearn = true end
             if u.key == meKey then forMe = true end
-            who[#who + 1] = u.key:match("^[^-]+") or u.key
+            who[#who + 1] = ns.DisplayName(u.key)
           end
         end
         if #who > 0 then

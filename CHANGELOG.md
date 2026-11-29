@@ -12,6 +12,12 @@ A reliability release: a full code audit, with every finding fixed.
 - After a dungeon or raid, only the latest update is sent instead of a burst of outdated messages.
 
 ### Leveling Plan & Goldmaking
+- **Honest resale in the Profitable route** (a 26 Star Belt step went from `+61g` on paper to a realistic loss):
+  - Crafts are valued at what they **really sell for** (the lowest of the live price, TSM market value, the region's average sale and Auctionator), not at today's single overpriced listing. Buying still uses the live price.
+  - The auction house absorbs only **your realm's share** of the region's sales over two days (three for stackables), fewer when many copies are already listed, and **at most 5 of the same gear piece**. The rest counts at the disenchant or merchant value.
+  - Prices seen at a **neutral auction house** (Booty Bay, Gadgetzan, Everlook) no longer count as your market.
+  - Each craft line now says exactly what its resale counts, e.g. `1 at the AH, Disenchant for your enchanting plan (25)`.
+- **Recipe not at the auction house?** Each "Buy recipe" step from the auction house now shows what the plan would use instead, and what it costs more (`Not listed? X instead (+12s)`). Click the step while the auction house is open to search for it: if nobody sells it, the plan drops it for a day and switches to the alternative by itself. Searches with a filter that could hide the pattern (usable only, a quality unticked...) never count as "not listed".
 - **Faster**: plans are recalculated about a third faster.
 - **More accurate costs**: recipe prices are no longer inflated on yellow recipes, the budget counts recipes needed for intermediates, "Gold needed at the worst moment" is exact, and the cheapest recipe is used when several make the same item.
 - Quest alternatives now account for resale in the Profitable route.
@@ -20,6 +26,7 @@ A reliability release: a full code audit, with every finding fixed.
 - **Fixed**: the Goldmaking **Restock** button did nothing with Auctionator installed.
 
 ### Panels
+- **Full names everywhere**: friends still on an older ComradeCraft show up as *Vezareth Ironcrest* instead of just *Vezareth* in lists, tooltips, requests and panels, and the mailbox fills in their full name. Names are learned as soon as the character is seen in your guild, friends list or group, or sends you an update.
 - **Mailbox & Trade**: a stranger with the same first name as a friend (e.g. *Mirandaa Smith* vs *Mirandaa Jenkins*) is no longer mistaken for them.
 - **Merchant**: buy rows now say `Click: buy 5x (price)`, and a quick double click can no longer buy twice.
 - **Bank & Trade**: clicking a row now moves the full amount, across several stacks.

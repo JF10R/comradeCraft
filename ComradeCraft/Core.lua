@@ -250,6 +250,23 @@ function ns.RememberFullName(full)
   ComradeCraftDB.fullNames[first:lower()] = clean
 end
 
+-- Name shown for a character key: "First Last" when the key has it, else the full name known for
+-- it (its sender's two-part name, or one remembered), else the part before the realm.
+function ns.DisplayName(key)
+  if type(key) ~= "string" then return key end
+  local name = key:match("^[^-]+") or key
+  local db = ComradeCraftDB
+  if name:find(" ", 1, true) or not db then return name end
+  local low = name:lower()
+  local rec = db.remote and db.remote[key]
+  local peer = type(rec) == "table" and rec.peer and db.peers and db.peers[rec.peer]
+  local pn = type(peer) == "table" and type(peer.name) == "string" and (peer.name:match("^[^-]+") or peer.name)
+  if pn and pn:find(" ", 1, true) and (pn:match("^%S+") or ""):lower() == low then return pn end
+  local full = db.fullNames and db.fullNames[low]
+  if type(full) == "string" and full:find(" ", 1, true) then return full end
+  return name
+end
+
 -- Resolves a unique "First Surname" for a bare first name across remembered names, peers,
 -- guild roster, friends list, party/raid, inbox, and Postbox recipient history.
 function ns.ResolveFullName(firstName)
@@ -811,14 +828,31 @@ end)
 ns.On("PLAYER_ENTERING_WORLD", CleanBrokenCharKeys)
 -- Roster and friend list updates come in bursts: one key cleanup 2 s after the first of them.
 local cleanPending = false
+-- Characters still shown by their first name only: looks them up (guild, friends, group, mail)
+-- and remembers a unique "First Last" (ns.ResolveFullName), so labels show it from then on.
+function ns.LearnFullNames()
+  local db = ComradeCraftDB
+  if not db then return end
+  local tried = {}
+  for _, store in ipairs({ db.remote or {}, db.chars or {} }) do
+    for key in pairs(store) do
+      local first = key:match("^[^-]+") or key
+      if not first:find(" ", 1, true) and not tried[first] and not ns.DisplayName(key):find(" ", 1, true) then
+        tried[first] = true
+        ns.ResolveFullName(first)
+      end
+    end
+  end
+end
 local function CleanSoon()
   if cleanPending then return end
   cleanPending = true
-  local function run() cleanPending = false CleanBrokenCharKeys() end
+  local function run() cleanPending = false CleanBrokenCharKeys() ns.LearnFullNames() end
   if C_Timer and C_Timer.After then C_Timer.After(2, run) else run() end
 end
 ns.On("GUILD_ROSTER_UPDATE", CleanSoon)
 ns.On("FRIENDLIST_UPDATE", CleanSoon)
+ns.On("GROUP_ROSTER_UPDATE", CleanSoon)
 
 -- Favorite characters / preferred crafters (float to top of sidebar, directory, and Upgrades ties).
 function ns.IsFavorite(key)

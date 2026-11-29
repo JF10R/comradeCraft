@@ -76,7 +76,7 @@ function Loot.AddTooltip(tooltip, itemID)
   end
   if #st.known > 0 then
     local names = {}
-    for _, k in ipairs(st.known) do names[#names + 1] = k.key:match("^[^-]+") or k.key end
+    for _, k in ipairs(st.known) do names[#names + 1] = ns.DisplayName(k.key) end
     tooltip:AddLine(L["Known by %s"]:format(table.concat(names, ", ")), 0.6, 0.6, 0.6, true)
   end
   -- Show if the recipe crafts a BiS gear upgrade or spec-matched enchant for anyone in the group.
@@ -123,7 +123,7 @@ function Loot.OnRoll(rollID)
   if st and #st.unknown > 0 then
     local who = {}
     for _, u in ipairs(st.unknown) do
-      who[#who + 1] = ("%s (%s %d)"):format(u.key:match("^[^-]+") or u.key, u.prof, u.rank)
+      who[#who + 1] = ("%s (%s %d)"):format(ns.DisplayName(u.key), u.prof, u.rank)
     end
     ns.Print(L["Loot roll: %s - unknown by %s"]:format(link, table.concat(who, ", ")))
     return
@@ -133,7 +133,7 @@ function Loot.OnRoll(rollID)
   for key, c in pairs(ns.AllChars()) do
     for _, r in ipairs(ns.NeedRows(c, id)) do
       if ns.Urgency(r.step) == "now" then
-        urgent[#urgent + 1] = ("%s x%d"):format(key:match("^[^-]+") or key, r.n)
+        urgent[#urgent + 1] = ("%s x%d"):format(ns.DisplayName(key), r.n)
       end
     end
   end

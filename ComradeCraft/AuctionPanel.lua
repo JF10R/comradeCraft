@@ -96,7 +96,8 @@ local SEEN_TTL = 30 * 86400 -- ahSeen entries not refreshed for 30 days are drop
 local recorded = {} -- items already fed into ahSeen this AH visit (re-sorts re-send the same rows)
 
 local function RecordSeenPrice(itemID, price)
-  if not (ComradeCraftDB and itemID and itemID > 0 and price and price > 0) or recorded[itemID] then return end
+  if not (ComradeCraftDB and itemID and itemID > 0 and price and price > 0) or recorded[itemID]
+    or ns.IsNeutralAH() then return end
   recorded[itemID] = true
   ComradeCraftDB.ahSeen = ComradeCraftDB.ahSeen or {}
   local cur = ComradeCraftDB.ahSeen[itemID]
@@ -319,7 +320,7 @@ local function CreateRow(parent)
       GameTooltip:SetItemByID(self.itemID)
       if self.forWho then
         GameTooltip:AddLine(" ")
-        GameTooltip:AddLine(L["For %s"]:format(self.forWho:match("^[^-]+") or self.forWho), 1, 0.82, 0)
+        GameTooltip:AddLine(L["For %s"]:format(ns.DisplayName(self.forWho)), 1, 0.82, 0)
       end
       GameTooltip:AddLine(" ")
       GameTooltip:AddLine(L["Click: search in Auction House."], 0.5, 0.8, 1)

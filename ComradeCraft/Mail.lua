@@ -392,7 +392,9 @@ local function EnsureSendForm(to, selecting)
       if ns.RememberFullName then ns.RememberFullName(cur) end
       writeName = nil -- keep the full two-part name already typed in the mailbox!
     else
-      local resolved = ns.ResolveFullName and ns.ResolveFullName(short)
+      -- Same full name as shown everywhere (their sender's name first), else a wider lookup.
+      local resolved = ns.DisplayName(to)
+      if not resolved:find(" ", 1, true) then resolved = ns.ResolveFullName and ns.ResolveFullName(short) end
       if resolved then
         writeName = resolved
       else
@@ -449,7 +451,7 @@ function Mail.Prepare(to)
     if (it.inBags or 0) > 0 then ready[#ready + 1] = it end
   end
   if #ready == 0 then
-    ns.Print(#items > 0 and L["In bank (retrieve first)"] or L["Nothing to give to %s."]:format(to:match("^[^-]+") or to))
+    ns.Print(#items > 0 and L["In bank (retrieve first)"] or L["Nothing to give to %s."]:format(ns.DisplayName(to)))
     return
   end
   if running and queueTo == to then return end -- double click: already attaching these
@@ -625,7 +627,7 @@ local function UpdatePanel()
     panel.back:Show()
     y = y - 16
     if #items == 0 then
-      panel.empty:SetText(L["Nothing to give to %s."]:format(to:match("^[^-]+") or to))
+      panel.empty:SetText(L["Nothing to give to %s."]:format(ns.DisplayName(to)))
       panel.empty:SetPoint("TOPLEFT", 10, y)
       panel.empty:Show()
       y = y - 22
@@ -685,7 +687,7 @@ local function UpdatePanel()
     local nextKey, nextCount = Mail.NextRecipient(to)
     if nextKey and panel.nextBtn then
       panel.nextBtn.nextKey = nextKey
-      panel.nextBtn:SetText(L["Next: %s (%d left)"]:format(nextKey:match("^[^-]+") or nextKey, nextCount))
+      panel.nextBtn:SetText(L["Next: %s (%d left)"]:format(ns.DisplayName(nextKey), nextCount))
       panel.nextBtn:ClearAllPoints()
       panel.nextBtn:SetPoint("TOPLEFT", 10, y - 2)
       panel.nextBtn:Show()

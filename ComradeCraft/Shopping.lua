@@ -319,14 +319,9 @@ local reminded = false
 -- Stored on the 2 h faction-AH basis (duration 1/2/3 = 2/8/24 h = x1/x4/x12, confirmed in game;
 -- neutral AH x5), never below 1c.
 local DEPOSIT_MULT = { 1, 4, 12 }
-local neutralAH = false
-ns.On("AUCTION_HOUSE_SHOW", function()
-  local f = UnitFactionGroup and UnitFactionGroup("npc")
-  neutralAH = f ~= "Alliance" and f ~= "Horde" and UnitExists and UnitExists("npc") or false
-end)
 local function LearnDeposit(item, deposit, qty, duration, neutral)
   if not (ComradeCraftDB and item and deposit and deposit > 0 and qty and qty > 0) then return end
-  if neutral == nil then neutral = neutralAH end
+  if neutral == nil then neutral = ns.IsNeutralAH() end
   local per = math.max(1, math.floor(deposit / (DEPOSIT_MULT[duration] or 1) / (neutral and 5 or 1) / qty))
   ComradeCraftDB.deposits = ComradeCraftDB.deposits or {}
   ComradeCraftDB.deposits[item] = per

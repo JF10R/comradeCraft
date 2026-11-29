@@ -80,7 +80,7 @@ function Trainer.Highlights()
                 local tag = bestHow == "pawn" and L["+%d with Pawn"]:format(math.floor(bestGain + 0.5))
                   or bestHow == "stats" and L["+%d score"]:format(math.floor(bestGain + 0.5))
                   or L["+%d item levels"]:format(math.floor(bestGain + 0.5))
-                reason = L["Upgrade for %s (%s)"]:format(bestWho:match("^[^-]+") or bestWho, tag)
+                reason = L["Upgrade for %s (%s)"]:format(ns.DisplayName(bestWho), tag)
                 prio = 2
               end
             elseif rec[1] == ns.ENCHANTING and ns.GearScore and ns.GearScore.ScoreEnchant then
@@ -90,7 +90,7 @@ function Trainer.Highlights()
                 if sc > 0 and (not bestSc or sc > bestSc) then bestWho, bestSc = tkey, sc end
               end
               if bestWho then
-                reason = L["Good enchant for %s"]:format(bestWho:match("^[^-]+") or bestWho)
+                reason = L["Good enchant for %s"]:format(ns.DisplayName(bestWho))
                 prio = 3
               end
             end

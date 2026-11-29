@@ -3,7 +3,7 @@ local _, ns = ...
 local Print = ns.Print
 
 function ns.ClassColored(key, class)
-  local name = key:match("^[^-]+") or key
+  local name = ns.DisplayName(key)
   local color = class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]
   return color and ("|c%s%s|r"):format(color.colorStr, name) or name
 end
@@ -79,7 +79,7 @@ local function AddNeeds(tooltip, itemID)
   tooltip:AddLine(" ")
   tooltip:AddLine("ComradeCraft", 1, 0.82, 0)
   if myReserve and myReserve.to then
-    local who = myReserve.to:match("^[^-]+") or myReserve.to
+    local who = ns.DisplayName(myReserve.to)
     tooltip:AddLine(ns.L["Reserved for %s (x%d) - Alt+Right-click to unlock"]:format(who, myReserve.qty or 1),
       0.78, 0.48, 1, true)
   end
@@ -88,7 +88,7 @@ local function AddNeeds(tooltip, itemID)
       0.35, 1, 0.55, true)
   end
   if targetSend then
-    local who = targetSend.to:match("^[^-]+") or targetSend.to
+    local who = ns.DisplayName(targetSend.to)
     local why = targetSend.request and ns.L["craft request"] or ReasonText(targetSend.prof, targetSend.spell, targetSend.convertsTo)
     local msg = why ~= "" and ns.L["Send x%d to %s (%s)"]:format(targetSend.n, who, why)
       or ns.L["Send x%d to %s"]:format(targetSend.n, who)
@@ -97,7 +97,7 @@ local function AddNeeds(tooltip, itemID)
     local parts = {}
     for i = 1, math.min(#sends, 2) do
       local s = sends[i]
-      local who = s.to:match("^[^-]+") or s.to
+      local who = ns.DisplayName(s.to)
       local why = s.request and ns.L["craft request"] or ReasonText(s.prof, nil, s.convertsTo)
       parts[#parts + 1] = why ~= "" and ("x%d -> %s (%s)"):format(s.n, who, why) or ("x%d -> %s"):format(s.n, who)
     end
@@ -118,7 +118,7 @@ local function AddNeeds(tooltip, itemID)
   if supply > 0 then
     local who = {}
     for i = 1, math.min(#holders, 4) do
-      who[#who + 1] = ("%s %d"):format(holders[i].key:match("^[^-]+") or holders[i].key, holders[i].n)
+      who[#who + 1] = ("%s %d"):format(ns.DisplayName(holders[i].key), holders[i].n)
     end
     tooltip:AddDoubleLine(ns.L["Spare in the group"], table.concat(who, ", "), 0.5, 0.8, 1, 0.5, 0.8, 1)
   end
@@ -127,13 +127,13 @@ local function AddNeeds(tooltip, itemID)
     local tr = transitList[i]
     local mins = math.max(1, math.ceil((tr.left or 0) / 60))
     tooltip:AddDoubleLine(ns.L["In transit"],
-      ("%dx %s -> %s (~%dm)"):format(tr.qty, tr.from:match("^[^-]+") or tr.from,
-        tr.to:match("^[^-]+") or tr.to, mins),
+      ("%dx %s -> %s (~%dm)"):format(tr.qty, ns.DisplayName(tr.from),
+        ns.DisplayName(tr.to), mins),
       0.5, 0.85, 1, 0.75, 0.92, 1)
   end
   -- Farming assignments (group plan).
   for _, f in ipairs(ns.Farmers and ns.Farmers(itemID) or {}) do
-    tooltip:AddDoubleLine(ns.L["Farmed by %s"]:format(f.key:match("^[^-]+") or f.key), tostring(f.target),
+    tooltip:AddDoubleLine(ns.L["Farmed by %s"]:format(ns.DisplayName(f.key)), tostring(f.target),
       0.4, 1, 0.4, 0.4, 1, 0.4)
   end
   tooltip:Show()
@@ -592,9 +592,21 @@ function ns.DescribeNeed(p, c)
     local ahPrice = not seen and ns.TaughtByItem(spell) and ns.AuctionRecipePrice(spell)
     if ahPrice then
       local rq = (guessed and "~" or "") .. tostring(req or "?")
-      return { kind = "learn", buy = true, spell = spell, item = ns.Recipes[spell][5], copper = ahPrice,
-        text = ns.L["Buy %s at the auction house (skill %s, %s)"]:format(SpellName(spell), rq, ns.Money(ahPrice)),
-        label = SpellName(spell), detail = ns.L["Auction house - skill %s - %s"]:format(rq, ns.Money(ahPrice)) }
+      local text = ns.L["Buy %s at the auction house (skill %s, %s)"]:format(SpellName(spell), rq, ns.Money(ahPrice))
+      local detail = ns.L["Auction house - skill %s - %s"]:format(rq, ns.Money(ahPrice))
+      -- What the route uses instead if the pattern is not listed.
+      local fb = need.ahFallback and need.ahFallback[spell]
+      if fb and fb.spell then
+        local extra = fb.extra > 0 and ("+" .. ns.Money(fb.extra))
+          or fb.extra < 0 and ("-" .. ns.Money(-fb.extra)) or ns.L["same cost"]
+        if (fb.reached or 0) < (need.reached or 0) then extra = extra .. ", " .. ns.L["only to %d"]:format(fb.reached) end
+        local alt = ns.L["Not listed? %s instead (%s)"]:format(SpellName(fb.spell), extra)
+        text, detail = text .. " - " .. alt, detail .. " - " .. alt
+      end
+      local lib = LibStub and LibStub("LibProfessionDB-1.0", true)
+      return { kind = "learn", buy = true, ah = true, spell = spell, item = ns.Recipes[spell][5], copper = ahPrice,
+        recipeItem = lib and lib.GetRecipeItem and lib:GetRecipeItem(spell),
+        text = text, label = SpellName(spell), detail = detail }
     end
     local cost = seen and seen.cost and ns.Money(seen.cost) or ns.L["cost unknown until you visit the trainer"]
     return { kind = "learn", spell = spell, item = ns.Recipes[spell][5], copper = seen and seen.cost,
@@ -720,6 +732,7 @@ function ns.DescribeNeed(p, c)
     out.steps[#out.steps + 1] = { range = range, entries = entries, from = step.from, to = step.to,
       over = step.over, copper = stepCost, copperOk = stepComplete,
       back = priced and step.back or nil, net = priced and step.back and (step.back - stepCost) or nil,
+      spell = step.spell, sales = step.sales,
       cost = priced and ((stepComplete and "~" or ">") .. ns.Money(math.floor(stepCost))) or nil }
     out.plan[#out.plan + 1] = range .. " :"
     for _, e in ipairs(entries) do out.plan[#out.plan + 1] = "  " .. e.text end
@@ -753,7 +766,7 @@ function ns.DescribeNeed(p, c)
       local function R(x) return math.floor(x + 0.5) end
       if R(s.ah) > 0 then parts[#parts + 1] = ns.L["%d at the AH"]:format(R(s.ah)) end
       if R(s.de) > 0 then
-        parts[#parts + 1] = ns.L["disenchant %d with %s"]:format(R(s.de), (s.deBy or "?"):match("^[^-]+") or s.deBy)
+        parts[#parts + 1] = ns.L["disenchant %d with %s"]:format(R(s.de), ns.DisplayName((s.deBy or "?")))
       end
       if R(s.vendor) > 0 then parts[#parts + 1] = ns.L["%d to a merchant"]:format(R(s.vendor)) end
       if #parts > 0 then

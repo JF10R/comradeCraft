@@ -82,7 +82,7 @@ function Bank.Items()
   -- 2. Group sends currently stored in bank (mirrors GiveList bank-only / split items).
   for _, g in ipairs(ns.GiveList and ns.GiveList(me) or {}) do
     if (g.inBank or 0) > 0 then
-      local who = g.to:match("^[^-]+") or g.to
+      local who = ns.DisplayName(g.to)
       Add(g.item, g.inBank, L["To send to %s"]:format(who), 3, g.to)
     end
   end
@@ -91,7 +91,7 @@ function Bank.Items()
   for _, r in pairs(ComradeCraftDB.requests or {}) do
     if (r.status == "accepted" or r.status == "crafting") and r.to == me and ns.Requests and ns.Requests.Role(r) == "crafter" then
       local dest = ns.Requests.Recipient and ns.Requests.Recipient(r) or r.from
-      local who = dest:match("^[^-]+") or dest
+      local who = ns.DisplayName(dest)
       if r.item and r.item ~= 0 and (bank[r.item] or 0) > 0 then
         local mult = (r.spell and r.spell > 0 and ns.Recipes[r.spell] and ns.Recipes[r.spell][6]) or 1
         local need = r.qty * math.max(1, mult)
@@ -140,7 +140,7 @@ function Bank.Items()
     if totalBank > 0 and rv and rv.to then
       local want = math.max(0, (rv.qty or totalBank) - (bags[item] or 0))
       if want > 0 then
-        local who = rv.to:match("^[^-]+") or rv.to
+        local who = ns.DisplayName(rv.to)
         Add(item, want, "|cffc080ff" .. L["Reserved for %s"]:format(who) .. "|r", 1, rv.to)
       end
     end

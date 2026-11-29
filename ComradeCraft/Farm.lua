@@ -6,7 +6,7 @@ local L = ns.L
 
 local W, PAD, LINE_H, MAX_LINES = 260, 10, 30, 10
 
-local function ShortName(key) return key:match("^[^-]+") or key end
+local function ShortName(key) return ns.DisplayName(key) end
 
 local function ItemName(item)
   if ns.ItemName then return ns.ItemName(item) end

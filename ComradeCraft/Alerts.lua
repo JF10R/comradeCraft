@@ -225,7 +225,7 @@ function Alerts.CheckCooldowns()
     end
     for _, spell in pairs(groups) do
       Alerts.Notify({ title = L["Cooldown ready: %s"]:format(ns.SpellName(spell)),
-        text = L["on %s"]:format(key:match("^[^-]+") or key),
+        text = L["on %s"]:format(ns.DisplayName(key)),
         icon = C_Spell and C_Spell.GetSpellTexture and C_Spell.GetSpellTexture(spell) or nil })
     end
   end
@@ -293,7 +293,7 @@ function Alerts.CheckUpgrades()
         local s = StatSummary(u.item)
         return s ~= "" and (" (" .. s .. ")") or ""
       end)())
-    Alerts.Notify({ title = L["%s can craft an upgrade for you"]:format(u.key:match("^[^-]+") or u.key),
+    Alerts.Notify({ title = L["%s can craft an upgrade for you"]:format(ns.DisplayName(u.key)),
       text = (name or ns.SpellName(u.spell)) .. ": " .. detail, icon = icon, item = u.item, sticky = true,
       buttons = { { L["Ask for it"], function() ns.Requests.ShowDialog(u.key, u.spell) end },
         { L["Not interested"], function() end } } })
@@ -333,11 +333,11 @@ function Alerts.Wanted(item)
   local me = ns.CharKey()
   local res = ns.Reserve and ns.Reserve.Get and ns.Reserve.Get(item)
   if res and res.to then
-    out[#out + 1] = { name = res.to:match("^[^-]+") or res.to, n = res.qty or 1 }
+    out[#out + 1] = { name = ns.DisplayName(res.to), n = res.qty or 1 }
   end
   for key, c in pairs(ns.AllChars()) do
     local n = ns.NeedOf(c, item)
-    if n > 0 then out[#out + 1] = { name = key == me and L["you"] or key:match("^[^-]+"), n = n } end
+    if n > 0 then out[#out + 1] = { name = key == me and L["you"] or ns.DisplayName(key), n = n } end
   end
   table.sort(out, function(a, b) return a.n > b.n end)
   return out

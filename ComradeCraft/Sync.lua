@@ -813,6 +813,8 @@ function Sync.OnMessage(text, dist, sender)
   local db = DB()
   local id = Str(msg.id, 32)
   if not id or id == db.accountId then return end
+  -- A two-part sender name labels their bare-first-name characters (ns.DisplayName).
+  if sender:find(" ", 1, true) and ns.RememberFullName then ns.RememberFullName(sender) end
   local peer = db.peers[id]
   local isNew = not peer
   if isNew then

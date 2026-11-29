@@ -88,7 +88,7 @@ local function ClassName(c)
   return c.class and LOCALIZED_CLASS_NAMES_MALE and LOCALIZED_CLASS_NAMES_MALE[c.class] or ""
 end
 
-local function ShortName(key) return key:match("^[^-]+") or key end
+local function ShortName(key) return ns.DisplayName(key) end
 
 -- Profession filter (ui.prof = a skill line, nil = all) and "hide gathering" (default on).
 local function LineVisible(line)
@@ -354,6 +354,9 @@ local function CreateStep()
     ShowItemTooltip(self, e.item, e.spell)
     if e.kind == "learn" then
       ns.AddSourceLines(GameTooltip, e.spell)
+      if e.ah and e.recipeItem then
+        GameTooltip:AddLine(L["Click at the auction house: search it. Not listed: the plan drops it for a day."], 0.5, 0.8, 1, true)
+      end
       if self.own and e.spell and ns.Recipes[e.spell] then
         GameTooltip:AddLine(L["Right-click: skip this recipe and recalculate."], 0.8, 0.8, 0.8)
       end
@@ -375,6 +378,8 @@ local function CreateStep()
     end
     if e.kind == "craft" and self.own then ns.OpenRecipe(e.spell) end
     if e.kind == "learn" then
+      local AH = ns.AuctionPanel
+      if e.ah and e.recipeItem and AH and AH.SearchItem and AH.SearchItem(e.recipeItem) then return end
       if e.npc and ns.WaypointNpc then ns.WaypointNpc(e.npc, e.npcName or e.label, e.zone, e.fallbackPlace)
       else ns.WaypointRecipe(e.spell) end
     end

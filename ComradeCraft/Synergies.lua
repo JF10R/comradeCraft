@@ -9,7 +9,7 @@ local L = ns.L
 local Synergies = {}
 ns.Synergies = Synergies
 
-local function ShortName(key) return key:match("^[^-]+") or key end
+local function ShortName(key) return ns.DisplayName(key) end
 
 local function ItemName(id)
   if ns.ItemName then return ns.ItemName(id) end

@@ -22,6 +22,20 @@ function ns.IsVendorItem(id)
 end
 
 local AH_PRICE_TTL = 86400 -- 24 h freshness window for directly scanned AH prices
+ns.AH_PRICE_TTL = AH_PRICE_TTL
+
+-- Neutral AH (Booty Bay, Gadgetzan, Everlook): its own market, 15% cut and x5 deposits, prices
+-- often 2-5x the faction AH. Its scans are not your market: they are never recorded.
+local NEUTRAL_MAPS = { [1434] = true, [1446] = true, [1452] = true }
+local neutralAH = false
+ns.On("AUCTION_HOUSE_SHOW", function()
+  local f = UnitFactionGroup and UnitFactionGroup("npc")
+  neutralAH = (f ~= "Alliance" and f ~= "Horde" and UnitExists and UnitExists("npc")) and true or false
+  local map = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
+  if map and NEUTRAL_MAPS[map] then neutralAH = true end
+end)
+ns.On("AUCTION_HOUSE_CLOSED", function() neutralAH = false end)
+function ns.IsNeutralAH() return neutralAH end
 local AH_REF_TTL = 7 * 86400 -- scanned prices kept this long as deal benchmarks (ns.ReferencePrice)
 
 function ns.LiveAHPrice(item)
@@ -140,24 +154,51 @@ ns.DEPOSIT_LOSS = 0.25
 ns.DEPOSIT_MIN, ns.DEPOSIT_RATIO = 1, 0.05
 ns.AH_MARGIN = 1.1 -- the AH must beat the merchant/disenchant by 10% (time, competition)
 
--- How many of an item the AH absorbs over a leveling session: sales per day x SALE_DAYS, from
--- ComradeCraftDB.saleRates (an open slot any addon may fill: [itemID] = { perDay, t }, used
--- while under a week old), else TSM, else DEFAULT_SALE_CAP. The rest counts at the merchant
--- or disenchant value.
-ns.SALE_DAYS = 3
-ns.DEFAULT_SALE_CAP = 5
+-- Sales per day on YOUR auction house: ComradeCraftDB.saleRates (an open slot any addon may fill:
+-- [itemID] = { perDay, t }, used while under a week old), else TSM's region figure x REALM_SHARE
+-- (Forever-US: 12 houses, a big faction house makes ~18-25% of the region's sales). nil if unknown.
 ns.SALE_RATE_TTL = 7 * 86400
-function ns.SaleCap(item)
+ns.REALM_SHARE = 0.18
+function ns.RealmSoldPerDay(item)
   local r = ComradeCraftDB and ComradeCraftDB.saleRates and ComradeCraftDB.saleRates[item]
   if type(r) == "table" and type(r.perDay) == "number" and r.perDay >= 0
     and (time() - (r.t or 0)) <= ns.SALE_RATE_TTL then
-    return math.floor(r.perDay * ns.SALE_DAYS)
+    return r.perDay
   end
   if TSM_API and TSM_API.GetCustomPriceValue then
     local ok, v = pcall(TSM_API.GetCustomPriceValue, "DBRegionSoldPerDay*1000", "i:" .. item)
-    if ok and type(v) == "number" then return math.floor(v / 1000 * ns.SALE_DAYS) end
+    if ok and type(v) == "number" then return v / 1000 * ns.REALM_SHARE end
   end
-  return ns.DEFAULT_SALE_CAP
+end
+
+-- Listings of an item seen on your AH in the last day (browse scans), nil if not scanned.
+function ns.ListingCount(item)
+  local e = ComradeCraftDB and ComradeCraftDB.ahPrices and ComradeCraftDB.ahPrices[item]
+  if type(e) == "table" and type(e.n) == "number" and (time() - (e.t or 0)) <= AH_PRICE_TTL then return e.n end
+end
+
+-- How many of an item the AH absorbs over a leveling session: sales per day over the horizon
+-- (2 days for gear, 3 for stackables), shared with the listings already up, gear at most 5.
+-- The rest counts at the merchant or disenchant value.
+ns.DEFAULT_SALE_CAP = 5
+ns.GEAR_SALE_CAP = 5
+local function IsGear(item)
+  local get = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+  local stack = get and select(8, get(item))
+  if type(stack) == "number" then return stack <= 1 end
+  local instant = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+  local cls = instant and select(6, instant(item))
+  return cls == 2 or cls == 4
+end
+function ns.SaleCap(item)
+  local gear = IsGear(item)
+  local perDay = ns.RealmSoldPerDay(item)
+  local v = perDay and perDay * (gear and 2 or 3) or ns.DEFAULT_SALE_CAP
+  local comp = ns.ListingCount(item)
+  if comp and comp > 0 then v = v / (1 + (gear and 0.35 or 0.10) * comp / math.max(1, v)) end
+  local cap = math.floor(v)
+  if gear then cap = math.min(cap, ns.GEAR_SALE_CAP) end
+  return cap
 end
 
 function ns.AuctionDeposit(item)
@@ -189,6 +230,23 @@ function ns.IsBoP(item)
   return bind == 1 or bind == 4
 end
 
+-- What you can expect to sell an item for: the lowest of the live price, TSM's market value,
+-- the region's average sale (x1.15) and Auctionator's price, so a one-day spike or an unsold
+-- listing does not count as income. Buying keeps ns.PriceSource. nil without a price source.
+function ns.ResalePrice(item)
+  local best = ns.PriceSource and ns.PriceSource(item)
+  if not (best and best > 0) then return nil end
+  local function Low(v) if type(v) == "number" and v > 0 and v < best then best = v end end
+  if HasTSM() then
+    local ok, v = pcall(TSM_API.GetCustomPriceValue, "DBMarket", "i:" .. item)
+    if ok then Low(v) end
+    ok, v = pcall(TSM_API.GetCustomPriceValue, "DBRegionSaleAvg", "i:" .. item)
+    if ok and type(v) == "number" then Low(v * 1.15) end
+  end
+  Low(AucPrice(item))
+  return best
+end
+
 -- What one crafted item brings back, three ways: merchant sell price, disenchant (AH value
 -- of its mats; nil if unknown), auction house (price - 5% cut - expected deposit loss; nil
 -- without a price source or for BoP items). deposit = the full deposit, for display.
@@ -201,7 +259,7 @@ function ns.ResaleOptions(item)
     vendor = (get and select(11, get(item))) or 0
   end
   -- Bind unknown (nil: not cached yet) counts as not sellable at the AH, until it loads.
-  local ah = ns.IsBoP(item) == false and ns.PriceSource and ns.PriceSource(item) or nil
+  local ah = ns.IsBoP(item) == false and ns.ResalePrice(item) or nil
   local de = ns.DisenchantPrice and ns.DisenchantPrice(item)
   if not de and ns.DisenchantEstimate then de = ns.DisenchantEstimate(item) end
   local o = { vendor = vendor, de = de }

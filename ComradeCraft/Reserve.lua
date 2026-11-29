@@ -41,7 +41,7 @@ function Reserve.Set(itemID, toKey, qty)
   if ns.Bags and ns.Bags.Refresh then ns.Bags.Refresh() end
   if ns.Mail and ns.Mail.UpdatePanel then ns.Mail.UpdatePanel() end
   if ns.RefreshWindow then ns.RefreshWindow() end
-  local who = toKey:match("^[^-]+") or toKey
+  local who = ns.DisplayName(toKey)
   local name = ns.ItemName and ns.ItemName(itemID) or ("item:" .. itemID)
   if ns.PlaySound then ns.PlaySound("lock") end
   ns.Print(L["Reserved %dx %s for %s."]:format(qty, name, who))

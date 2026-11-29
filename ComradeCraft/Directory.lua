@@ -16,7 +16,7 @@ local EXPIRE = 30 * 86400      -- entries not seen for 30 days are dropped
 local MAX_TOTAL, MAX_PER_ACCOUNT, MAX_RECIPES, MAX_PROFS = 300, 50, 1500, 20
 local MAX_ROWS = 50            -- search results shown in the window
 
-local function ShortName(key) return key:match("^[^-]+") or key end
+local function ShortName(key) return ns.DisplayName(key) end
 
 local function DB()
   ComradeCraftDB.directory = ComradeCraftDB.directory or {}

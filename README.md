@@ -44,7 +44,8 @@ Static guides don't know what's in your bags. Economy addons don't coordinate yo
 ### 1. Dynamic Leveling & Economy
 - **Cheapest vs Profitable routes**: Live cost per 75-point milestone, factoring vendor sell, disenchant value, and AH resale (after the AH cut & deposit). Routes include **merchant recipes** and **AH world-drop patterns** only when they pay for themselves, flag cheaper **quest recipes**, and skip recipes you can't learn yet (level, reputation, unobtainable mats).
 - **Target Skill & Budget**: Type the skill you want to reach and the gold you want to spend. Every step shows `cost · resale · net` in green or red, the plan reinvests the sales of earlier crafts, and greys out what your budget can't reach yet. Works on a friend's or alt's plan too.
-- **Realistic Resale**: Each step tells you what to do with your crafts (`12 at the AH`, `disenchant 8`, `5 to a merchant`), based on how many really sell per day when your price addon provides it.
+- **Realistic Resale**: Each step tells you what to do with your crafts (`1 at the AH`, `disenchant 25`, `5 to a merchant`). Crafts are valued at what they really sell for (lowest of live price, TSM market, region sale average, Auctionator), only your realm's share of sales counts, listings already up reduce it, gear tops out at 5 copies, and neutral auction house prices are ignored.
+- **Recipe Not Listed?**: Auction house recipe steps show the alternative the plan would use and its extra cost. Click one at the auction house to search it: if nobody sells it, the plan switches for a day.
 - **Tools & Crafting Stations**: Know which tool you need (`Get a Blacksmith Hammer`) and where to craft (`Craft at: Anvil`), with a 1-click waypoint to the nearest Anvil, Forge, Cooking Fire, Alchemy Lab and more.
 - **Goldmaking View**: Repeat goldmakers ranked by gold per day at the pace the AH buys them (sub-components bought or crafted, whichever is cheaper), risk-free merchant flips, daily cooldowns with timers, and recipes worth buying with their payback. **Queue** and **Restock** send a batch to your craft queue in 1 click.
 - **Zero-waste Essence Conversions**: Automatic `3x Lesser <-> 1x Greater` math across plans, surplus, mail, bags, and right-click conversion hints.
@@ -90,7 +91,7 @@ Static guides don't know what's in your bags. Economy addons don't coordinate yo
 </p>
 
 ### 4. Companion Panels Everywhere You Click
-- **Mailbox** (Blizzard, Postbox, Postal, ElvUI, TSM): 1-click attach for mats, patterns & requests, a **Next recipient** button to mail every friend in a row, bank-only warnings, and WoW Forever First+Last name safety.
+- **Mailbox** (Blizzard, Postbox, Postal, ElvUI, TSM): 1-click attach for mats, patterns & requests, a **Next recipient** button to mail every friend in a row, bank-only warnings, and WoW Forever First+Last name safety. Friends appear with their full **First Last** name everywhere once it is known.
 - **Bank**: 1-click **Withdraw needed** for your current step, Wishlist, queued group mail, or reagents for accepted craft requests, and **Deposit later mats** to store what you only need at later steps.
 - **Merchant**: Highlights plan reagents and learnable rank books/recipes **directly in Blizzard's vendor window**, plus a side panel to buy exact missing quantities or buried Page 3 books (like *Expert Cookbook* for a friend) in 1 click.
 - **Auction House**: 1-click search for missing mats and **BoE BiS patterns** with gold balance summary, a **Bargain Radar** for group needs listed 20%+ below market, and (without TSM or Auctionator) a **Price mats** button that prices your plan one search per click.

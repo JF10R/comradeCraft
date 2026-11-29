@@ -430,6 +430,9 @@ function ns.ComputeNeeds(rank, target, known, allKnown, owned, learnable, mode, 
     end
     last.to, last.crafts = cur + 1, last.crafts + bestN
     last.back = (last.back or 0) + value -- what this step's crafts sell back (AH / disenchant / merchant)
+    local ss = last.sales or { ah = 0, de = 0, vendor = 0 } -- how: units per way, for the step's hint
+    ss.ah, ss.de, ss.vendor, ss.deBy = ss.ah + ahU, ss.de + deU, ss.vendor + venU, ss.deBy or deBy
+    last.sales = ss
     for sub, crafts in pairs(best.subs) do last.subs[sub] = (last.subs[sub] or 0) + crafts * bestN end
     cur = cur + 1
   end
@@ -624,12 +627,24 @@ function ns.RecipeBuyPrice(spell)
   return nil
 end
 
--- AH price of a recipe's teaching item (a looted pattern someone sells); nil without one.
+-- Recipe items a route may buy at the AH: { [item] = spell }. Scan.lua watches AH searches for them.
+ns.ahRecipeItems = ns.ahRecipeItems or {}
+ns.AH_MISSING_TTL = 86400 -- searched at the AH and not listed: out of the routes for a day
+
+-- True while a recipe item was searched at the AH and not listed (ComradeCraftDB.ahMissing).
+function ns.AHRecipeMissing(item)
+  local t = item and ComradeCraftDB and ComradeCraftDB.ahMissing and ComradeCraftDB.ahMissing[item]
+  return t ~= nil and time() - t < ns.AH_MISSING_TTL
+end
+
+-- AH price of a recipe's teaching item (a looted pattern someone sells); nil without one, or
+-- while a search found it unlisted.
 function ns.AuctionRecipePrice(spell)
   local lib = LibStub and LibStub("LibProfessionDB-1.0", true)
   local item, isBook = nil, false
   if lib and lib.GetRecipeItem then item, isBook = lib:GetRecipeItem(spell) end
-  local v = item and not isBook and ns.PriceSource and ns.PriceSource(item)
+  if not item or isBook or ns.AHRecipeMissing(item) then return nil end
+  local v = ns.PriceSource and ns.PriceSource(item)
   return v and v > 0 and v or nil
 end
 
@@ -650,8 +665,10 @@ function ns.AuctionRecipes(line, maxRank, known)
     local req = ns.RequiredSkill(spell, e.requiredSkill)
     if req and req <= maxRank and not known[spell] and not skipped[spell] and ns.Recipes[spell]
       and not (lib.IsHiddenRecipe and lib:IsHiddenRecipe(spell)) and ns.TaughtByItem(spell)
-      and not ns.IsVendorRecipe(spell) and ns.AuctionRecipePrice(spell) then
-      out[spell] = req
+      and not ns.IsVendorRecipe(spell) then
+      local item = lib.GetRecipeItem and lib:GetRecipeItem(spell)
+      if item then ns.ahRecipeItems[item] = spell end
+      if ns.AuctionRecipePrice(spell) then out[spell] = req end
     end
   end
   return out
@@ -1005,6 +1022,32 @@ function ns.DropCostlyBuys(rank, target, known, all, owned, learnable, mode, sto
   return gross, reached, plan, info, learnable, dropped
 end
 
+-- AH-bought recipes of the route (the pattern may not be listed): the route without each, so
+-- the step can name what replaces it. { [spell] = { spell = replacement|nil, extra = copper, reached } }
+local MAX_AH_FALLBACKS = 2
+function ns.AHFallbacks(rank, target, known, all, owned, learnable, mode, stock, breaks, gross, plan)
+  local out, n = nil, 0
+  local cost = ns.RouteNetCost(gross, plan, all or known, mode)
+  for _, st in ipairs(plan) do
+    local s = st.spell
+    if n >= MAX_AH_FALLBACKS then break end
+    if st.learn and not (out and out[s]) and ns.TaughtByItem(s) and not ns.IsVendorRecipe(s)
+      and ns.AuctionRecipePrice(s) then
+      n = n + 1
+      local l2 = {}
+      for sp, rq in pairs(learnable) do if sp ~= s then l2[sp] = rq end end
+      local g2, r2, p2 = ns.ComputeNeeds(rank, target, known, all, owned, l2, mode, stock, breaks)
+      local repl
+      for _, s2 in ipairs(p2) do
+        if s2.spell ~= s and s2.from < st.to and s2.to > st.from then repl = s2.spell break end
+      end
+      out = out or {}
+      out[s] = { spell = repl, extra = ns.RouteNetCost(g2, p2, all or known, mode) - cost, reached = r2 }
+    end
+  end
+  return out
+end
+
 function ns.UpdateNeeds(c)
   c.needs = {}
   if c.bankAlt then
@@ -1099,6 +1142,8 @@ function ns.UpdateNeeds(c)
     local oGross, oReached, _, oInfo = ns.ComputeNeeds(p.rank, target, known, all, remOwned, learnable, other, remStock, breaks)
     local alternatives = ns.QuestAlternatives(p, target, known, all, remOwned, learnable, mode, remStock, breaks,
       { reached = reached, cost = ns.RouteNetCost(gross, plan, all, mode) })
+    local ahFallback = ns.AHFallbacks(p.rank, target, known, all, remOwned, learnable, mode, remStock, breaks,
+      gross, plan)
     -- Other route's missing mats, against what is left before this route takes its share
     -- (no Lesser/Greater conversion: close enough for the comparison).
     ns.resaleCtx = nil
@@ -1155,6 +1200,7 @@ function ns.UpdateNeeds(c)
       knownOnly = { reached = kReached, reason = kInfo.reason },
       mode = mode, milestones = info.milestones, sales = info.sales, peak = info.peak, short = info.short,
       overPlan = overPlan, overReached = overReached, alternatives = alternatives, skippedBuys = skippedBuys,
+      ahFallback = ahFallback,
       alt = { mode = other, reached = oReached, milestones = oInfo.milestones, gross = oGross, items = oItems } }
   end
   if ns.Wishlist and ns.Wishlist.InjectNeeds and foundKey then

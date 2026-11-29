@@ -203,7 +203,7 @@ function ns.OrdersQueue(c, line)
         local rem = math.max(0, (r.qty or 1) - math.floor(((r.sentQty or 0) + haveOut) / mult))
         if rem > 0 then
           local dest = (ns.Requests.Recipient and ns.Requests.Recipient(r)) or r.from or ""
-          Push(r.spell, rem, dest:match("^[^-]+") or dest)
+          Push(r.spell, rem, ns.DisplayName(dest))
         end
       end
     end

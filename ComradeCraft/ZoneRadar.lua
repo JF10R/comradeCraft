@@ -82,7 +82,7 @@ function Radar.Scan(uiMap)
         for ckey, c in pairs(chars) do
           for _, p in pairs(c.professions or {}) do
             if p.skillLine == line and (p.max or 0) <= cap and (p.rank or 0) >= cap - 50 then
-              who[#who + 1] = ckey:match("^[^-]+") or ckey
+              who[#who + 1] = ns.DisplayName(ckey)
             end
           end
         end
@@ -109,7 +109,7 @@ function Radar.Scan(uiMap)
         local st = ns.Loot.RecipeStatus(itemID)
         if st and st.unknown and #st.unknown > 0 then
           local who = {}
-          for i = 1, math.min(3, #st.unknown) do who[#who + 1] = st.unknown[i].key:match("^[^-]+") or st.unknown[i].key end
+          for i = 1, math.min(3, #st.unknown) do who[#who + 1] = ns.DisplayName(st.unknown[i].key) end
           Push("fv:" .. itemID, {
             kind = "vendor", prio = 2, item = itemID, npc = v.npc, npcName = v.name,
             x = v.x, y = v.y, label = ns.ItemName and ns.ItemName(itemID) or ("item:" .. itemID),

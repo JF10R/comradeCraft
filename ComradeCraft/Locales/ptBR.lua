@@ -1063,6 +1063,10 @@ ns.Translations[loc] = {
   ["Wishlist completed: %s"] = "Lista concluída: %s",
   ["measured"] = "medido",
     -- Target skill (Plan tab)
+    ["Not listed? %s instead (%s)"] = "Não está à venda? %s no lugar (%s)",
+    ["same cost"] = "mesmo custo",
+    ["only to %d"] = "só até %d",
+    ["Click at the auction house: search it. Not listed: the plan drops it for a day."] = "Clique na casa de leilões: procurar. Se não houver, o plano a ignora por um dia.",
     ["Click: buy %dx (%s)"] = "Clique: comprar %dx (%s)",
     ["Nothing sent: already shared recently, or nothing to share yet."] = "Nada enviado: já compartilhado recentemente ou ainda não há nada para compartilhar.",
     ["Price mats (%d/%d)"] = "Preços dos materiais (%d/%d)",

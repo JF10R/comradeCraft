@@ -802,7 +802,7 @@ def main():
         -- Sales volume: a fresh saleRates entry (any addon may fill it) wins, a stale one is ignored.
         ns.SaleCap = oldCap
         ComradeCraftDB.saleRates = { [999812] = { perDay = 2, t = time() }, [999813] = { perDay = 9, t = 1 } }
-        assert(ns.SaleCap(999812) == 2 * ns.SALE_DAYS and ns.SaleCap(999813) == ns.DEFAULT_SALE_CAP,
+        assert(ns.SaleCap(999812) == 2 * 3 and ns.SaleCap(999813) == ns.DEFAULT_SALE_CAP,
           "sales volume: open saleRates slot, fresh only")
         ComradeCraftDB.saleRates = nil
         -- Budget: the route stops when the gold at hand (budget + earlier sales) runs out.
@@ -1433,6 +1433,7 @@ def main():
       end
       C_Container, C_Timer = oldC, oldTimer
       ComradeCraftDB.chars = saved3
+      ComradeCraftDB.fullNames = nil -- "Vez Stone" remembered here would relabel later "Vez-Realm" tests
 
       -- Disenchant: yields by required level and type; advice keeps ONE cheapest enchant target
       -- per slot the plan needs, keeps gear for a member it fits, disenchants the rest.
@@ -4642,6 +4643,199 @@ def main():
         assert(total == 0 and ns.bindUnknown and ns.bindUnknown[999795], "group: unknown bind not offered, replan queued")
         GetItemInfo, C_Item = oGet, oCI
         ns.bindUnknown = nil
+      end)() end
+
+      -- Pattern not listed at the AH: a complete search marks it, the route drops it for a day,
+      -- seeing it again clears the mark; the step names the recipe used instead.
+      do (function() -- own function: the outer one is at the 200-locals limit
+        local rb = ns.ForeverDB.RecipeSpellForItem(12697)
+        local oPS, oN, oI, oRR = ns.PriceSource, GetNumAuctionItems, GetAuctionItemInfo, ns.RequestRefresh
+        local function Stub() ns.PriceSource = function(item) return item == 12697 and 30000 or nil end end
+        Stub()
+        local refreshes = 0
+        ns.RequestRefresh = function() refreshes = refreshes + 1 end
+        assert(ns.AuctionRecipes(164, 300, {})[rb] and ns.ahRecipeItems[12697] == rb, "ah missing: pattern watched")
+        local get = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+        local nm = get and get(12697)
+        assert(type(nm) == "string", "ah missing: a name to search")
+        local list, total = {}, nil
+        GetNumAuctionItems = function() return #list, total or #list end
+        GetAuctionItemInfo = function(_, i)
+          return nil, nil, 1, nil, nil, nil, nil, nil, nil, 500, nil, nil, nil, nil, nil, nil, list[i]
+        end
+        local function Search(text)
+          ns.SetAHQueryForTest(text)
+          __frame.onEvent(__frame, "AUCTION_ITEM_LIST_UPDATE")
+          Stub() -- the scan re-detects the price source
+        end
+        ComradeCraftDB.ahMissing = nil
+        total = 60
+        Search(nm)
+        assert(not ns.AHRecipeMissing(12697), "ah missing: a partial page proves nothing")
+        total = nil
+        Search("zzz no such pattern")
+        assert(not ns.AHRecipeMissing(12697), "ah missing: another search leaves it")
+        Search(nm)
+        assert(ns.AHRecipeMissing(12697) and not ns.AuctionRecipePrice(rb) and not ns.AuctionRecipes(164, 300, {})[rb]
+          and refreshes == 1, "ah missing: searched and not listed, out of the route and replanned")
+        list = { 12697 }
+        Search(nm)
+        assert(not ns.AHRecipeMissing(12697) and ns.AuctionRecipePrice(rb) == 30000 and refreshes == 2,
+          "ah missing: listed again, back in the route")
+        ComradeCraftDB.ahMissing = { [12697] = time() - 86400 }
+        assert(not ns.AHRecipeMissing(12697), "ah missing: forgotten after a day")
+        ns.SetAHQueryForTest(nil)
+        ComradeCraftDB.ahMissing = nil
+        if ComradeCraftDB.ahPrices then ComradeCraftDB.ahPrices[12697] = nil end
+        GetNumAuctionItems, GetAuctionItemInfo, ns.RequestRefresh = oN, oI, oRR
+
+        -- The step says what replaces the pattern if it is not listed.
+        local vp = { skillLine = 164, rank = 190, max = 300 }
+        local vc = { level = 40, known = { [164] = {} }, needs = { [164] = { name = "Blacksmithing",
+          plan = { { spell = rb, from = 190, to = 200, crafts = 10, subs = {}, learn = true } }, reached = 200,
+          target = 200, cap = 300, items = {}, vendor = {}, gross = {}, milestones = {},
+          ahFallback = { [rb] = { spell = 2963, extra = 500, reached = 195 } } } } }
+        local e = ns.DescribeNeed(vp, vc).steps[1].entries[1]
+        assert(e.ah and e.recipeItem == 12697 and e.detail:find(ns.SpellName(2963), 1, true)
+          and e.detail:find("195", 1, true), "ah fallback: named on the step, got " .. tostring(e.detail))
+        ns.PriceSource = oPS
+
+        -- AHFallbacks: the route without the AH recipe, and what it costs more.
+        local oTB, oIV, oARP, oLC = ns.TaughtByItem, ns.IsVendorRecipe, ns.AuctionRecipePrice, ns.RecipeLearnCost
+        local oPS2 = ns.PriceSource
+        ns.Recipes[999861] = { 197, 30, 60, 1, 999862, 1, { 999863, 4 } }
+        ns.Recipes[999864] = { 197, 30, 60, 1, 999865, 1, { 999863, 1 } }
+        ns.InvalidateProducers()
+        ns.PriceSource = function(item) return item == 999863 and 100 or nil end
+        ns.TaughtByItem = function(sp) return sp == 999864 end
+        ns.IsVendorRecipe = function() return false end
+        ns.AuctionRecipePrice = function(sp) return sp == 999864 and 2000 or nil end
+        ns.RecipeLearnCost = ns.AuctionRecipePrice
+        local known, learn = { [999861] = true }, { [999864] = 10 }
+        local g, r, pl = ns.ComputeNeeds(1, 30, known, known, {}, learn, "cheap")
+        local uses = false
+        for _, st in ipairs(pl) do if st.spell == 999864 then uses = true end end
+        local fb = ns.AHFallbacks(1, 30, known, known, {}, learn, "cheap", nil, nil, g, pl)
+        assert(uses and fb and fb[999864] and fb[999864].spell == 999861 and fb[999864].extra > 0
+          and fb[999864].reached >= r and learn[999864] == 10, "ah fallback: route without it, dearer")
+        ns.TaughtByItem, ns.IsVendorRecipe, ns.AuctionRecipePrice, ns.RecipeLearnCost = oTB, oIV, oARP, oLC
+        ns.PriceSource = oPS2
+        ns.Recipes[999861], ns.Recipes[999864] = nil, nil
+        ns.InvalidateProducers()
+      end)() end
+
+      -- Full names: a friend's old client sends "First-<realm>"; labels and the mail form use
+      -- "First Last" from their sender name or a remembered one, never the bare first name.
+      do (function() -- own function: the outer one is at the 200-locals limit
+        local db = ComradeCraftDB
+        local sR, sP, sF = db.remote, db.peers, db.fullNames
+        db.remote = { ["Vezareth-"] = { peer = "pv", class = "PALADIN" },
+          ["Naine-Realm"] = { peer = "pn", class = "MAGE" }, ["Wo-Realm"] = { peer = "pn" },
+          ["Mini-Realm"] = { peer = "pn" } }
+        db.peers = { pv = { name = "Vezareth Ironcrest", included = true }, pn = { name = "Naine Tincelle", included = true } }
+        db.fullNames = { wo = "Wo Dalf", naine = "Naine Autre" } -- a stale remembered name: their own sender name wins
+        assert(ns.DisplayName("Vezareth-") == "Vezareth Ironcrest" and ns.DisplayName("Naine-Realm") == "Naine Tincelle"
+          and ns.DisplayName("Wo-Realm") == "Wo Dalf" and ns.DisplayName("Mini-Realm") == "Mini"
+          and ns.DisplayName("Jhf Mage-Realm") == "Jhf Mage", "names: full name shown when known")
+        assert(ns.ClassColored("Vezareth-", "PALADIN"):find("Vezareth Ironcrest", 1, true), "names: class-colored label")
+        -- Mail form: the To: box gets the full name.
+        local oTP, oBox, oSub, oFrame = ns.TwoPartNames, SendMailNameEditBox, SendMailSubjectEditBox, SendMailFrame
+        local function Box() return { text = "", SetText = function(b, t) b.text = t end, GetText = function(b) return b.text end,
+          SetFocus = function() end, IsShown = function() return true end, Show = function() end, Hide = function() end } end
+        ns.TwoPartNames = function() return true end
+        SendMailNameEditBox, SendMailSubjectEditBox, SendMailFrame = Box(), Box(), Box()
+        __frame.onEvent(__frame, "MAIL_SHOW")
+        ns.Mail.SelectRecipient("Vezareth-")
+        assert(SendMailNameEditBox.text == "Vezareth Ironcrest", "mail: full name filled, got " .. tostring(SendMailNameEditBox.text))
+        SendMailNameEditBox.text = ""
+        ns.Mail.SelectRecipient("Naine-Realm")
+        assert(SendMailNameEditBox.text == "Naine Tincelle", "mail: full name from the sender, got " .. tostring(SendMailNameEditBox.text))
+        __frame.onEvent(__frame, "MAIL_CLOSED")
+        ns.TwoPartNames, SendMailNameEditBox, SendMailSubjectEditBox, SendMailFrame = oTP, oBox, oSub, oFrame
+        -- Bare names learn their surname: seen in the guild roster, or as the sender of a message.
+        local oIG, oN, oR = IsInGuild, GetNumGuildMembers, GetGuildRosterInfo
+        IsInGuild, GetNumGuildMembers = function() return true end, function() return 1 end
+        GetGuildRosterInfo = function() return "Mini Bravo-Realm" end
+        ns.LearnFullNames()
+        IsInGuild, GetNumGuildMembers, GetGuildRosterInfo = oIG, oN, oR
+        assert(ns.DisplayName("Mini-Realm") == "Mini Bravo", "names: learned from the guild roster")
+        db.remote["Jesus-Realm"] = { peer = "pn" }
+        ns.Sync.OnMessage(ns.Sync.Encode({ t = "H", v = ns.Sync.PROTO, id = "pjx", c = {} }), "WHISPER", "Jesus Alpha")
+        assert(ns.DisplayName("Jesus-Realm") == "Jesus Alpha", "names: learned from a message sender")
+        db.peers.pjx = nil
+        db.remote, db.peers, db.fullNames = sR, sP, sF
+      end)() end
+
+      -- Resale realism (Star Belt case): neutral AH scans ignored, resale = lowest market figure,
+      -- sales cap = your house's share over 2 days, crowded by listings, gear at most 5.
+      do (function() -- own function: the outer one is at the 200-locals limit
+        local db = ComradeCraftDB
+        local oUFG, oUE, oCAH, oTSM, oPS = UnitFactionGroup, UnitExists, C_AuctionHouse, TSM_API, ns.PriceSource
+        local sAH, sSR = db.ahPrices, db.saleRates
+        -- Neutral AH: browse results are not recorded.
+        db.ahPrices = {}
+        UnitFactionGroup, UnitExists = function() return nil end, function() return true end
+        C_AuctionHouse = { GetBrowseResults = function() return { { itemKey = { itemID = 4329 }, minPrice = 43200, totalQuantity = 1 } } end }
+        __frame.onEvent(__frame, "AUCTION_HOUSE_SHOW")
+        assert(ns.IsNeutralAH(), "neutral ah: detected from the auctioneer")
+        __frame.onEvent(__frame, "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+        assert(not db.ahPrices[4329], "neutral ah: its prices are not your market")
+        __frame.onEvent(__frame, "AUCTION_HOUSE_CLOSED")
+        UnitFactionGroup = function() return "Alliance" end
+        __frame.onEvent(__frame, "AUCTION_HOUSE_SHOW")
+        assert(not ns.IsNeutralAH(), "neutral ah: faction AH")
+        C_AuctionHouse.GetBrowseResults = function() return { { itemKey = { itemID = 4329 }, minPrice = 24259, totalQuantity = 58 } } end
+        __frame.onEvent(__frame, "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+        assert(db.ahPrices[4329] and db.ahPrices[4329].price == 24259 and ns.ListingCount(4329) == 58,
+          "faction ah: price and listing count recorded")
+        __frame.onEvent(__frame, "AUCTION_HOUSE_CLOSED")
+        UnitFactionGroup, UnitExists, C_AuctionHouse = oUFG, oUE, oCAH
+
+        -- Resale: the lowest of live, TSM market, region sale avg x1.15. Buying keeps the live price.
+        TSM_API = { GetCustomPriceValue = function(expr, key)
+          if key ~= "i:4329" then return nil end
+          return ({ DBMarket = 19592, DBRegionSaleAvg = 18400, ["DBRegionSoldPerDay*1000"] = 11004 })[expr]
+        end }
+        ns.PriceSource = function(item) return item == 4329 and 43200 or nil end
+        assert(ns.ResalePrice(4329) == 19592 and ns.PriceSource(4329) == 43200, "resale: market value, not the spike")
+        ns.PriceSource = function(item) return item == 4329 and 15000 or nil end
+        assert(ns.ResalePrice(4329) == 15000, "resale: a lower live price wins")
+        ns.PriceSource = function() return nil end
+        assert(ns.ResalePrice(4329) == nil, "resale: no price source, no AH resale")
+
+        -- Sales cap: 11/day region x 0.18 x 2 days = 3.96; 58 listings up -> 0; gear at most 5.
+        local oGet = GetItemInfo
+        GetItemInfo = function(id)
+          if id == 4329 then return "Star Belt", "|Hitem:4329|h", 2, 40, 35, "", "", 1, "INVTYPE_WAIST", 0, 2120, 4, 1 end
+          return oGet(id)
+        end
+        db.saleRates = nil
+        db.ahPrices = { [4329] = { price = 24259, t = time() } }
+        assert(ns.SaleCap(4329) == 3, "sales cap: region figure scaled to your house, got " .. ns.SaleCap(4329))
+        db.ahPrices[4329].n = 58
+        assert(ns.SaleCap(4329) == 0, "sales cap: 58 listings already up, got " .. ns.SaleCap(4329))
+        db.ahPrices[4329].n = nil
+        db.saleRates = { [4329] = { perDay = 10, t = time() } }
+        assert(ns.SaleCap(4329) == 5, "sales cap: gear at most 5, got " .. ns.SaleCap(4329))
+        GetItemInfo = oGet
+        TSM_API, ns.PriceSource, db.ahPrices, db.saleRates = oTSM, oPS, sAH, sSR
+
+        -- Browse filters that can hide a pattern: no "absent" verdict through them.
+        assert(ns.BrowseFiltersHide({ 1 }) and ns.BrowseFiltersHide({ 6 }) and not ns.BrowseFiltersHide({ 5, 6, 7, 8 })
+          and not ns.BrowseFiltersHide({}) and select(2, ns.BrowseFiltersHide({ 3 })), "browse filters: hiding ones detected")
+
+        -- Each step says how its crafts are sold (what its resale counts).
+        ns.Recipes[999871] = { 197, 1, 30, 1, 999872, 1, { 2589, 1 } }
+        ns.InvalidateProducers()
+        local oIP = ns.ItemPrices[999872]
+        ns.ItemPrices[999872] = { 50, 0 }
+        ns.PriceSource = function(item) return item == 2589 and 10 or nil end
+        local _, _, pl = ns.ComputeNeeds(1, 10, { [999871] = true }, nil, {}, nil, "cheap")
+        local st = pl[1]
+        assert(st and st.sales and math.abs(st.sales.vendor + st.sales.ah + st.sales.de - st.crafts) < 1e-6
+          and st.sales.vendor > 0, "step sales: every craft accounted for, merchant here")
+        ns.PriceSource, ns.ItemPrices[999872], ns.Recipes[999871] = oPS, oIP, nil
+        ns.InvalidateProducers()
       end)() end
 
       -- Log: commands and their output are kept, colors stripped; errors logged then re-raised.

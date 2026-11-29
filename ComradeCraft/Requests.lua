@@ -168,8 +168,8 @@ function Requests.OnRemote(id, q, sender)
       if ns.PlaySound then ns.PlaySound("request") end
       local msgFmt = clean.spell == 0 and L["%s asks %s for %dx %s."] or L["%s asks %s to craft %dx %s."]
       ns.Alerts.Notify({ title = L["New craft request"],
-        text = msgFmt:format(clean.from:match("^[^-]+") or clean.from,
-          clean.to:match("^[^-]+") or clean.to, clean.qty, Requests.Label(clean)),
+        text = msgFmt:format(ns.DisplayName(clean.from),
+          ns.DisplayName(clean.to), clean.qty, Requests.Label(clean)),
         item = clean.item ~= 0 and clean.item or nil,
         buttons = { { L["Open"], function()
           ComradeCraftDB.ui = ComradeCraftDB.ui or {}
@@ -217,7 +217,7 @@ function Requests.Create(to, spell, qty, note, meta)
   DB()[r.id] = r
   Send(r)
   ns.Log(("request: %s -> %s spell %d x%d"):format(r.from, r.to, spell, r.qty))
-  ns.Print(L["Request sent to %s. It is delivered as soon as you are both online."]:format(to:match("^[^-]+") or to))
+  ns.Print(L["Request sent to %s. It is delivered as soon as you are both online."]:format(ns.DisplayName(to)))
   if ns.RefreshWindow then ns.RefreshWindow() end
   return r
 end
@@ -234,7 +234,7 @@ function Requests.CreateItem(to, itemID, qty, note)
   DB()[r.id] = r
   Send(r)
   ns.Log(("bank request: %s -> %s item %d x%d"):format(r.from, r.to, itemID, r.qty))
-  ns.Print(L["Request sent to %s. It is delivered as soon as you are both online."]:format(to:match("^[^-]+") or to))
+  ns.Print(L["Request sent to %s. It is delivered as soon as you are both online."]:format(ns.DisplayName(to)))
   if ns.RefreshWindow then ns.RefreshWindow() end
   return r
 end
@@ -422,8 +422,8 @@ function Requests.ScanInbox()
         item = ns.Recipes[spell][5], qty = math.max(1, math.min(1000, qty)), status = "pending",
         created = now, updated = 0, acked = 0, byMail = true }
       added = added + 1
-      ns.Print(L["%s asks %s to craft %dx %s."]:format(from:match("^[^-]+") or from,
-        ns.CharKey():match("^[^-]+"), qty, ns.SpellName(spell)) .. " " .. L["(by mail)"])
+      ns.Print(L["%s asks %s to craft %dx %s."]:format(ns.DisplayName(from),
+        ns.DisplayName(ns.CharKey()), qty, ns.SpellName(spell)) .. " " .. L["(by mail)"])
     end
   end
   if added > 0 then
@@ -618,7 +618,7 @@ local function CreateDialog()
     GameTooltip:AddLine(L["Multi-profession craft chain"], 1, 0.82, 0)
     for i, st in ipairs(steps) do
       GameTooltip:AddDoubleLine(("%d. %dx %s"):format(i, st.qty, ns.SpellName(st.spell)),
-        st.to:match("^[^-]+") or st.to, 1, 1, 1, 0.5, 0.8, 1)
+        ns.DisplayName(st.to), 1, 1, 1, 0.5, 0.8, 1)
     end
     GameTooltip:Show()
   end)
@@ -630,7 +630,7 @@ end
 function Requests.ShowDialog(to, spell, defaultNote)
   if not dialog then CreateDialog() end
   dialog.to, dialog.spell, dialog.itemID = to, spell, nil
-  dialog.title:SetText(L["Ask %s to craft %s"]:format(to:match("^[^-]+") or to, ns.SpellName(spell)))
+  dialog.title:SetText(L["Ask %s to craft %s"]:format(ns.DisplayName(to), ns.SpellName(spell)))
   dialog.qty:SetText("1")
   dialog.note:SetText(defaultNote or "")
   local chain = Requests.BuildChain(to, spell, 1)
@@ -648,7 +648,7 @@ function Requests.ShowItemDialog(to, itemID, defaultQty)
   if not dialog then CreateDialog() end
   dialog.to, dialog.spell, dialog.itemID = to, 0, itemID
   local name = ns.ItemName and ns.ItemName(itemID) or ("item:" .. tostring(itemID))
-  dialog.title:SetText(L["Ask %s for %s"]:format(to:match("^[^-]+") or to, name))
+  dialog.title:SetText(L["Ask %s for %s"]:format(ns.DisplayName(to), name))
   dialog.qty:SetText(tostring(math.max(1, math.floor(defaultQty or 1))))
   dialog.note:SetText("")
   dialog.chain:Hide()

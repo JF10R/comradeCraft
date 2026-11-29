@@ -69,14 +69,7 @@ end
 
 -- Items sold per day at the AH: saleRates (fresh), else TSM; nil when unknown.
 function ns.SalesPerDay(item)
-  local r = ComradeCraftDB and ComradeCraftDB.saleRates and ComradeCraftDB.saleRates[item]
-  if type(r) == "table" and type(r.perDay) == "number" and (time() - (r.t or 0)) <= ns.SALE_RATE_TTL then
-    return r.perDay
-  end
-  if TSM_API and TSM_API.GetCustomPriceValue then
-    local ok, v = pcall(TSM_API.GetCustomPriceValue, "DBRegionSoldPerDay*1000", "i:" .. item)
-    if ok and type(v) == "number" then return v / 1000 end
-  end
+  return ns.RealmSoldPerDay(item)
 end
 
 local function Stackable(item)
@@ -104,7 +97,7 @@ function ns.CraftEconomics(spell, can, mine, memo)
   local r = ns.Recipes[spell]
   -- BoP or bind unknown (not cached yet): no AH sale to count on.
   if not (r and r[5] and r[5] ~= 0 and ns.PriceSource) or ns.IsBoP(r[5]) ~= false then return nil end
-  local price = ns.PriceSource(r[5])
+  local price = ns.ResalePrice(r[5])
   if not price then return nil end
   local cost = ns.RecipeMatsCost(spell, can, memo)
   if not cost then return nil end

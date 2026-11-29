@@ -135,13 +135,29 @@ local function LayoutProfession(y, name, p, c, own, key)
       yy = yy + nh + 4
     end
     for idx, e in ipairs(step.entries) do
-      if e.kind == "craft" and e.item and e.item ~= 0 and ns.Synergies and ns.Synergies.DisenchantTarget then
-        local deTo = ns.Synergies.DisenchantTarget(key, e.item)
-        if deTo then
-          local hint = "|cff80ff80" .. (deTo == key and L["Disenchant for your enchanting plan"]
-            or L["Send to %s to disenchant"]:format(ShortName(deTo))) .. "|r"
+      if e.kind == "craft" and e.item and e.item ~= 0 then
+        local hint
+        local deTo = ns.Synergies and ns.Synergies.DisenchantTarget and ns.Synergies.DisenchantTarget(key, e.item)
+        local deText = deTo and (deTo == key and L["Disenchant for your enchanting plan"]
+          or L["Send to %s to disenchant"]:format(ShortName(deTo)))
+        local s = e.spell == step.spell and step.sales
+        if s then
+          -- What the step's resale actually counts: "1 at the AH, disenchant 25 with you".
+          local function R(x) return math.floor(x + 0.5) end
+          local parts = {}
+          if R(s.ah) > 0 then parts[#parts + 1] = L["%d at the AH"]:format(R(s.ah)) end
+          if R(s.de) > 0 then
+            parts[#parts + 1] = deText and (deText .. " (" .. R(s.de) .. ")")
+              or L["disenchant %d with %s"]:format(R(s.de), s.deBy == key and L["you"] or ShortName(s.deBy or "?"))
+          end
+          if R(s.vendor) > 0 then parts[#parts + 1] = L["%d to a merchant"]:format(R(s.vendor)) end
+          hint = #parts > 0 and table.concat(parts, ", ") or nil
+        elseif not step.sales then
+          hint = deText -- plan saved by an older version: no split known
+        end
+        if hint then
           e = { kind = e.kind, spell = e.spell, item = e.item, n = e.n, label = e.label, text = e.text, dim = e.dim,
-            detail = (e.detail and e.detail ~= "" and (e.detail .. "  -  ") or "") .. hint }
+            detail = (e.detail and e.detail ~= "" and (e.detail .. "  -  ") or "") .. "|cff80ff80" .. hint .. "|r" }
         end
       end
       yy = yy + PlaceStep(PROF_W + 4, y - yy, RIGHT_W - 4, e, own, idx % 2 == 0)
