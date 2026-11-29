@@ -4337,6 +4337,9 @@ def main():
           db.foreverPeers, db.foreverDrops = {}, { [88884] = { d = 1, k = 51 } }
           for i = 1, 5 do Msg({ t = "F", id = "dr" .. i, d = { [88884] = { 500, 500 } } }, "GUILD", "Spam-Realm") end
           local pct = FDB.DropRate(88884)
+          db.foreverPeers, db.foreverDrops = { rare = { from = "R", drops = { [88886] = { d = 6, k = 5001 } } } }, {}
+          local rare = FDB.DropRate(88886)
+          assert(rare and rare > 0 and rare < 1, "rare drop not scaled away: " .. tostring(rare))
           db.foreverPeers, db.foreverDrops = sP, sD
           for i = 1, 5 do db.peers["dr" .. i] = nil end
           assert(pct and pct < 70, "drop rate bounded: " .. tostring(pct))
@@ -4358,7 +4361,7 @@ def main():
           assert(db.remote["KeyB-Realm"].updated == 150 and db.remote["KeyB-Realm"].peer == "dB", "relay still works")
           Msg({ t = "D", id = "dA", key = "KeyA-Realm", rec = R(100) }, "WHISPER", "Da-Realm")
           assert(db.remote["KeyA-Realm"], "direct D for an announced key stored")
-          assert(S.CleanSummary({ u = now + 3 * 86400 }) == nil, "future summary date rejected")
+          assert(S.CleanSummary({ u = now + 3 * 86400 }).u == 0, "future summary date zeroed")
           for i = 1, 60 do Msg({ t = "D", id = "dA", orig = "dB", key = "Relay" .. i .. "-Realm", rec = R(100) }, "WHISPER", "Da-Realm") end
           local n = 0
           for _, r in pairs(db.remote) do if r.peer == "dB" then n = n + 1 end end
@@ -4501,6 +4504,11 @@ def main():
           local h = sent[1]
           local ok = h and h.target == "Ex-Realm" and h.msg.t == "H" and h.msg.r and not next(h.msg.c)
           local dropped = not next(db.peers.ex1.chars or {})
+          db.peers.ex2 = { included = false, name = "Stub-Realm", chars = {} }
+          sent = {}
+          S.Exclude("ex2")
+          ok = ok and #sent == 0
+          db.peers.ex2 = nil
           db.peers.ex1 = nil
           assert(ok and dropped, "empty HELLO sent, summaries dropped")
         end)

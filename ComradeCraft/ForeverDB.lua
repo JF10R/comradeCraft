@@ -167,16 +167,16 @@ end
 -- A peer weighs at most PEER_KILLS kills (its drops scaled to match).
 function FDB.DropRate(itemID)
   if not (ComradeCraftDB and itemID and itemID > 0) then return nil end
-  local drops, kills = 0, 0
+  local drops, kills, seen = 0, 0, 0 -- seen: unscaled drops, so a rare drop is not scaled away
   local function Add(e, cap)
     if e and (e.d or 0) >= 1 and (e.k or 0) >= 2 then
       local k = math.min(e.k - 1, cap or math.huge)
-      drops, kills = drops + (e.d - 1) * k / (e.k - 1), kills + k
+      drops, kills, seen = drops + (e.d - 1) * k / (e.k - 1), kills + k, seen + e.d - 1
     end
   end
   Add(ComradeCraftDB.foreverDrops and ComradeCraftDB.foreverDrops[itemID])
   for _, p in pairs(ComradeCraftDB.foreverPeers or {}) do Add(p.drops and p.drops[itemID], PEER_KILLS) end
-  if kills >= 10 and drops >= 1 then
+  if kills >= 10 and seen >= 1 then
     return math.min(100, (drops / kills) * 100), kills
   end
 end

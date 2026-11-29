@@ -99,7 +99,7 @@ function Sync.CleanSummary(s)
   if type(s) ~= "table" then return nil end
   local out = { u = Num(s.u, 0, 2 ^ 31) or 0, cl = Class(s.cl), lv = Num(s.lv, 1, 200),
     sp = Str(s.sp, 40), ba = s.ba and true or nil, p = {} }
-  if out.u > time() + MAX_SKEW then return nil end
+  if out.u > time() + MAX_SKEW then out.u = 0 end -- kept (still shared), but never fetched for it
   local n = 0
   for line, x in pairs(type(s.p) == "table" and s.p or {}) do
     line = Num(line, 1, 2 ^ 24)
@@ -1015,6 +1015,7 @@ function Sync.Exclude(id)
   local db = DB()
   local peer = db.peers[id]
   if not peer then return end
+  local wasIncluded = peer.included
   peer.included = false
   peer.chars, peer.skillups = {}, nil
   for key, rec in pairs(db.remote) do
@@ -1022,7 +1023,9 @@ function Sync.Exclude(id)
   end
   Invalidate()
   -- A HELLO listing no character: their client drops the ones we shared (r = no reply wanted).
-  if peer.name then Sync.Send({ t = "H", v = PROTO, id = db.accountId, r = true, c = {} }, "WHISPER", peer.name) end
+  if wasIncluded and peer.name then
+    Sync.Send({ t = "H", v = PROTO, id = db.accountId, r = true, c = {} }, "WHISPER", peer.name)
+  end
   if ns.RefreshWindow then ns.RefreshWindow() end
 end
 
