@@ -226,9 +226,13 @@ end
 local panel, button, rows, dismissed = nil, nil, nil, false
 local Draw
 
--- In-flight guard: after a buy, ignore buy clicks until needs are recomputed after the bag
--- update (Core's refresh calls Merchant.UpdatePanel) or 1.5 s pass.
+-- In-flight guard: after a buy, ignore buy clicks until needs were recomputed after the bag
+-- update (UpdateNeeds replaces c.needs) or 1.5 s pass.
 local inflight
+local function CurNeeds()
+  local c = ComradeCraftDB and ComradeCraftDB.chars and ComradeCraftDB.chars[ns.CharKey()]
+  return c and c.needs
+end
 local function StartBuy()
   if inflight then return false end
   if C_Timer and C_Timer.After then
@@ -322,13 +326,8 @@ local function CreatePanel()
   rows = {}
 end
 
--- Called by Core after needs were recomputed: releases the guard once the bag update was seen.
-function Merchant.UpdatePanel()
-  if inflight and inflight.bagSeen then inflight = nil end
-  Draw()
-end
-
 function Draw()
+  if inflight and inflight.bagNeeds and CurNeeds() ~= inflight.bagNeeds then inflight = nil end
   Merchant.HighlightSlots()
   if not panel then return end
   if dismissed or not isOpen or (ns.PanelEnabled and not ns.PanelEnabled("merchant")) then panel:Hide() return end
@@ -387,6 +386,7 @@ function Draw()
   end
   panel:Show()
 end
+Merchant.UpdatePanel = Draw
 
 local merchantHooked
 local function HookMerchantUI()
@@ -407,6 +407,6 @@ ns.On("MERCHANT_CLOSED", function()
   if panel then panel:Hide() end
 end)
 ns.On("BAG_UPDATE_DELAYED", function()
-  if inflight then inflight.bagSeen = true end -- needs refresh follows ~0.3 s later
+  if inflight then inflight.bagNeeds = CurNeeds() or false end -- Core's UpdateNeeds follows ~0.3 s later
   if isOpen then Draw() end
 end)

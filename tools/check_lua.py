@@ -4030,7 +4030,11 @@ def main():
         spy.owner.scripts.OnClick(spy.owner)
         assert(bought == 4, "merchant: row click ignored while a purchase is in flight")
         f.onEvent(f, "BAG_UPDATE_DELAYED")
-        ns.Merchant.UpdatePanel() -- Core refresh after the bag update: needs recomputed
+        ns.Merchant.UpdatePanel() -- e.g. Window's item-info redraw: needs not recomputed yet
+        btn.scripts.OnClick(btn)
+        assert(bought == 4, "merchant: guard held until needs are recomputed")
+        ns.UpdateNeeds(ns.CharData()) -- Core refresh after the bag update
+        ns.Merchant.UpdatePanel()
         btn.scripts.OnClick(btn)
         assert(bought == 8, "merchant: buys again once needs were refreshed")
         for _, fn in ipairs(timers) do fn() end -- 1.5 s fallback releases without a bag update
