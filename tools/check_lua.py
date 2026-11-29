@@ -17,6 +17,7 @@ STUBS = r"""
 local Widget
 local methods = {
   SetScript = function(self, name, fn) self.scripts[name] = fn if name == "OnEvent" then self.onEvent = fn end end,
+  GetScript = function(self, name) return self.scripts[name] end,
   Show = function(self) self.shown = true if self.scripts.OnShow then self.scripts.OnShow(self) end end,
   Hide = function(self) self.shown = false end,
   IsShown = function(self) return self.shown end,
@@ -3961,6 +3962,44 @@ def main():
         ns.InvalidateProducers() -- test recipes removed above
         ns.PriceSource = oPS
         ns.ItemPrices, ns.RecipeLearnCost, ns.resaleCtx = oIP, oLC, oCtx
+      end)() end
+
+      -- UI audit: shared tooltip spy for panel rows (OnEnter re-run when a hovered row changes item).
+      function __TooltipSpy() -- global: the outer function is at the 200-locals limit
+        local tt, spy = MockWidget(), { items = {}, lines = {} }
+        tt.IsOwned = function() return true end
+        tt.SetItemByID = function(_, id) spy.items[#spy.items + 1] = id end
+        tt.AddLine = function(_, s) spy.lines[#spy.lines + 1] = s end
+        return tt, spy
+      end
+
+      do (function() -- Mail: surname-safe name match; hovered rows refresh their tooltip.
+        local chars = ComradeCraftDB.chars
+        chars["Mirandaa Jenkins-Realm"] = { class = "HUNTER", level = 25 }
+        assert(ns.Mail.KeyForName("Mirandaa Smith") == nil, "mail name: stranger with same first name not matched")
+        assert(ns.Mail.KeyForName("Mirandaa") == "Mirandaa Jenkins-Realm", "mail name: bare first name still matched")
+        chars["Mirandaa Jenkins-Realm"], chars["Mirandaa-Realm"] = nil, { class = "HUNTER", level = 25 }
+        assert(ns.Mail.KeyForName("Mirandaa Jenkins") == "Mirandaa-Realm", "mail name: pre-surname key still matched")
+        chars["Mirandaa-Realm"] = nil
+        local saved = { MailFrame, SendMailFrame, PostboxFrame, SendMailNameEditBox, GameTooltip,
+          ns.Mail.CurrentRecipient, ns.Mail.ItemsFor, ns.Mail.NextRecipient }
+        MailFrame, SendMailFrame, PostboxFrame, SendMailNameEditBox = nil, nil, nil, nil
+        local tt, spy = __TooltipSpy()
+        GameTooltip = tt
+        local list = { { item = 2589, n = 2, inBags = 2, inBank = 0 } }
+        ns.Mail.CurrentRecipient = function() return "Vez-Realm" end
+        ns.Mail.ItemsFor = function() return list end
+        ns.Mail.NextRecipient = function() return nil, 0 end
+        f.onEvent(f, "MAIL_SHOW")
+        spy.items = {}
+        ns.Mail.UpdatePanel()
+        assert(#spy.items == 0, "mail rows: unchanged row keeps its tooltip")
+        list = { { item = 2592, n = 3, inBags = 3, inBank = 0 } }
+        ns.Mail.UpdatePanel()
+        assert(spy.items[1] == 2592, "mail rows: hovered row re-shows tooltip for its new item")
+        f.onEvent(f, "MAIL_CLOSED")
+        MailFrame, SendMailFrame, PostboxFrame, SendMailNameEditBox, GameTooltip,
+          ns.Mail.CurrentRecipient, ns.Mail.ItemsFor, ns.Mail.NextRecipient = unpack(saved, 1, 8)
       end)() end
 
       -- Log: commands and their output are kept, colors stripped; errors logged then re-raised.

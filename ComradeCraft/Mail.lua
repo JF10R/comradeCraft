@@ -41,7 +41,8 @@ function Mail.KeyForName(name)
       return key
     end
     local sfirst = short:match("^%S+")
-    if first and sfirst and sfirst == first then
+    -- First-name match only when one side has no surname: "A Smith" must not map to "A Jenkins".
+    if first and sfirst and sfirst == first and not (norm:find(" ", 1, true) and short:find(" ", 1, true)) then
       partial = partial == nil and key or false -- ambiguous if two chars share first name
     end
   end
@@ -613,10 +614,7 @@ local function UpdatePanel()
   end
   AnchorPanel()
   local to = Mail.CurrentRecipient()
-  for _, r in ipairs(rows) do
-    r:Hide()
-    r.itemID, r.recipKey, r.to, r.qtyNum = nil, nil, nil, nil
-  end
+  local used = 0 -- rows stay shown across redraws (no tooltip flicker); the tail is hidden below
   if panel.nextBtn then panel.nextBtn:Hide() end
   local y = -32
   local chars = ns.AllChars()
@@ -644,7 +642,9 @@ local function UpdatePanel()
         local name, _, icon = ItemInfo(it.item)
         local inBags, inBank = it.inBags or 0, it.inBank or 0
         local bankOnly = inBags == 0
-        r.to, r.itemID, r.qtyNum = to, it.item, inBags
+        local changed = r.mode ~= "item" or r.itemID ~= it.item
+        r.mode, r.to, r.itemID, r.qtyNum, r.recipKey, r.recipClass = "item", to, it.item, inBags, nil, nil
+        used = i
         r:ClearAllPoints()
         r:SetPoint("TOPLEFT", 10, y)
         r.icon:SetTexture(icon)
@@ -664,6 +664,7 @@ local function UpdatePanel()
         end
         r.sub:SetText(ItemReason(it))
         r:Show()
+        if changed and GameTooltip and GameTooltip:IsOwned(r) then r:GetScript("OnEnter")(r) end
         y = y - 30
       end
       if #items > MAX_ROWS then
@@ -719,7 +720,9 @@ local function UpdatePanel()
         local r = rows[i]
         if not r then r = CreateRow(panel) rows[i] = r end
         local bankOnly = (rec.bagItems or 0) == 0
-        r.recipKey, r.recipClass = rec.key, rec.class
+        local changed = r.mode ~= "recip" or r.recipKey ~= rec.key
+        r.mode, r.recipKey, r.recipClass, r.itemID, r.to, r.qtyNum = "recip", rec.key, rec.class, nil, nil, nil
+        used = i
         r:ClearAllPoints()
         r:SetPoint("TOPLEFT", 10, y)
         r.icon:SetTexture("Interface\\Minimap\\Tracking\\Mailbox")
@@ -736,6 +739,7 @@ local function UpdatePanel()
         if bankOnly then sub = sub ~= "" and (sub .. " (" .. L["in bank"] .. ")") or L["in bank"] end
         r.sub:SetText(sub)
         r:Show()
+        if changed and GameTooltip and GameTooltip:IsOwned(r) then r:GetScript("OnEnter")(r) end
         y = y - 30
       end
       panel.foot:SetText(L["Click a member to highlight their items."])
@@ -743,6 +747,11 @@ local function UpdatePanel()
       panel.foot:Show()
       y = y - 16
     end
+  end
+  for i = used + 1, #rows do
+    local r = rows[i]
+    r:Hide()
+    r.mode, r.itemID, r.recipKey, r.to, r.qtyNum = nil, nil, nil, nil, nil
   end
   panel:SetHeight(math.max(84, -y + 10))
   panel:Show()
