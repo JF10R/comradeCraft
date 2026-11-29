@@ -26,7 +26,7 @@ A reliability release: a full code audit, with every finding fixed.
 - **Fixed**: the Goldmaking **Restock** button did nothing with Auctionator installed.
 
 ### Panels
-- **Full names everywhere**: friends still on an older ComradeCraft show up as *Vezareth Ironcrest* instead of just *Vezareth* in lists, tooltips, requests and panels, and the mailbox fills in their full name. Names are learned as soon as the character is seen in your guild, friends list or group, or sends you an update.
+- **Full names everywhere**: friends still on an older ComradeCraft show up as *Vezareth Ironcrest* instead of just *Vezareth* in lists, tooltips, requests and panels, and the mailbox fills in their full name. Names are learned as soon as the character is seen in your guild, friends list or group, or when a player you added sends you an update (a name already known is never replaced).
 - **Mailbox & Trade**: a stranger with the same first name as a friend (e.g. *Mirandaa Smith* vs *Mirandaa Jenkins*) is no longer mistaken for them.
 - **Merchant**: buy rows now say `Click: buy 5x (price)`, and a quick double click can no longer buy twice.
 - **Bank & Trade**: clicking a row now moves the full amount, across several stacks.

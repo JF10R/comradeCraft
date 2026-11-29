@@ -4761,7 +4761,13 @@ def main():
         assert(ns.DisplayName("Mini-Realm") == "Mini Bravo", "names: learned from the guild roster")
         db.remote["Jesus-Realm"] = { peer = "pn" }
         ns.Sync.OnMessage(ns.Sync.Encode({ t = "H", v = ns.Sync.PROTO, id = "pjx", c = {} }), "WHISPER", "Jesus Alpha")
-        assert(ns.DisplayName("Jesus-Realm") == "Jesus Alpha", "names: learned from a message sender")
+        assert(ns.DisplayName("Jesus-Realm") == "Jesus", "names: a stranger's sender name is not learned")
+        db.peers.pjx = { included = true, names = {} }
+        ns.Sync.OnMessage(ns.Sync.Encode({ t = "H", v = ns.Sync.PROTO, id = "pjx", c = {} }), "WHISPER", "Jesus Alpha")
+        assert(ns.DisplayName("Jesus-Realm") == "Jesus Alpha", "names: learned from an added player's sender name")
+        db.fullNames.wo = "Wo Dalf"
+        ns.Sync.OnMessage(ns.Sync.Encode({ t = "H", v = ns.Sync.PROTO, id = "pjx", c = {} }), "WHISPER", "Wo Smith")
+        assert(db.fullNames.wo == "Wo Dalf", "names: a known full name is never replaced by a sender")
         db.peers.pjx = nil
         db.remote, db.peers, db.fullNames = sR, sP, sF
       end)() end
