@@ -4041,6 +4041,41 @@ def main():
           ns.Merchant.PlanItems, ns.Merchant.RecipeItems = unpack(saved, 1, 8)
       end)() end
 
+      do (function() -- Bank: row click withdraws across stacks; slot events coalesced; rows refresh tooltip.
+        local saved = { C_Container, GameTooltip, C_Timer, ns.Bank.Items, ns.Bank.DepositItems }
+        local stacks, moved = { 20, 20, 5 }, 0
+        C_Container = {
+          GetContainerNumSlots = function(bag) return bag == -1 and 3 or 0 end,
+          GetContainerItemInfo = function(bag, slot)
+            if bag == -1 and stacks[slot] then return { itemID = 2592, stackCount = stacks[slot] } end
+          end,
+          UseContainerItem = function(_, slot) moved = moved + stacks[slot] stacks[slot] = nil end,
+        }
+        local tt, spy = __TooltipSpy()
+        tt.SetOwner = function(_, o) spy.owner = o end
+        GameTooltip = tt
+        local calls = 0
+        ns.Bank.Items = function() calls = calls + 1 return { { item = 2592, n = 45, reason = "plan" } } end
+        ns.Bank.DepositItems = function() return {} end
+        f.onEvent(f, "BANKFRAME_OPENED")
+        assert(spy.owner, "bank test setup: row hovered")
+        spy.items = {}
+        ns.Bank.UpdatePanel()
+        assert(#spy.items == 0, "bank rows: unchanged row keeps its tooltip")
+        spy.owner.scripts.OnClick(spy.owner)
+        assert(moved == 45, "bank: row click withdraws every stack needed, moved " .. moved)
+        local timers = {}
+        C_Timer = { After = function(_, fn) timers[#timers + 1] = fn end }
+        calls = 0
+        for _ = 1, 5 do f.onEvent(f, "PLAYERBANKSLOTS_CHANGED") end
+        assert(calls == 0, "bank: slot events coalesced, rebuilt " .. calls .. " times at once")
+        for _, fn in ipairs(timers) do fn() end
+        assert(calls >= 1 and calls <= 2, "bank: one coalesced rebuild, got " .. calls)
+        C_Timer = saved[3]
+        f.onEvent(f, "BANKFRAME_CLOSED")
+        C_Container, GameTooltip, C_Timer, ns.Bank.Items, ns.Bank.DepositItems = unpack(saved, 1, 5)
+      end)() end
+
       -- Log: commands and their output are kept, colors stripped; errors logged then re-raised.
       local log = ComradeCraftDB.log
       local joined = table.concat(log, " / ")

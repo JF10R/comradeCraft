@@ -275,15 +275,20 @@ local function Step()
   end
 end
 
-function Bank.WithdrawAll()
-  if not isOpen then return end
-  local items = Bank.Items()
-  if #items == 0 then return end
-  for _, it in ipairs(items) do queue[#queue + 1] = { item = it.item, n = it.n } end
+-- Queues `qty` of `item` (several bank stacks if needed) for the paced withdraw loop.
+function Bank.Withdraw(item, qty)
+  if not isOpen or (InCombatLockdown and InCombatLockdown()) then return end
+  for _, job in ipairs(queue) do if job.item == item then return end end -- already queued
+  queue[#queue + 1] = { item = item, n = qty }
   if not running then
     running = true
     Step()
   end
+end
+
+function Bank.WithdrawAll()
+  if not isOpen then return end
+  for _, it in ipairs(Bank.Items()) do Bank.Withdraw(it.item, it.n) end
 end
 
 -- Free slots in generic bank space (bank + family-0 bank bags): caps how many stacks we deposit.
@@ -402,7 +407,7 @@ local function CreateRow(parent)
     if self.itemID and self.deposit then
       Bank.DepositLater(self.itemID)
     elseif self.itemID and (self.qtyNum or 0) > 0 then
-      Bank.WithdrawItem(self.itemID, self.qtyNum)
+      Bank.Withdraw(self.itemID, self.qtyNum)
     end
   end)
   return b
@@ -475,7 +480,6 @@ function Bank.UpdatePanel()
   AnchorPanel()
   panel.title:SetText(#items > 0 and L["Withdraw from bank"] or L["Deposit later mats"])
   panel.sub:SetText(#items > 0 and L["Click an item to withdraw it."] or "")
-  for _, r in ipairs(rows) do r:Hide() end
   button:Hide()
   depButton:Hide()
   local y, n = -46, 0
@@ -484,6 +488,7 @@ function Bank.UpdatePanel()
     local r = rows[n]
     if not r then r = CreateRow(panel) rows[n] = r end
     local name, icon = ItemInfo(it.item)
+    local changed = r.itemID ~= it.item or r.deposit ~= deposit
     r.itemID, r.qtyNum, r.deposit = it.item, it.n, deposit
     r:ClearAllPoints()
     r:SetPoint("TOPLEFT", 10, y)
@@ -491,7 +496,8 @@ function Bank.UpdatePanel()
     r.name:SetText(name or ("item:" .. it.item))
     r.qty:SetText("|cffffd100x" .. it.n .. "|r")
     r.sub:SetText(sub or "")
-    r:Show()
+    r:Show() -- rows stay shown across redraws: hiding the hovered one makes the tooltip flicker
+    if changed and GameTooltip and GameTooltip:IsOwned(r) then r:GetScript("OnEnter")(r) end
     y = y - 30
   end
   local function Button(b)
@@ -512,6 +518,7 @@ function Bank.UpdatePanel()
     end
     Button(depButton)
   end
+  for i = n + 1, #rows do rows[i]:Hide() rows[i].itemID = nil end
   panel:SetHeight(-y + 4)
   panel:Show()
 end
@@ -526,5 +533,14 @@ ns.On("BANKFRAME_CLOSED", function()
   isOpen, queue, running, depQueue, depRunning = false, {}, false, {}, false
   if panel then panel:Hide() end
 end)
-ns.On("PLAYERBANKSLOTS_CHANGED", function() if isOpen then Bank.UpdatePanel() end end)
+local slotsPending = false -- PLAYERBANKSLOTS_CHANGED fires per slot: one redraw per burst
+ns.On("PLAYERBANKSLOTS_CHANGED", function()
+  if not isOpen or slotsPending then return end
+  if not (C_Timer and C_Timer.After) then return Bank.UpdatePanel() end
+  slotsPending = true
+  C_Timer.After(0.2, function()
+    slotsPending = false
+    if isOpen then Bank.UpdatePanel() end
+  end)
+end)
 ns.On("BAG_UPDATE_DELAYED", function() if isOpen then Bank.UpdatePanel() end end)
