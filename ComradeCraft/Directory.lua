@@ -144,10 +144,20 @@ local function Prune()
   indexStale = true
 end
 
+-- True when `name` is in the guild roster (an empty, not yet loaded roster says no).
+local function InRoster(name)
+  if not (InGuild() and GetNumGuildMembers and GetGuildRosterInfo) then return false end
+  for i = 1, (GetNumGuildMembers() or 0) do
+    local gname = GetGuildRosterInfo(i)
+    if gname and ns.IsSameChar(name, gname) then return true end
+  end
+  return false
+end
+
 -- A "G" from account `id`: replaces every entry of that account (an empty one removes them).
 function Directory.OnEntry(id, msg, dist, sender)
   if dist == "WHISPER" then
-    if time() - lastPing > PING_WINDOW then return end
+    if time() - lastPing > PING_WINDOW or not InRoster(sender) then return end
   elseif dist ~= "GUILD" then
     return
   end

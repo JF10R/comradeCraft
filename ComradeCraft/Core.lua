@@ -412,9 +412,7 @@ end
 
 local function MergeCharRecords(dst, src)
   if not (dst and src) or dst == src then return dst end
-  if src.shared then dst.shared = true end
-  if src.listed then dst.listed = true end
-  if src.bankAlt then dst.bankAlt = true end
+  -- shared / listed / bankAlt stay as the survivor has them: a merge never turns sharing on.
   if src.specOverride and not dst.specOverride then dst.specOverride = src.specOverride end
   if src.bank and next(src.bank) and not (dst.bank and next(dst.bank)) then dst.bank = src.bank end
   if src.mail and next(src.mail) and not (dst.mail and next(dst.mail)) then dst.mail = src.mail end
@@ -569,11 +567,12 @@ local function CleanBrokenCharKeys()
   -- to full two-part names using current player, existing 2-word chars, guild roster & friends list.
   -- Uses class disambiguation too so "Jhf" (MAGE) merges into "Jhf Mage" even when "Jhf Priest" exists!
   if realm and twoPart then
-    local byFirst, byFirstClass = {}, {}
+    local byFirst, byFirstClass, fullClass = {}, {}, {}
     local function RegisterFull(full, cls)
       if type(full) ~= "string" then return end
       local clean = (full:match("^[^-]+") or full):gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s+", " ")
       if not clean:find(" ", 1, true) then return end
+      if type(cls) == "string" and cls ~= "" then fullClass[clean:lower()] = cls end
       local first = clean:match("^%S+")
       local fl = first and first:lower()
       if not fl then return end
@@ -585,7 +584,7 @@ local function CleanBrokenCharKeys()
         elseif byFirstClass[fc] and byFirstClass[fc]:lower() ~= clean:lower() then byFirstClass[fc] = false end
       end
     end
-    local _, playerCls = UnitClass and UnitClass("player")
+    local playerCls = UnitClass and select(2, UnitClass("player")) -- the class token (2nd value)
     RegisterFull(ns.UnitFullName("player"), playerCls)
     for k, ch in pairs(chars) do
       if type(ch) == "table" then RegisterFull(k, ch.class) end
@@ -608,6 +607,8 @@ local function CleanBrokenCharKeys()
       if bare and not bare:find(" ", 1, true) then
         local fl = bare:lower()
         local full = (ch and ch.class and byFirstClass[fl .. "|" .. ch.class]) or byFirst[fl]
+        local fc = full and fullClass[full:lower()]
+        if fc and ch and ch.class and fc ~= ch.class then full = nil end -- Priest "Bob" never becomes Warrior "Bob Smith"
         if full and r and r ~= "" then
           toMove[#toMove + 1] = { oldKey = key, newKey = full .. "-" .. realm }
         end
@@ -643,6 +644,7 @@ local function CleanBrokenCharKeys()
       end
     end
   end
+  if moved and ns.InvalidateAllChars then ns.InvalidateAllChars() end
   if moved and ns.RequestRefresh then ns.RequestRefresh() end
 end
 
@@ -674,6 +676,7 @@ function ns.CharData()
     c = {}
     if ComradeCraftDB.settings and ComradeCraftDB.settings.autoShareNew then c.shared = true end
     ComradeCraftDB.chars[key] = c
+    if ns.InvalidateAllChars then ns.InvalidateAllChars() end
   end
   c.class = class
   c.level = UnitLevel and UnitLevel("player") or c.level
@@ -684,9 +687,14 @@ end
 -- from peers the player included (Sync.lua). Local characters always win on a key clash,
 -- and any residual duplicates (realm spelling or 1-word/2-word Forever variants) are collapsed
 -- so a character — especially the active player — can never appear twice.
+-- Built once per frame (GetTime) and shared: callers must not modify the returned table.
+local allMemo, allMemoT, allMemoDB
+function ns.InvalidateAllChars() allMemo = nil end
 function ns.AllChars()
-  local all = {}
+  local now = GetTime and GetTime()
   local db = ComradeCraftDB
+  if allMemo and now and allMemoT == now and allMemoDB == db then return allMemo end
+  local all = {}
   if not db then return all end
   local meKey = ns.CharKey()
   local localList = {}
@@ -739,6 +747,7 @@ function ns.AllChars()
       end
     end
   end
+  if now then allMemo, allMemoT, allMemoDB = all, now, db end
   return all
 end
 
@@ -762,10 +771,32 @@ frame:RegisterEvent("ADDON_LOADED")
 
 -- Lets other files register events: ns.On("EVENT", fn)
 -- Events missing on this client are skipped (RegisterEvent errors on unknown events).
-local PLAYER_ONLY = { UNIT_SPELLCAST_SUCCEEDED = true, UNIT_SPELLCAST_START = true } -- all handlers want "player"
+local PLAYER_ONLY = { UNIT_SPELLCAST_SUCCEEDED = true, UNIT_SPELLCAST_START = true, UNIT_SPELLCAST_STOP = true,
+  UNIT_SPELLCAST_FAILED = true, UNIT_SPELLCAST_INTERRUPTED = true } -- all handlers want "player"
+-- Several handlers per event: one handler's error is reported (BugSack) and the next ones still run.
+local function OnHandlerError(e)
+  Log("ERROR " .. tostring(e))
+  local h = geterrorhandler and geterrorhandler()
+  if h then h(e) end
+end
+local chains = {}
 function ns.On(event, fn)
-  local prev = handlers[event]
-  handlers[event] = prev and function(...) prev(...) fn(...) end or fn
+  local prev, list = handlers[event], chains[event]
+  if list then
+    list[#list + 1] = fn
+  elseif not prev then
+    handlers[event] = fn
+  else
+    list = { prev, fn }
+    chains[event] = list
+    handlers[event] = function(...)
+      local n, args = select("#", ...), { ... }
+      for i = 1, #list do
+        local h = list[i]
+        xpcall(function() h(unpack(args, 1, n)) end, OnHandlerError)
+      end
+    end
+  end
   if not (PLAYER_ONLY[event] and frame.RegisterUnitEvent and pcall(frame.RegisterUnitEvent, frame, event, "player")) then
     pcall(frame.RegisterEvent, frame, event)
   end
@@ -778,8 +809,16 @@ ns.On("PLAYER_LOGIN", function()
   end
 end)
 ns.On("PLAYER_ENTERING_WORLD", CleanBrokenCharKeys)
-ns.On("GUILD_ROSTER_UPDATE", CleanBrokenCharKeys)
-ns.On("FRIENDLIST_UPDATE", CleanBrokenCharKeys)
+-- Roster and friend list updates come in bursts: one key cleanup 2 s after the first of them.
+local cleanPending = false
+local function CleanSoon()
+  if cleanPending then return end
+  cleanPending = true
+  local function run() cleanPending = false CleanBrokenCharKeys() end
+  if C_Timer and C_Timer.After then C_Timer.After(2, run) else run() end
+end
+ns.On("GUILD_ROSTER_UPDATE", CleanSoon)
+ns.On("FRIENDLIST_UPDATE", CleanSoon)
 
 -- Favorite characters / preferred crafters (float to top of sidebar, directory, and Upgrades ties).
 function ns.IsFavorite(key)

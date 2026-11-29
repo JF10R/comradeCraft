@@ -299,10 +299,28 @@ local function Finish()
   end)()))
 end
 
-ns.On("UNIT_SPELLCAST_START", function(unit, _, spell)
+ns.On("UNIT_SPELLCAST_START", function(unit, guid, spell)
   if unit == "player" and spell == DISENCHANT and ComradeCraftDB then
-    pending = { t = time(), before = ns.ScanBagContents() }
+    pending = { t = time(), guid = guid, before = ns.ScanBagContents() }
   end
+end)
+
+-- A cancelled cast leaves no sample: a loot window opened later must not be logged as its result.
+local function Mine(unit, guid, spell)
+  return unit == "player" and spell == DISENCHANT and pending and pending.guid == guid
+end
+ns.On("UNIT_SPELLCAST_SUCCEEDED", function(unit, guid, spell)
+  if Mine(unit, guid, spell) then pending.ok = true end
+end)
+for _, ev in ipairs({ "UNIT_SPELLCAST_INTERRUPTED", "UNIT_SPELLCAST_FAILED" }) do
+  ns.On(ev, function(unit, guid, spell) if Mine(unit, guid, spell) and not pending.ok then pending = nil end end)
+end
+-- STOP also ends a cast that succeeds, and may come before SUCCEEDED: decide a moment later.
+ns.On("UNIT_SPELLCAST_STOP", function(unit, guid, spell)
+  if not Mine(unit, guid, spell) or pending.ok then return end
+  local p = pending
+  local function check() if pending == p and not p.ok then pending = nil end end
+  if C_Timer then C_Timer.After(0.2, check) else check() end
 end)
 
 ns.On("LOOT_OPENED", function()
