@@ -211,12 +211,13 @@ function Trainer.UpdatePanel()
   if dismissed or not isOpen or (ns.PanelEnabled and not ns.PanelEnabled("trainer")) then panel:Hide() return end
   local items = Trainer.Highlights()
   if #items == 0 then panel:Hide() return end
-  for _, r in ipairs(rows) do r:Hide() end
-  local y = -34
-  for i = 1, math.min(#items, MAX_ROWS) do
+  local y, count = -34, math.min(#items, MAX_ROWS) -- rows stay shown across redraws (no flicker)
+  for i = count + 1, #rows do rows[i]:Hide() end
+  for i = 1, count do
     local it = items[i]
     local r = rows[i]
     if not r then r = CreateRow(panel) rows[i] = r end
+    local changed = r.spell ~= it.spell or r.item ~= it.item
     r.serviceIdx, r.spell, r.item = it.index, it.spell, it.item
     r.serviceName, r.serviceCost = it.name, it.cost
     r:ClearAllPoints()
@@ -226,6 +227,7 @@ function Trainer.UpdatePanel()
     r.cost:SetText(it.cost > 0 and ("|cffffd100" .. ns.Money(it.cost) .. "|r") or "")
     r.sub:SetText(it.prio == 1 and ("|cff40ff40" .. it.reason .. "|r") or ("|cff66ccff" .. it.reason .. "|r"))
     r:Show()
+    if changed and GameTooltip and GameTooltip:IsOwned(r) then r:GetScript("OnEnter")(r) end
     y = y - 30
   end
   panel:SetHeight(-y + 10)

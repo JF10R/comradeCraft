@@ -4147,6 +4147,25 @@ def main():
           ClickTradeButton, ERR_TRADE_COMPLETE, ns.Mail.KeyForName, ns.Mail.ItemsFor, ns.Requests.OnItemSent = unpack(saved, 1, 10)
       end)() end
 
+      do (function() -- Trainer: hovered rows refresh their tooltip when the list shifts.
+        local saved = { ClassTrainerFrame, GameTooltip, ns.Trainer.Highlights }
+        ClassTrainerFrame = MockWidget()
+        local tt, spy = __TooltipSpy()
+        GameTooltip = tt
+        local function Row(spell, item) return { index = 1, spell = spell, item = item, name = "R", cost = 0, prio = 1, reason = "x" } end
+        local list = { Row(2963, 2996) }
+        ns.Trainer.Highlights = function() return list end
+        f.onEvent(f, "TRAINER_SHOW")
+        spy.items = {}
+        ns.Trainer.UpdatePanel()
+        assert(#spy.items == 0, "trainer rows: unchanged row keeps its tooltip")
+        list = { Row(2964, 2997) }
+        ns.Trainer.UpdatePanel()
+        assert(spy.items[1] == 2997, "trainer rows: hovered row re-shows tooltip for its new recipe")
+        f.onEvent(f, "TRAINER_CLOSED")
+        ClassTrainerFrame, GameTooltip, ns.Trainer.Highlights = unpack(saved, 1, 3)
+      end)() end
+
       -- Log: commands and their output are kept, colors stripped; errors logged then re-raised.
       local log = ComradeCraftDB.log
       local joined = table.concat(log, " / ")
