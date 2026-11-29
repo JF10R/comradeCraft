@@ -322,10 +322,12 @@ end
 -- Inbox items waiting to be looted: counted as owned so the group doesn't double-farm/buy them.
 local function ScanInbox()
   if not (ComradeCraftDB and ComradeCraftDB.chars and GetInboxNumItems) then return end
-  local out = {}
+  local out, lots = {}, {}
   local n = GetInboxNumItems() or 0
   for i = 1, n do
-    local cod = GetInboxHeaderInfo and select(6, GetInboxHeaderInfo(i))
+    local cod, daysLeft
+    if GetInboxHeaderInfo then cod, daysLeft = select(6, GetInboxHeaderInfo(i)) end
+    local lot = { e = type(daysLeft) == "number" and math.floor(time() + daysLeft * 86400) or nil, items = {} }
     for a = 1, (type(cod) == "number" and cod > 0) and 0 or (ATTACHMENTS_MAX_RECEIVE or 16) do -- unpaid C.O.D.
       local id, count
       if GetInboxItem then
@@ -337,13 +339,33 @@ local function ScanInbox()
         id = link and tonumber(link:match("item:(%d+)"))
         if id and GetInboxItem then local _, _, _, qty = GetInboxItem(i, a) count = qty end
       end
-      if id then out[id] = (out[id] or 0) + (count or 1) end
+      if id then
+        out[id] = (out[id] or 0) + (count or 1)
+        lot.items[id] = (lot.items[id] or 0) + (count or 1)
+      end
     end
+    if next(lot.items) then lots[#lots + 1] = lot end
   end
   local c = ns.CharData()
   c.mail = next(out) and out or nil
+  c.mailLots = lots[1] and lots or nil
   c.updated = time()
   ns.RequestRefresh()
+end
+
+-- Drops inbox items whose mail has expired (returned or deleted) since the last mailbox visit.
+-- Mail scanned before expiries were stored (no c.mailLots) is kept until the next visit.
+function ns.PruneMail(c)
+  if not (c and c.mailLots) then return end
+  local now, keep, mail = time(), {}, {}
+  for _, lot in ipairs(c.mailLots) do
+    if not lot.e or lot.e > now then
+      keep[#keep + 1] = lot
+      for id, k in pairs(lot.items or {}) do mail[id] = (mail[id] or 0) + k end
+    end
+  end
+  if #keep == #c.mailLots then return end
+  c.mailLots, c.mail, c.updated = keep[1] and keep or nil, next(mail) and mail or nil, now
 end
 
 -- Captures live lowest unit buyout prices while browsing the AH (modern & classic APIs).
@@ -494,6 +516,7 @@ end
 ns.On("PLAYER_LOGIN", function()
   LoadCustomRecipes()
   LoadRecipeBounds()
+  for _, c in pairs(ComradeCraftDB and ComradeCraftDB.chars or {}) do ns.PruneMail(c) end
 end)
 -- Standing with each faction a recipe needs (ns.ItemReputation): c.reps[factionID] = 1-8.
 function ns.ScanReputations()
@@ -532,7 +555,14 @@ end)
 ns.On("MAIL_INBOX_UPDATE", ScanInbox)
 ns.On("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", ScanAHBrowse)
 ns.On("AUCTION_ITEM_LIST_UPDATE", ScanAHClassic)
-ns.On("TRADE_SKILL_LIST_UPDATE", ScanKnownRecipes)
+-- The event can fire in bursts (filters, crafts): only the last one of a 0.5 s burst scans.
+local recipeScanGen = 0
+ns.On("TRADE_SKILL_LIST_UPDATE", function()
+  if not C_Timer then return ScanKnownRecipes() end
+  recipeScanGen = recipeScanGen + 1
+  local gen = recipeScanGen
+  C_Timer.After(0.5, function() if gen == recipeScanGen then ScanKnownRecipes() end end)
+end)
 ns.On("NEW_RECIPE_LEARNED", function(spell)
   if not (ComradeCraftDB and ComradeCraftDB.chars and spell and ns.Recipes[spell]) then return end
   local c = ns.CharData()
