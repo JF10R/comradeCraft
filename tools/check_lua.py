@@ -3820,6 +3820,14 @@ def main():
         ns.UpdateNeeds(ComradeCraftDB.chars["Test-Realm"])
         assert(ns.calibrationMemo == nil, "calibration: memo cleared after UpdateNeeds")
         ComradeCraftDB.skillups, ComradeCraftDB.peers = oSk, oPeers
+        -- Restock with Auctionator: the search string (pcall's 2nd value) reaches the list.
+        local oAuc, made = Auctionator, nil
+        Auctionator = { API = { v1 = {
+          ConvertToSearchString = function(_, t) return '"' .. t.searchString .. '"' end,
+          CreateShoppingList = function(_, name, list) made = { name = name, list = list } end } } }
+        ns.ShopItems("Test", { { item = 998703, n = 3 } })
+        Auctionator = oAuc
+        assert(made and #made.list == 1 and made.list[1] == '"Item998703"', "shop items: Auctionator list built")
         ns.PriceSource = oPS
       end)() end
 

@@ -293,7 +293,8 @@ function ns.ShopItems(label, items)
     local strings = {}
     for _, e in ipairs(items) do
       local name = get(e.item)
-      local ok, str = name and pcall(api.ConvertToSearchString, CALLER, { searchString = name, isExact = true, quantity = e.n })
+      local ok, str -- not `name and pcall(...)`: `and` keeps only pcall's first value
+      if name then ok, str = pcall(api.ConvertToSearchString, CALLER, { searchString = name, isExact = true, quantity = e.n }) end
       if ok and type(str) == "string" then strings[#strings + 1] = str end
     end
     local listName = "ComradeCraft: " .. label
