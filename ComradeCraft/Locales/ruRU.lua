@@ -938,6 +938,7 @@ ns.Translations[loc] = {
   ["measured"] = "измерено",
     -- Target skill (Plan tab)
     ["Click: buy %dx (%s)"] = "Клик: купить %dx (%s)",
+    ["Nothing sent: already shared recently, or nothing to share yet."] = "Ничего не отправлено: уже поделились недавно или пока нечем делиться.",
     ["Price mats (%d/%d)"] = "Цены материалов (%d/%d)",
     ["Mats priced (%d/%d)"] = "Материалы оценены (%d/%d)",
     ["Each click searches the next material without a price."] = "Каждый клик ищет следующий материал без цены.",

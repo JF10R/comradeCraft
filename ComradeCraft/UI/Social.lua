@@ -152,6 +152,7 @@ function U.RenderManage()
       local delKey = key
       local delBtn = Action(LIST_W - 80, y, L["Remove"], function()
         db.chars[delKey] = nil
+        if ns.InvalidateAllChars then ns.InvalidateAllChars() end
         if db.ui and db.ui.sel == delKey then db.ui.sel = meKey end
         Sync.AnnounceToGroup()
         ns.RefreshWindow()
@@ -331,13 +332,7 @@ function U.RenderManage()
     local statTxt = L["%d bounds  |  %d custom recipes  |  %d disenchants  |  %d vendors  |  %d drops  (%d peers)"]
       :format(nb, ncr or 0, nde or 0, nv, nd, np)
     local _, fh = Label(0, y - 4, statTxt, "GameFontHighlightSmall", LIST_W - 120)
-    local bSyncFdb = Action(LIST_W - 112, y, L["Share now"], function()
-      if ns.ForeverDB.BroadcastGuild then ns.ForeverDB.BroadcastGuild() end
-      for id, p in pairs(ComradeCraftDB.peers or {}) do
-        if p.included and p.name then ns.ForeverDB.SendToPeer(id, p.name) end
-      end
-      ns.Print(L["sync: sent to the players in your group"])
-    end)
+    local bSyncFdb = Action(LIST_W - 112, y, L["Share now"], function() ns.ForeverDB.ShareNow() end)
     bSyncFdb:SetWidth(108)
     y = y - math.max(26, fh + 8)
   end

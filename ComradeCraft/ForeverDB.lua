@@ -11,6 +11,9 @@ local MAX_BOUNDS, MAX_DROPS, MAX_VENDORS, MAX_CUSTOM, MAX_DE = 60, 40, 40, 40, 3
 local MAX_STATION_SPOTS, MAX_NPCS = 60, 80
 local MAX_SKILL = 450 -- highest valid yellow/grey skill bound
 local PEER_COOLDOWN = 300 -- seconds between P2P ForeverDB syncs to the same peer
+local MAX_STORES, STORE_TTL = 200, 60 * 86400 -- peer stores kept (least recently seen dropped first)
+local QUORUM = 2          -- distinct senders that must agree before a peer recipe or bound is used
+local PEER_KILLS = 100    -- most kills one peer adds to a drop rate
 local lastSentPeer, guildSent = {}, false
 
 local function DB()
@@ -161,14 +164,18 @@ end
 
 -- Merged peer + local Forever drop rate for `itemID`. Each tally starts at its first drop, so that
 -- kill is dropped per contributor: sum(d-1)/sum(k-1), needing >= 10 such kills and >= 1 drop.
+-- A peer weighs at most PEER_KILLS kills (its drops scaled to match).
 function FDB.DropRate(itemID)
   if not (ComradeCraftDB and itemID and itemID > 0) then return nil end
   local drops, kills = 0, 0
-  local function Add(e)
-    if e and (e.d or 0) >= 1 and (e.k or 0) >= 2 then drops, kills = drops + e.d - 1, kills + e.k - 1 end
+  local function Add(e, cap)
+    if e and (e.d or 0) >= 1 and (e.k or 0) >= 2 then
+      local k = math.min(e.k - 1, cap or math.huge)
+      drops, kills = drops + (e.d - 1) * k / (e.k - 1), kills + k
+    end
   end
   Add(ComradeCraftDB.foreverDrops and ComradeCraftDB.foreverDrops[itemID])
-  for _, p in pairs(ComradeCraftDB.foreverPeers or {}) do Add(p.drops and p.drops[itemID]) end
+  for _, p in pairs(ComradeCraftDB.foreverPeers or {}) do Add(p.drops and p.drops[itemID], PEER_KILLS) end
   if kills >= 10 and drops >= 1 then
     return math.min(100, (drops / kills) * 100), kills
   end
@@ -295,16 +302,124 @@ local function MaxBuild()
   return top > 0 and top + 2000 or 2 ^ 31
 end
 
--- Strict validation & merge of an incoming P2P ForeverDB packet.
-function FDB.OnRemote(peerID, msg)
+-- Peer stores: at most MAX_STORES, none unseen for STORE_TTL (least recently seen dropped first).
+function FDB.Prune()
+  local db, now, ids = DB(), time(), {}
+  for id, p in pairs(db.foreverPeers) do
+    if type(p) ~= "table" or now - (p.seen or 0) > STORE_TTL then db.foreverPeers[id] = nil else ids[#ids + 1] = id end
+  end
+  if #ids <= MAX_STORES then return end
+  table.sort(ids, function(a, b) return (db.foreverPeers[a].seen or 0) < (db.foreverPeers[b].seen or 0) end)
+  for i = 1, #ids - MAX_STORES do db.foreverPeers[ids[i]] = nil end
+end
+
+-- What two senders must agree on for a custom recipe: profession, product, yield, reagents
+-- (yellow/grey come from each discoverer's rank, so they may differ).
+local function RecipeSig(r)
+  return table.concat({ r[1], r[5] or 0, r[6] or 1, table.concat(r[7] or {}, ",") }, "|")
+end
+
+-- The value most senders report, if at least QUORUM report it: (value, row/build).
+local function Winner(votes)
+  local best, bestN, bestX
+  for v, e in pairs(votes or {}) do
+    if e.n >= QUORUM and (not bestN or e.n > bestN or (e.n == bestN and tostring(v) < tostring(best))) then
+      best, bestN, bestX = v, e.n, e.x
+    end
+  end
+  return best, bestX
+end
+
+-- Rebuilds the peer-learned rows of customRecipes and recipeBounds from the stores: a value is
+-- used only once QUORUM distinct senders agree. Own observations are never touched.
+function FDB.ApplyConsensus()
+  local db = DB()
+  local crVotes, yVotes, gVotes = {}, {}, {}
+  local function Vote(t, spell, v, x)
+    t[spell] = t[spell] or {}
+    local e = t[spell][v] or { n = 0, x = x }
+    e.n = e.n + 1
+    if type(x) == "number" and x > (e.x or 0) then e.x = x end
+    t[spell][v] = e
+  end
+  for _, p in pairs(db.foreverPeers) do
+    if type(p) == "table" and p.from then -- stores from before sender tracking do not vote
+      for spell, row in pairs(type(p.cr) == "table" and p.cr or {}) do Vote(crVotes, spell, RecipeSig(row), row) end
+      for spell, b in pairs(type(p.bounds) == "table" and p.bounds or {}) do
+        if b.y then Vote(yVotes, spell, b.y, b.b) end
+        if b.g then Vote(gVotes, spell, b.g, b.b) end
+      end
+    end
+  end
+  -- Custom recipes: drop peer rows that lost agreement, add the agreed ones.
+  for spell, row in pairs(db.customRecipes) do
+    if type(row) == "table" and row.peer and Winner(crVotes[spell]) ~= RecipeSig(row) then
+      db.customRecipes[spell] = nil
+      if ns.Recipes and ns.Recipes[spell] == row then ns.Recipes[spell] = nil end
+    end
+  end
+  for spell, votes in pairs(crVotes) do
+    local _, src = Winner(votes)
+    if src and not db.customRecipes[spell] and not (ns.Recipes and ns.Recipes[spell]) then
+      local row = { src[1], src[2], src[3], src[4], src[5], src[6], src[7], peer = true } -- not re-shared
+      db.customRecipes[spell] = row
+      if ns.Recipes then ns.Recipes[spell] = row end
+    end
+  end
+  -- Bounds: strip peer-filled values, then fill again from agreed values only.
+  for spell, b in pairs(db.recipeBounds) do
+    if type(b) == "table" then
+      if b.peer then db.recipeBounds[spell] = nil
+      else
+        if b.py then b.y, b.py = nil, nil end
+        if b.pg then b.g, b.pg = nil, nil end
+      end
+    end
+  end
+  local spells = {}
+  for spell in pairs(yVotes) do spells[spell] = true end
+  for spell in pairs(gVotes) do spells[spell] = true end
+  for spell in pairs(spells) do
+    local py, by = Winner(yVotes[spell])
+    local pg, bg = Winner(gVotes[spell])
+    if ns.Recipes and ns.Recipes[spell] and (py or pg) and not (py and pg and py > pg) then
+      local loc = db.recipeBounds[spell]
+      if loc and not ns.BoundIsCurrent(loc) then loc = nil end -- an outdated local bound gives way
+      if not loc then
+        db.recipeBounds[spell] = { y = py, g = pg, b = math.max(by or 0, bg or 0), peer = true }
+      else
+        local ly, lg = loc.y or loc[1], loc.g or loc[2]
+        if not ly and py and (not lg or py <= lg) then loc.y, loc.py = py, true end
+        if not lg and pg and (not ly or pg >= ly) then loc.g, loc.pg = pg, true end
+      end
+    end
+  end
+  if ns.LoadCustomRecipes then ns.LoadCustomRecipes() end
+  if ns.ApplyRecipeBounds then ns.ApplyRecipeBounds() end
+end
+
+-- Forget a player's shared game data too (Manage group > Forget).
+function FDB.ForgetPeer(peerID)
+  local db = DB()
+  if not db.foreverPeers[peerID] then return end
+  db.foreverPeers[peerID] = nil
+  FDB.ApplyConsensus()
+  if ns.InvalidateDECache then ns.InvalidateDECache() end
+end
+
+-- Strict validation of an incoming P2P ForeverDB packet into the sender's store (one per sender
+-- name: a new account id from the same character replaces the old store).
+function FDB.OnRemote(peerID, msg, sender)
   if not (ComradeCraftDB and peerID and type(msg) == "table" and ns.Sync) then return false end
   local Num, Str = ns.Sync.Num, ns.Sync.Str
   local db = DB()
-  local store = db.foreverPeers[peerID] or { bounds = {}, drops = {}, vendors = {}, de = {} }
-  store.de = store.de or {}
-  store.seen = time()
-  local added, boundsAdded, customAdded = 0, false, false
-  -- 0. Custom WoW Forever recipes (merge into customRecipes + ns.Recipes BEFORE bounds so bounds apply too).
+  for id, p in pairs(db.foreverPeers) do
+    if sender and id ~= peerID and type(p) == "table" and p.from == sender then db.foreverPeers[id] = nil end
+  end
+  local isNew = not db.foreverPeers[peerID]
+  local store = { bounds = {}, drops = {}, vendors = {}, de = {}, cr = {}, seen = time(), from = sender }
+  local added = 0
+  -- 0. Custom WoW Forever recipes (used once QUORUM senders agree, see ApplyConsensus).
   local ncr = 0
   for spell, x in pairs(type(msg.cr) == "table" and msg.cr or {}) do
     spell = Num(spell, 1, 2 ^ 24)
@@ -325,40 +440,24 @@ function FDB.OnRemote(peerID, msg)
           reag[#reag + 1] = rq
         end
         if okR and #reag >= 2 then
-          local row = { line, yv, gv, gain, outItem, yield, reag, peer = true } -- not re-shared
-          if not db.customRecipes[spell] then
-            db.customRecipes[spell] = row
-            customAdded = true
-            added = added + 1
-          end
-          if ns.Recipes and not ns.Recipes[spell] then ns.Recipes[spell] = row end
+          store.cr[spell] = { line, yv, gv, gain, outItem, yield, reag }
           ncr = ncr + 1
+          added = added + 1
         end
       end
     end
   end
-  -- 1. Verified Forever skill bounds (merged conservatively into recipeBounds when missing locally).
+  -- 1. Verified Forever skill bounds (used once QUORUM senders agree, see ApplyConsensus).
   local nb = 0
   for spell, x in pairs(type(msg.b) == "table" and msg.b or {}) do
     spell = Num(spell, 1, 2 ^ 24)
-    if spell and ns.Recipes and ns.Recipes[spell] and type(x) == "table" and nb < MAX_BOUNDS then
+    if spell and ((ns.Recipes and ns.Recipes[spell]) or store.cr[spell]) and type(x) == "table" and nb < MAX_BOUNDS then
       local yv, gv = Num(x[1], 0, MAX_SKILL), Num(x[2], 0, MAX_SKILL) -- 0 = half not observed
       local bv = Num(x[3], 1, MaxBuild()) -- a far-future build would never go stale
       if bv and yv and gv and (yv > 0 or gv > 0) and not (gv > 0 and yv > gv) then
-        store.bounds[spell] = { y = yv and yv > 0 and yv or nil, g = gv and gv > 0 and gv or nil, b = bv }
-        local loc = db.recipeBounds[spell]
-        if loc and not ns.BoundIsCurrent(loc) then loc = nil end -- an outdated local bound gives way
-        if not loc then
-          db.recipeBounds[spell] = { y = store.bounds[spell].y, g = store.bounds[spell].g, b = bv, peer = true }
-          boundsAdded = true
-          added = added + 1
-        else
-          local ly, lg = loc.y or loc[1], loc.g or loc[2]
-          local py, pg = store.bounds[spell].y, store.bounds[spell].g
-          if not ly and py and (not lg or py <= lg) then loc.y, loc.py = py, true boundsAdded = true added = added + 1 end
-          if not lg and pg and (not ly or pg >= ly) then loc.g, loc.pg = pg, true boundsAdded = true added = added + 1 end
-        end
+        store.bounds[spell] = { y = yv > 0 and yv or nil, g = gv > 0 and gv or nil, b = bv }
         nb = nb + 1
+        added = added + 1
       end
     end
   end
@@ -402,7 +501,7 @@ function FDB.OnRemote(peerID, msg)
   end
   -- 4. Calibrated Forever disenchant bucket aggregates ({ [bucketKey] = { count, { [matID] = totalQty } } }).
   local nde = 0
-  if msg.dv ~= ns.DE_KEY_VERSION then store.de = {} end -- older peers bucket reqLevel 0 items as level 1
+  -- (buckets from older peers, without dv, put reqLevel 0 items at level 1: ignored)
   store.dv = ns.DE_KEY_VERSION
   for bkey, x in pairs(msg.dv == ns.DE_KEY_VERSION and type(msg.de) == "table" and msg.de or {}) do
     bkey = Str(bkey, 24)
@@ -451,8 +550,8 @@ function FDB.OnRemote(peerID, msg)
     end
   end
   db.foreverPeers[peerID] = store
-  if customAdded and ns.LoadCustomRecipes then ns.LoadCustomRecipes() end
-  if boundsAdded and ns.ApplyRecipeBounds then ns.ApplyRecipeBounds() end
+  if isNew then FDB.Prune() end
+  FDB.ApplyConsensus()
   if ns.InvalidateDECache then ns.InvalidateDECache() end
   return added > 0
 end
@@ -466,6 +565,7 @@ function FDB.SendToPeer(peerID, targetName)
   if not payload then return end
   lastSentPeer[peerID] = now
   ns.Sync.Send(payload, "WHISPER", targetName)
+  return true
 end
 
 function FDB.BroadcastGuild()
@@ -475,6 +575,19 @@ function FDB.BroadcastGuild()
   if not payload then return end
   guildSent = true
   ns.Sync.Send(payload, "GUILD")
+  return true
+end
+
+-- "Share now" (Manage group): guild once per session, each group member once per 5 min.
+-- Returns how many messages went out, and says so when none did.
+function FDB.ShareNow()
+  local n = FDB.BroadcastGuild() and 1 or 0
+  for id, p in pairs(ComradeCraftDB and ComradeCraftDB.peers or {}) do
+    if p.included and p.name and FDB.SendToPeer(id, p.name) then n = n + 1 end
+  end
+  ns.Print(n > 0 and L["sync: sent to the players in your group"]
+    or L["Nothing sent: already shared recently, or nothing to share yet."])
+  return n
 end
 
 -- Summary counts for UI (Manage group) and /comrade forever.
@@ -505,6 +618,9 @@ ns.On("TRAINER_SHOW", function() FDB.ObserveNpcFaction() end)
 ns.On("GOSSIP_SHOW", function() FDB.ObserveNpcFaction() end)
 ns.On("LOOT_READY", function() FDB.ObserveLoot() end)
 ns.On("PLAYER_LOGIN", function()
+  if not ComradeCraftDB then return end
+  FDB.Prune()
+  FDB.ApplyConsensus() -- also drops single-source peer rows saved by older versions
   if C_Timer and C_Timer.After then C_Timer.After(25, FDB.BroadcastGuild) end
 end)
 

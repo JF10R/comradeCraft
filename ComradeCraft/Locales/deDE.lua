@@ -1064,6 +1064,7 @@ ns.Translations[loc] = {
   ["measured"] = "gemessen",
     -- Target skill (Plan tab)
     ["Click: buy %dx (%s)"] = "Klick: %dx kaufen (%s)",
+    ["Nothing sent: already shared recently, or nothing to share yet."] = "Nichts gesendet: kürzlich schon geteilt oder noch nichts zu teilen.",
     ["Price mats (%d/%d)"] = "Materialpreise (%d/%d)",
     ["Mats priced (%d/%d)"] = "Materialien bepreist (%d/%d)",
     ["Each click searches the next material without a price."] = "Jeder Klick sucht das nächste Material ohne Preis.",

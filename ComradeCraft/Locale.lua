@@ -943,6 +943,7 @@ translations.frFR = {
     ["measured"] = "mesuré",
     -- Target skill (Plan tab)
     ["Click: buy %dx (%s)"] = "Clic : acheter %dx (%s)",
+    ["Nothing sent: already shared recently, or nothing to share yet."] = "Rien d'envoyé : déjà partagé récemment, ou rien à partager pour l'instant.",
     ["Price mats (%d/%d)"] = "Chiffrer les mats (%d/%d)",
     ["Mats priced (%d/%d)"] = "Mats chiffrés (%d/%d)",
     ["Each click searches the next material without a price."] = "Chaque clic cherche le prochain matériau sans prix.",
