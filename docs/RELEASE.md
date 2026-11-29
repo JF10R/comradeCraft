@@ -17,10 +17,9 @@ Steps when ready:
 4. Tag a version and push it: `git tag v0.1.0 && git push origin v0.1.0`.
    The workflow builds `ComradeCraft-v0.1.0.zip` and uploads it.
 
-Project description: the packager does not upload it; paste README.md into the CurseForge
-description (drop the License section's relative links). The banner and badges use relative paths or
-HTML that CurseForge may not render: upload ComradeCraftBanner.png there and use the logo as
-the project avatar.
+Project description: the packager does not upload it. Paste docs/curseforge-description.html
+in the CurseForge editor's source view; its images point to raw.githubusercontent.com (master),
+so nothing needs re-uploading. Use the logo as the project avatar.
 
 Open points:
 
