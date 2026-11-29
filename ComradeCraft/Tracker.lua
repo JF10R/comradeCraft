@@ -110,8 +110,9 @@ end
 -- every step up to the end of the current milestone. Same recipe merged; a recipe still to
 -- learn stops the queue. Each entry: { spell, item, label, n (planned), ready (bags allow
 -- now, capped at n), enchant (needs a target item: crafted by hand) } or { learn = true }.
-function ns.CraftQueue(c, p, extent)
-  local d = ns.DescribeNeed(p, c)
+-- `d`: optional ns.DescribeNeed(p, c) the caller already built.
+function ns.CraftQueue(c, p, extent, d)
+  d = d or ns.DescribeNeed(p, c)
   local out, bySpell = {}, {}
   local stop = (math.floor((p.rank or 0) / ns.MILESTONE) + 1) * ns.MILESTONE
   for i, step in ipairs(d.steps or {}) do
@@ -367,7 +368,6 @@ function ns.RefreshTracker()
       panel.modeOrders:Show()
       y = y + 22
     end
-    local d = ns.DescribeNeed(p, c)
     local need = c.needs and c.needs[p.skillLine]
     local queue
     if mode == "orders" then
@@ -377,6 +377,7 @@ function ns.RefreshTracker()
       panel.info:SetPoint("TOPLEFT", PAD, -y)
       y = y + (panel.info:GetStringHeight() or 12) + 6
     else
+      local d = ns.DescribeNeed(p, c)
       local step = need and need.plan and need.plan[1]
       local first = d.steps and d.steps[1]
       local info = {}
@@ -401,7 +402,7 @@ function ns.RefreshTracker()
       -- Queue (this step, or to the end of the milestone) with what the bags allow now.
       local extent = Settings().queueExtent == "milestone" and "milestone" or "step"
       local stop
-      queue, stop = ns.CraftQueue(c, p, extent)
+      queue, stop = ns.CraftQueue(c, p, extent, d)
       panel.extent.text:SetText("|cff9d9d9d" .. L["Queue:"] .. "|r " .. (extent == "milestone"
         and L["up to skill %d (click: this step only)"]:format(stop) or L["this step (click: up to the milestone)"]))
       panel.extent:ClearAllPoints()

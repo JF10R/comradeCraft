@@ -4166,6 +4166,22 @@ def main():
         ClassTrainerFrame, GameTooltip, ns.Trainer.Highlights = unpack(saved, 1, 3)
       end)() end
 
+      do (function() -- Tracker: DescribeNeed once per refresh in Plan mode, never in Orders mode.
+        local origD, origO, origLine, origMode = ns.DescribeNeed, ns.OrdersQueue, ns.openLine, ComradeCraftDB.settings.trackerMode
+        local calls = 0
+        ns.DescribeNeed = function(...) calls = calls + 1 return origD(...) end
+        ns.openLine = 197
+        ComradeCraftTracker:Show()
+        ns.RefreshTracker()
+        assert(calls == 1, "tracker: DescribeNeed once per refresh, ran " .. calls)
+        ns.OrdersQueue = function() return { { spell = 2963, item = 2996, label = "Bolt", n = 1, ready = 0 } } end
+        ComradeCraftDB.settings.trackerMode, calls = "orders", 0
+        ns.RefreshTracker()
+        assert(calls == 0, "tracker: no DescribeNeed in Orders mode, ran " .. calls)
+        ComradeCraftTracker:Hide()
+        ns.DescribeNeed, ns.OrdersQueue, ns.openLine, ComradeCraftDB.settings.trackerMode = origD, origO, origLine, origMode
+      end)() end
+
       -- Log: commands and their output are kept, colors stripped; errors logged then re-raised.
       local log = ComradeCraftDB.log
       local joined = table.concat(log, " / ")
