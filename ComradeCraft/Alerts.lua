@@ -212,15 +212,21 @@ end
 function Alerts.CheckCooldowns()
   if not (ComradeCraftDB and ComradeCraftDB.chars and Alerts.On("cooldown")) then return end
   local st = State()
+  local seeding = not st.cdSeeded -- first run after the upgrade: past cooldowns are old news
+  st.cdSeeded = true
   for key, c in pairs(ComradeCraftDB.chars) do
+    local groups = {} -- [readyAt] = lowest spell: spells sharing one lock (transmutes) toast once
     for spell, readyAt in pairs(c.cooldowns or {}) do
       local id = key .. "|" .. spell
       if readyAt <= Now() and st.cdAlerted[id] ~= readyAt then
         st.cdAlerted[id] = readyAt
-        Alerts.Notify({ title = L["Cooldown ready: %s"]:format(ns.SpellName(spell)),
-          text = L["on %s"]:format(key:match("^[^-]+") or key),
-          icon = C_Spell and C_Spell.GetSpellTexture and C_Spell.GetSpellTexture(spell) or nil })
+        if not seeding and (not groups[readyAt] or spell < groups[readyAt]) then groups[readyAt] = spell end
       end
+    end
+    for _, spell in pairs(groups) do
+      Alerts.Notify({ title = L["Cooldown ready: %s"]:format(ns.SpellName(spell)),
+        text = L["on %s"]:format(key:match("^[^-]+") or key),
+        icon = C_Spell and C_Spell.GetSpellTexture and C_Spell.GetSpellTexture(spell) or nil })
     end
   end
 end

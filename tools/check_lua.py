@@ -1150,6 +1150,7 @@ def main():
       me.known[197][2963] = true
       ns.Alerts.ScanCooldowns()
       assert(me.cooldowns[2963] == 1000 + 3590, "alerts: cooldown ready time " .. tostring(me.cooldowns[2963]))
+      ns.Alerts.CheckCooldowns() -- first run seeds silently (nothing ready yet)
       me.cooldowns[2963] = 900
       ns.Alerts.CheckCooldowns()
       ns.Alerts.CheckCooldowns()
@@ -3632,6 +3633,152 @@ def main():
         assert(ns.HasTool({ equipped = { [16] = 5956 } }, 162) and ns.HasTool({ equipped = { [16] = 5956 } }, -5956)
           and not ns.HasTool({ equipped = { [16] = 1 } }, 162), "tools: equipped hammer counts")
         ns.ToolCategories, ns.ToolItems = oc, oi
+      end)() end
+
+      -- Inventory audit fixes: requests (tombstones, expiry, precedence, peer binding), wishlist
+      -- shared stock, unscanned professions, shared cooldown toasts, inbox expiry, recipe-scan debounce.
+      do (function() -- own function: the outer one is at the 200-locals limit
+        local db, me, myKey = ComradeCraftDB, ns.CharData(), ns.CharKey()
+        local oSend, oST, oNotify = ns.Sync.Send, GetServerTime, ns.Alerts.Notify
+        local out = {}
+        ns.Sync.Send = function(msg) out[#out + 1] = msg end
+        local now = 2000000000
+        GetServerTime = function() return now end
+        db.peers["p-fx"] = { included = true, name = "Fixa", names = { Fixa = true },
+          chars = { ["Fixa Alt-Realm"] = { cl = "MAGE", lv = 20 } } }
+        db.remote["Fixa-Realm"] = { peer = "p-fx", class = "MAGE", level = 20, updated = 1 }
+        local rqs = db.requests
+        local function Q(t)
+          local q = { spell = 2963, qty = 1, u = now }
+          for k, v in pairs(t) do q[k] = v end
+          return q
+        end
+        -- 10. `from` must be the sender's character; an unknown deliverTo is dropped.
+        ns.Requests.OnRemote("p-fx", Q({ rid = "fx-1", from = "Stranger-Realm", to = myKey, status = "pending" }), "Fixa")
+        assert(not rqs["fx-1"], "requests: from a character the peer never announced: ignored")
+        ns.Requests.OnRemote("p-fx", Q({ rid = "fx-2", from = "Fixa Alt-Realm", to = myKey, status = "pending",
+          deliverTo = "Nobody-Realm" }), "Fixa")
+        assert(rqs["fx-2"] and rqs["fx-2"].deliverTo == nil, "requests: announced alt accepted, unknown deliverTo dropped")
+        ns.Requests.OnRemote("p-fx", Q({ rid = "fx-3", from = "Fixa-Realm", to = myKey, status = "pending",
+          deliverTo = "Fixa-Realm" }), "Fixa")
+        assert(rqs["fx-3"] and rqs["fx-3"].deliverTo == "Fixa-Realm", "requests: known deliverTo kept")
+        -- 7. A cancel wins over a later accept, on both sides; a later shipment still lands.
+        rqs["fx-r1"] = { id = "fx-r1", from = myKey, to = "Fixa-Realm", toPeer = "p-fx", spell = 2963, item = 2996,
+          qty = 1, status = "cancelled", created = now - 100, updated = now - 100 }
+        ns.Requests.OnRemote("p-fx", Q({ rid = "fx-r1", from = myKey, to = "Fixa-Realm", status = "accepted", u = now - 50 }), "Fixa")
+        assert(rqs["fx-r1"].status == "cancelled", "requests: our cancel is not reopened by a later accept")
+        ns.Requests.OnRemote("p-fx", Q({ rid = "fx-r1", from = myKey, to = "Fixa-Realm", status = "shipped", u = now - 40 }), "Fixa")
+        assert(rqs["fx-r1"].status == "shipped", "requests: a shipment after our cancel still shows")
+        rqs["fx-c1"] = { id = "fx-c1", from = "Fixa-Realm", to = myKey, fromPeer = "p-fx", spell = 2963, item = 2996,
+          qty = 1, status = "accepted", created = now - 100, updated = now - 50 }
+        ns.Requests.OnRemote("p-fx", Q({ rid = "fx-c1", from = "Fixa-Realm", to = myKey, status = "cancelled", u = now - 100 }), "Fixa")
+        assert(rqs["fx-c1"].status == "cancelled", "requests: crafter honors a cancel older than its accept")
+        -- 1 + 8. Removed and pruned ids stay gone; open requests expire after 60 days, mail ones by created.
+        db.settings.mailRequests = true
+        GetInboxNumItems = function() return 1 end
+        GetInboxHeaderInfo = function() return nil, nil, "Fixa", "[CC:2963:2:fx-m1] Bolt" end
+        ns.Requests.ScanInbox()
+        assert(rqs["fx-m1"] and rqs["fx-m1"].updated == 0, "requests: mail request added")
+        ns.Requests.Remove("fx-m1")
+        ns.Requests.ScanInbox()
+        assert(not rqs["fx-m1"], "requests: a removed mail request is not re-created from the inbox")
+        GetInboxHeaderInfo = function() return nil, nil, "Fixa", "[CC:2963:2:fx-m2] Bolt" end
+        ns.Requests.ScanInbox()
+        rqs["fx-old"] = { id = "fx-old", from = "Fixa-Realm", to = myKey, fromPeer = "p-fx", spell = 2963, item = 2996,
+          qty = 1, status = "pending", created = now - 70 * 86400, updated = now - 61 * 86400 }
+        ns.Requests.Prune()
+        assert(rqs["fx-m2"] and not rqs["fx-old"], "requests: open request pruned after 60 days; fresh mail one kept")
+        ns.Requests.OnRemote("p-fx", Q({ rid = "fx-old", from = "Fixa-Realm", to = myKey, status = "pending" }), "Fixa")
+        assert(not rqs["fx-old"], "requests: a resend of a pruned request stays gone")
+        now = now + 36 * 86400
+        ns.Requests.Prune()
+        assert(not db.requestTombs["fx-m1"], "requests: tombstones expire after 35 days")
+        db.settings.mailRequests, GetInboxNumItems, GetInboxHeaderInfo = nil, nil, nil
+        for _, rid in ipairs({ "fx-2", "fx-3", "fx-r1", "fx-c1", "fx-m2" }) do rqs[rid] = nil end
+        db.requestTombs = nil
+
+        -- 2. Two wishlist entries share 10 bars: the first is ready, the second misses 10.
+        ns.Recipes[999871] = { 197, 1, 10, 1, 999872, 1, { 999873, 10 } }
+        local savedWl, savedBags, savedBank, savedMail, savedNeeds = db.wishlist, me.bags, me.bank, me.mail, me.needs
+        db.wishlist, me.bags, me.bank, me.mail = {}, { [999873] = 10 }, {}, nil
+        local wa = ns.Wishlist.Add(999871, 1, "A", "", true)
+        local wb = ns.Wishlist.Add(999871, 1, "B", "", true)
+        local pa, pb = ns.Wishlist.Progress(wa), ns.Wishlist.Progress(wb)
+        assert(pa.ready and pa.bagReady and not pb.ready and not pb.bagReady and pb.missingCount == 10,
+          "wishlist: entries share stock in list order")
+        me.needs = {}
+        ns.Wishlist.InjectNeeds(me, myKey)
+        assert(me.needs[0] and me.needs[0].items[999873] == 10 and me.needs[0].have[999873] == 10,
+          "wishlist: needs ask for the 10 the second entry misses")
+        local notes = {}
+        ns.Alerts.Notify = function(t) notes[#notes + 1] = t end
+        ns.Wishlist.CheckReady()
+        assert(#notes == 1, "wishlist: one ready toast for stock that covers one entry, got " .. #notes)
+        ns.Alerts.Notify = oNotify
+        db.wishlist, me.bags, me.bank, me.mail, me.needs = savedWl, savedBags, savedBank, savedMail, savedNeeds
+        ns.Recipes[999871] = nil
+
+        -- 3. An own character that never opened the profession: not "unknown by".
+        local lib = LibStub("LibProfessionDB-1.0")
+        local recItem, recSpell
+        for spell, e in pairs(lib:GetRecipes(197) or {}) do
+          if type(e) == "table" and e.itemId and e.itemId > 0 and not (lib.skillRankBooks and lib.skillRankBooks[spell]) then
+            recItem, recSpell = e.itemId, spell break
+          end
+        end
+        local prof = { Tailoring = { skillLine = 197, rank = 300, max = 300 } }
+        db.chars["Blind-Realm"] = { class = "MAGE", professions = prof }
+        db.chars["Seen-Realm"] = { class = "MAGE", professions = prof, known = { [197] = {} } }
+        local st = recItem and ns.Loot.RecipeStatus(recItem)
+        local inU, inS = {}, {}
+        for _, u in ipairs(st and st.unknown or {}) do inU[u.key] = true end
+        for _, u in ipairs(st and st.unscanned or {}) do inS[u.key] = true end
+        assert(st and inU["Seen-Realm"] and not inU["Blind-Realm"] and inS["Blind-Realm"],
+          "loot: unscanned profession is unknown status, scanned-without-it is unknown by")
+        db.chars["Blind-Realm"], db.chars["Seen-Realm"] = nil, nil
+
+        -- 4. Shared lock: one toast; first run after upgrade: past cooldowns seeded silently.
+        local st4 = ComradeCraftDB.alerts
+        local savedCd, savedAl, savedSeed = me.cooldowns, st4.cdAlerted, st4.cdSeeded
+        me.cooldowns, st4.cdAlerted, st4.cdSeeded = { [17187] = now - 10, [25146] = now - 10 }, {}, nil
+        notes = {}
+        ns.Alerts.Notify = function(t) notes[#notes + 1] = t end
+        ns.Alerts.CheckCooldowns()
+        assert(#notes == 0, "alerts: first run after upgrade seeds past cooldowns silently")
+        me.cooldowns[17187], me.cooldowns[25146] = now - 5, now - 5
+        ns.Alerts.CheckCooldowns()
+        assert(#notes == 1, "alerts: one toast per shared cooldown lock, got " .. #notes)
+        ns.Alerts.Notify = oNotify
+        me.cooldowns, st4.cdAlerted, st4.cdSeeded = savedCd, savedAl, savedSeed
+
+        -- 6. Inbox stock expires with its mail.
+        local oTime = time
+        local t0 = oTime()
+        savedMail = me.mail
+        GetInboxNumItems = function() return 2 end
+        GetInboxHeaderInfo = function(i) return nil, nil, "Fixa", "Hi", 0, 0, i == 1 and 0.5 or 10 end
+        GetInboxItem = function(i, a) if a == 1 then return "x", i == 1 and 999881 or 999882, nil, 4 end end
+        f.onEvent(f, "MAIL_INBOX_UPDATE")
+        assert(me.mail and me.mail[999881] == 4 and me.mail[999882] == 4, "mail: inbox items counted")
+        time = function() return t0 + 86400 end
+        ns.PruneMail(me)
+        time = oTime
+        assert(me.mail and me.mail[999881] == nil and me.mail[999882] == 4, "mail: expired mail no longer counted")
+        GetInboxNumItems, GetInboxHeaderInfo, GetInboxItem = nil, nil, nil
+        me.mail, me.mailLots = savedMail, nil
+
+        -- 9. A burst of TRADE_SKILL_LIST_UPDATE scans once.
+        local oTS, oTimer = C_TradeSkillUI, C_Timer
+        local scans, pend = 0, {}
+        C_TradeSkillUI = { GetAllRecipeIDs = function() scans = scans + 1 return {} end, GetRecipeInfo = function() end }
+        C_Timer = { After = function(_, fn) pend[#pend + 1] = fn end }
+        for _ = 1, 3 do f.onEvent(f, "TRADE_SKILL_LIST_UPDATE") end
+        for _, fn in ipairs(pend) do fn() end
+        C_TradeSkillUI, C_Timer = oTS, oTimer
+        assert(scans == 1, "scan: recipe scan debounced, got " .. scans)
+
+        db.peers["p-fx"], db.remote["Fixa-Realm"] = nil, nil
+        ns.Sync.Send, GetServerTime = oSend, oST
       end)() end
 
       -- Log: commands and their output are kept, colors stripped; errors logged then re-raised.
