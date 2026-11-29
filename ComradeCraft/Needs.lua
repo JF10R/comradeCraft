@@ -368,6 +368,8 @@ function ns.ComputeNeeds(rank, target, known, allKnown, owned, learnable, mode, 
     end
     short = nil
     spent = spent + Outlay(best, bestN, true)
+    -- Mats are paid before this point's crafts sell: peak taken before its income.
+    if spent - income > (info.peak or 0) then info.peak = spent - income end
     bought[best.spell] = true
     for item, c in pairs(best.raw) do
       local need = c * bestN
@@ -400,7 +402,6 @@ function ns.ComputeNeeds(rank, target, known, allKnown, owned, learnable, mode, 
     end
     m.mats, m.points, m.best = m.mats + best.mats * bestN, m.points + 1, m.best + value
     income = income + value
-    if spent - income > (info.peak or 0) then info.peak = spent - income end
     m.vendor = m.vendor + best.back.vendor * bestN
     for _, k in ipairs({ "de", "ah" }) do
       if best.back[k] then m[k] = m[k] + best.back[k] * bestN else m[k .. "Missing"] = true end

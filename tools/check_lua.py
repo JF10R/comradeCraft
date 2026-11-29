@@ -3828,7 +3828,19 @@ def main():
         ns.ShopItems("Test", { { item = 998703, n = 3 } })
         Auctionator = oAuc
         assert(made and #made.list == 1 and made.list[1] == '"Item998703"', "shop items: Auctionator list built")
+        local oLC, oCtx, oIP = ns.RecipeLearnCost, ns.resaleCtx, ns.ItemPrices
+        ns.resaleCtx = nil
+        ns.ItemPrices = setmetatable({}, { __index = oIP })
+        -- Peak: point 1 pays 100 of mats before its craft sells for 120.
+        ns.Recipes[998711] = { 197, 20, 40, 1, 998712, 1, { 998713, 1 } }
+        ns.ItemPrices[998712] = { 120, 0 }
+        ns.PriceSource = function(i) return ({ [998713] = 100 })[i] end
+        local _, _, _, pk = ns.ComputeNeeds(1, 2, { [998711] = true }, nil, {}, nil, "cheap")
+        assert(math.abs((pk.peak or 0) - 100) < 1e-6, "peak: outlay measured before the point's own sale, got "
+          .. tostring(pk.peak))
+        ns.Recipes[998711] = nil
         ns.PriceSource = oPS
+        ns.ItemPrices, ns.RecipeLearnCost, ns.resaleCtx = oIP, oLC, oCtx
       end)() end
 
       -- Log: commands and their output are kept, colors stripped; errors logged then re-raised.
