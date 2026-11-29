@@ -43,8 +43,12 @@ function Synergies.Find()
           local item = r and r[5]
           if item and item ~= 0 and not seen[key .. "|" .. item] and ns.IsBoP(item) == false then
             local yield = ns.DisenchantYield(item)
-            if yield then
-              local qty = math.max(1, math.ceil((step.crafts or 1) * math.max(1, r[6] or 1) - 1e-9))
+            -- Units the plan does not sell at the AH (whole plan: need.sales), else (plan saved by
+            -- an older version) the step's crafts.
+            local sold = need.sales and need.sales[item]
+            local qty = sold and math.floor((sold.de or 0) + (sold.vendor or 0) + 0.5)
+              or math.max(1, math.ceil((step.crafts or 1) * math.max(1, r[6] or 1) - 1e-9))
+            if yield and qty > 0 then
               -- Check if any group member actually needs the yielded mats.
               local bestTo, matParts, score = nil, {}, 0
               for mat, perItem in pairs(yield) do
@@ -63,11 +67,12 @@ function Synergies.Find()
               end
               if score > 0 then
                 seen[key .. "|" .. item] = true
-                -- Prefer an enchanter who is not the crafter, else highest-rank enchanter.
+                -- The plan's disenchanter, else the one who needs the mats, else the highest rank.
                 local target = enchanters[1].key
                 for _, en in ipairs(enchanters) do
                   if en.key == bestTo then target = en.key break end
                 end
+                if sold and sold.deBy and chars[sold.deBy] then target = sold.deBy end
                 local tClass = chars[target] and chars[target].class
                 local verb = target == key and L["Disenchant %dx %s (%s)"]
                   or L["Send %dx %s to %s to disenchant (%s)"]

@@ -23,6 +23,9 @@ A reliability release: a full code audit, with every finding fixed.
   - Crafts are valued at what they **really sell for** (the lowest of the live price, TSM market value, the region's average sale and Auctionator), not at today's single overpriced listing. Buying still uses the live price.
   - The auction house absorbs only **your realm's share** of the region's sales over two days (three for stackables), fewer when many copies are already listed, and **at most 5 of the same gear piece**. The rest counts at the disenchant or merchant value.
   - Prices seen at a **neutral auction house** (Booty Bay, Gadgetzan, Everlook) no longer count as your market.
+  - Disenchanting for **your own enchanter**: the dust it still needs counts at what you would pay for it, extra dust at what it sells for.
+  - With a known sales rate, a slow seller counts the deposits lost while you repost it (up to 5), a fast seller almost none.
+  - Group synergies suggest disenchanting only the crafts the plan doesn't sell at the auction house, across the whole plan (not just its first step).
   - Each craft line now says exactly what its resale counts, e.g. `1 at the AH, Disenchant for your enchanting plan (25)`.
 - **Recipe not at the auction house?** Each "Buy recipe" step from the auction house now shows what the plan would use instead, and what it costs more (`Not listed? X instead (+12s)`). Click the step while the auction house is open to search for it: if nobody sells it, the plan drops it for a day and switches to the alternative by itself. Searches with a filter that could hide the pattern (usable only, a quality unticked...) never count as "not listed".
 - **Faster**: the other routes are only calculated when you look at the route comparison, so plans update with less work in the background.

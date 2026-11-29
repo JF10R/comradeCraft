@@ -315,16 +315,47 @@ function ns.ComputeNeeds(rank, target, known, allKnown, owned, learnable, mode, 
     end
     return v
   end
-  local function Marginal(a, crafts)
+  -- Disenchant value per unit of `units` products for enchanter deBy: the mats it still lacks at
+  -- their buy price (what disenchanting saves), the surplus at what they sell for. nil: unknown.
+  local deLeft, matBuy, matSell = {}, {}, {}
+  local function DEValue(item, units, deBy, commit)
+    local needOf = ctx and ctx.deNeed and ctx.deNeed(deBy)
+    local y = needOf and units > 0 and ns.DisenchantYield(item)
+    if not y then return nil end
+    local left = deLeft[deBy] or {}
+    deLeft[deBy] = left
+    local v = 0
+    for mat, per in pairs(y) do
+      if matBuy[mat] == nil then
+        matBuy[mat] = ns.BuyCost(mat, 1) or false
+        local o = ns.ResaleOptions(mat)
+        matSell[mat] = math.max(o.vendor or 0, o.ah or 0)
+      end
+      if not matBuy[mat] then return nil end
+      local l = left[mat]
+      if l == nil then l = needOf(mat) end
+      local made = units * per
+      local cov = made < l and made or l
+      v = v + cov * matBuy[mat] + (made - cov) * matSell[mat]
+      if commit then left[mat] = l - cov end
+    end
+    return v / units
+  end
+  -- commit: the units are really sold (the route takes them): the enchanter's need shrinks.
+  local function Marginal(a, crafts, commit)
     local u = a.unit
     if not (u and u.item and u.item ~= 0) then return 0, 0, 0, 0 end
     local units = crafts * u.q
     local de, deBy = nil, nil
     if u.de then
-      if ctx then deBy = ctx.deBy(u.item) if deBy then de = u.de end else de = u.de end
+      if ctx then
+        deBy = ctx.deBy(u.item)
+        if deBy then de = DEValue(u.item, units, deBy) or u.de end
+      else
+        de = u.de
+      end
     end
     local other = math.max(u.vendor or 0, de or 0)
-    local useDE = de ~= nil and de > (u.vendor or 0)
     local ahUnits = 0
     if u.ah and u.ah > other * ns.AH_MARGIN then
       local cap = capOf[u.item]
@@ -332,6 +363,12 @@ function ns.ComputeNeeds(rank, target, known, allKnown, owned, learnable, mode, 
       ahUnits = math.min(units, math.max(0, cap - (soldAH[u.item] or 0)))
     end
     local rest = units - ahUnits
+    if deBy and rest > 0 and ahUnits > 0 then -- fewer units left to disenchant: their own value
+      local d2 = DEValue(u.item, rest, deBy)
+      if d2 then de = d2 other = math.max(u.vendor or 0, de) end
+    end
+    local useDE = de ~= nil and de > (u.vendor or 0)
+    if commit and useDE and deBy then DEValue(u.item, rest, deBy, true) end
     return ahUnits * (u.ah or 0) + rest * other, ahUnits, useDE and rest or 0, useDE and 0 or rest, deBy
   end
   local left -- stock not used yet by earlier points
@@ -455,7 +492,7 @@ function ns.ComputeNeeds(rank, target, known, allKnown, owned, learnable, mode, 
     local b = math.floor(cur / ns.MILESTONE) * ns.MILESTONE
     local m = info.milestones[b] or { mats = 0, points = 0, vendor = 0, de = 0, ah = 0, best = 0 }
     info.milestones[b] = m
-    local value, ahU, deU, venU, deBy = Marginal(best, bestN)
+    local value, ahU, deU, venU, deBy = Marginal(best, bestN, true)
     local pItem = best.unit and best.unit.item
     if pItem and pItem ~= 0 then
       soldAH[pItem] = (soldAH[pItem] or 0) + ahU
@@ -942,7 +979,8 @@ end
 
 -- Who can disenchant for character `c`: itself or a character of the same account (yours, or
 -- the friend's own synced alts), the one with the most Enchanting. { deBy(item) -> key|nil }.
-function ns.ResaleContext(c, key)
+-- prevNeeds: c's needs before this pass (its own Enchanting need until recomputed).
+function ns.ResaleContext(c, key, prevNeeds)
   local pool, list = {}, {}
   if c.peer then
     for k, x in pairs(ns.AllChars and ns.AllChars() or {}) do if x.peer == c.peer then pool[k] = x end end
@@ -955,7 +993,26 @@ function ns.ResaleContext(c, key)
     end
   end
   table.sort(list, function(a, b) return a.rank > b.rank end)
-  return { budget = ns.BudgetFor(key), deBy = function(item)
+  -- deNeed(enchanter): mat -> count it still lacks for its Enchanting plan, nil when unknown.
+  local needs = {}
+  local function DENeed(k)
+    if needs[k] ~= nil then return needs[k] or nil end
+    local x = pool[k]
+    local n = x and x.needs
+    if not (n and n[ns.ENCHANTING]) and k == key then n = prevNeeds end
+    local f = false
+    if n and n[ns.ENCHANTING] then
+      local holder, memo = { needs = n }, {}
+      f = function(mat)
+        local v = memo[mat]
+        if v == nil then v = ns.NeedOf(holder, mat) memo[mat] = v end
+        return v
+      end
+    end
+    needs[k] = f
+    return f or nil
+  end
+  return { budget = ns.BudgetFor(key), deNeed = DENeed, deBy = function(item)
     local req = ns.DisenchantSkill and ns.DisenchantSkill(item)
     if not req then return nil end
     for _, e in ipairs(list) do if e.rank >= req then return e.key end end
@@ -1168,6 +1225,7 @@ function ns.AHFallbacks(rank, target, known, all, owned, learnable, mode, stock,
 end
 
 function ns.UpdateNeeds(c)
+  local prevNeeds = c.needs
   c.needs = {}
   if c.bankAlt then
     if ns.ClearGiveCache then ns.ClearGiveCache() end
@@ -1235,7 +1293,7 @@ function ns.UpdateNeeds(c)
       if not learnable[spell] then learnable[spell] = req end
     end
     local mode = ns.RouteMode(c)
-    ns.resaleCtx = ns.ResaleContext(c, foundKey)
+    ns.resaleCtx = ns.ResaleContext(c, foundKey, prevNeeds)
     local _, kReached, _, kInfo = ns.ComputeNeeds(p.rank, target, known, all, remOwned, nil, mode, remStock, breaks)
     local gross, reached, plan, info = ns.ComputeNeeds(p.rank, target, known, all, remOwned, learnable, mode, remStock, breaks)
     local skippedBuys

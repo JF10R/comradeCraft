@@ -149,6 +149,16 @@ end
 -- DEPOSIT_LOSS: share counted as lost. Forever refunds it on sale (sale mail: 2s99 + 1s deposit
 -- - 14c cut = 3s85), so only expired auctions lose it; we assume a quarter expire once.
 ns.DEPOSIT_LOSS = 0.25
+-- With a sales rate: a 2 h auction expires with p = exp(-perDay/12) and is reposted until it
+-- sells, losing p/(1-p) deposits on average, at most DEPOSIT_RELISTS (then merchant/disenchant).
+ns.DEPOSIT_RELISTS = 5
+function ns.DepositLoss(item)
+  local perDay = ns.RealmSoldPerDay and ns.RealmSoldPerDay(item)
+  if not perDay then return ns.DEPOSIT_LOSS end
+  local p = math.exp(-perDay / 12)
+  if p >= 1 then return ns.DEPOSIT_RELISTS end
+  return math.min(ns.DEPOSIT_RELISTS, p / (1 - p))
+end
 -- Forever, 2 h auctions: 5% of the merchant sell price, at least 1c (about 40 deposits measured
 -- in game, e.g. Greater Magic Wand sell 2s -> 10c). Longer durations cost more; not modeled.
 ns.DEPOSIT_MIN, ns.DEPOSIT_RATIO = 1, 0.05
@@ -265,7 +275,7 @@ function ns.ResaleOptions(item)
   local o = { vendor = vendor, de = de }
   if ah and ah > 0 then
     o.deposit = ns.AuctionDeposit(item)
-    o.ah = ah * 0.95 - o.deposit * ns.DEPOSIT_LOSS
+    o.ah = ah * 0.95 - o.deposit * ns.DepositLoss(item)
   end
   return o
 end

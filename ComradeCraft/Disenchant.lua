@@ -235,7 +235,7 @@ function ns.BagAdvice(key)
     if not entry.verdict then
       local de = (ns.DisenchantPrice and ns.DisenchantPrice(item)) or DisenchantValue(cand.yield)
       local ah = not bound and ns.PriceSource and ns.PriceSource(item) or nil
-      if ah and ns.AuctionDeposit then ah = ah * 0.95 - ns.AuctionDeposit(item) * ns.DEPOSIT_LOSS end
+      if ah and ns.AuctionDeposit then ah = ah * 0.95 - ns.AuctionDeposit(item) * ns.DepositLoss(item) end
       if de and ah and ah > de * SELL_RATIO then
         entry.verdict, entry.ah, entry.de = "sell", ah, de
       elseif not bound or enchanter == key then

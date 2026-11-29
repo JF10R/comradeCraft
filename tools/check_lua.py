@@ -4933,6 +4933,76 @@ def main():
         ns.InvalidateProducers()
       end)() end
 
+      -- Synergies: disenchant what the plan does not sell at the AH (whole plan), to its disenchanter.
+      do (function() -- own function: the outer one is at the 200-locals limit
+        local db = ComradeCraftDB
+        local saved = db.chars
+        local oY, oBoP = ns.DisenchantYield, ns.IsBoP
+        ns.Recipes[999891] = { 197, 40, 60, 1, 999892, 1, { 2589, 2 } }
+        ns.DisenchantYield = function(item) return item == 999892 and { [10940] = 1.2 } or nil end
+        ns.IsBoP = function(item) if item == 999892 then return false end return oBoP(item) end
+        local function Chars(sales)
+          db.chars = {
+            ["Cr-Realm"] = { class = "WARRIOR", level = 20, professions = { Tailoring = { skillLine = 197, rank = 40, max = 75 } },
+              needs = { [197] = { name = "Tailoring", items = {}, sales = sales,
+                plan = { { spell = 999891, from = 40, to = 45, crafts = 4 }, { spell = 999891, from = 45, to = 60, crafts = 11 } } } } },
+            ["En-Realm"] = { class = "MAGE", level = 20, professions = { Enchanting = { skillLine = 333, rank = 50, max = 75 } },
+              needs = { [333] = { name = "Enchanting", items = { [10940] = 30 } } } },
+          }
+          if ns.InvalidateAllChars then ns.InvalidateAllChars() end
+          for _, x in ipairs(ns.Synergies.Find()) do if x.kind == "de" and x.item == 999892 then return x end end
+        end
+        local x = Chars({ [999892] = { ah = 3, de = 10, vendor = 2, deBy = "En-Realm" } })
+        assert(x and x.qty == 12 and x.to == "En-Realm", "synergies: AH units left out, whole plan counted, got "
+          .. tostring(x and x.qty))
+        assert(not Chars({ [999892] = { ah = 15, de = 0, vendor = 0 } }), "synergies: all sold at the AH, nothing to disenchant")
+        local old = Chars(nil)
+        assert(old and old.qty == 4, "synergies: plan from an older version, first step's crafts")
+        db.chars, ns.DisenchantYield, ns.IsBoP, ns.Recipes[999891] = saved, oY, oBoP, nil
+        if ns.InvalidateAllChars then ns.InvalidateAllChars() end
+      end)() end
+
+      -- Disenchant value: the dust your enchanter still lacks at its buy price, the surplus at its sale price.
+      do (function() -- own function: the outer one is at the 200-locals limit
+        local oPS, oCtx, oY, oDE, oIP = ns.PriceSource, ns.resaleCtx, ns.DisenchantYield, ns.DisenchantEstimate, ns.ItemPrices[999894]
+        ns.Recipes[999893] = { 197, 40, 60, 1, 999894, 1, { 2589, 1 } }
+        ns.ItemPrices[999894] = { 1, 0 }
+        ns.InvalidateProducers()
+        ns.PriceSource = function(item) return ({ [2589] = 10, [10940] = 100 })[item] end
+        ns.DisenchantYield = function(item) return item == 999894 and { [10940] = 1 } or nil end
+        ns.DisenchantEstimate = function(item) return item == 999894 and 100 or nil end
+        local function Back(ctx)
+          ns.resaleCtx = ctx
+          local _, _, pl = ns.ComputeNeeds(1, 11, { [999893] = true }, nil, {}, nil, "cheap")
+          return pl[1] and pl[1].back, pl[1] and pl[1].crafts
+        end
+        local deBy = function() return "En-Realm" end
+        local full, n = Back({ deBy = deBy })
+        local split = Back({ deBy = deBy, deNeed = function() return function(mat) return mat == 10940 and 6 or 0 end end })
+        local o = ns.ResaleOptions(10940)
+        local sell = math.max(o.vendor or 0, o.ah or 0)
+        assert(n == 10 and math.abs(full - 1000) < 1e-6, "dust: no known need, full buy price, got " .. tostring(full))
+        assert(sell < 100 and math.abs(split - (600 + 4 * sell)) < 1e-6,
+          "dust: 6 needed at buy price, 4 surplus at sale price, got " .. tostring(split))
+        ns.PriceSource, ns.resaleCtx, ns.DisenchantYield, ns.DisenchantEstimate = oPS, oCtx, oY, oDE
+        ns.ItemPrices[999894], ns.Recipes[999893] = oIP, nil
+        ns.InvalidateProducers()
+      end)() end
+
+      -- Deposit loss from the sales rate: p = exp(-perDay/12) per 2 h auction, p/(1-p) reposts, capped.
+      do (function()
+        local sSR, oTSM = ComradeCraftDB.saleRates, TSM_API
+        TSM_API = nil
+        ComradeCraftDB.saleRates = { [999895] = { perDay = 24, t = time() }, [999896] = { perDay = 2, t = time() },
+          [999897] = { perDay = 0, t = time() } }
+        local e2 = math.exp(-2)
+        assert(ns.DepositLoss(999898) == ns.DEPOSIT_LOSS, "deposit: no sales rate, fixed share")
+        assert(math.abs(ns.DepositLoss(999895) - e2 / (1 - e2)) < 1e-9, "deposit: 24/day sells fast, ~0.16 deposit lost")
+        assert(ns.DepositLoss(999896) == ns.DEPOSIT_RELISTS and ns.DepositLoss(999897) == ns.DEPOSIT_RELISTS,
+          "deposit: slow or no sales, capped reposts")
+        ComradeCraftDB.saleRates, TSM_API = sSR, oTSM
+      end)() end
+
       -- Log: commands and their output are kept, colors stripped; errors logged then re-raised.
       local log = ComradeCraftDB.log
       local joined = table.concat(log, " / ")
