@@ -330,21 +330,30 @@ local function Winner(votes)
   return best, bestX
 end
 
--- Peer rows saved before the quorum rule stay valid: tagged once, never dropped by consensus.
+-- Keep only the peer bounds present at migration. A v1 legacy row did not
+-- record when each half arrived, so preserve both existing halves on upgrade.
 function FDB.MarkLegacy()
   local db = DB()
-  if db.consensusV then return end
-  for _, row in pairs(db.customRecipes) do if type(row) == "table" and row.peer then row.legacy = true end end
-  for _, b in pairs(db.recipeBounds) do
-    if type(b) == "table" and (b.peer or b.py or b.pg) then b.legacy = true end
+  if db.consensusV and db.consensusV ~= 1 then return end
+  if not db.consensusV then
+    for _, row in pairs(db.customRecipes) do if type(row) == "table" and row.peer then row.legacy = true end end
   end
-  db.consensusV = 1
+  for _, b in pairs(db.recipeBounds) do
+    if type(b) == "table" and (not db.consensusV or b.legacy) then
+      b.legacyY = (b.peer or b.py) and (b.y or b[1]) and true or nil
+      b.legacyG = (b.peer or b.pg) and (b.g or b[2]) and true or nil
+      b.legacy = nil
+    end
+  end
+  db.consensusV = 2
 end
 
 -- Rebuilds the peer-learned rows of customRecipes and recipeBounds from the stores: a value is
 -- used only once QUORUM distinct senders agree. Own observations are never touched.
 function FDB.ApplyConsensus()
   local db = DB()
+  FDB.MarkLegacy() -- a sync may arrive before PLAYER_LOGIN
+  FDB.Prune() -- expired stores must not vote, including on updates from known players
   local crVotes, yVotes, gVotes, recipesChanged = {}, {}, {}, false
   local function Vote(t, spell, v, x)
     t[spell] = t[spell] or {}
@@ -366,7 +375,8 @@ function FDB.ApplyConsensus()
   for spell, row in pairs(db.customRecipes) do
     if type(row) == "table" and row.peer and not row.legacy and Winner(crVotes[spell]) ~= RecipeSig(row) then
       db.customRecipes[spell] = nil
-      if ns.Recipes and ns.Recipes[spell] == row then ns.Recipes[spell], recipesChanged = nil, true end
+      local live = ns.Recipes and ns.Recipes[spell]
+      if live and (live == row or live.baseRecipe == row) then ns.Recipes[spell], recipesChanged = nil, true end
     end
   end
   for spell, votes in pairs(crVotes) do
@@ -379,11 +389,11 @@ function FDB.ApplyConsensus()
   end
   -- Bounds: strip peer-filled values, then fill again from agreed values only.
   for spell, b in pairs(db.recipeBounds) do
-    if type(b) == "table" and not b.legacy then
-      if b.peer then db.recipeBounds[spell] = nil
+    if type(b) == "table" then
+      if b.peer and not (b.legacyY or b.legacyG) then db.recipeBounds[spell] = nil
       else
-        if b.py then b.y, b.py = nil, nil end
-        if b.pg then b.g, b.pg = nil, nil end
+        if b.py and not b.legacyY then b.y, b[1], b.py = nil, nil, nil end
+        if b.pg and not b.legacyG then b.g, b[2], b.pg = nil, nil, nil end
       end
     end
   end
@@ -428,7 +438,6 @@ function FDB.OnRemote(peerID, msg, sender)
   for id, p in pairs(db.foreverPeers) do
     if sender and id ~= peerID and type(p) == "table" and p.from == sender then db.foreverPeers[id] = nil end
   end
-  local isNew = not db.foreverPeers[peerID]
   local store = { bounds = {}, drops = {}, vendors = {}, de = {}, cr = {}, seen = time(), from = sender }
   local added = 0
   -- 0. Custom WoW Forever recipes (used once QUORUM senders agree, see ApplyConsensus).
@@ -562,7 +571,6 @@ function FDB.OnRemote(peerID, msg, sender)
     end
   end
   db.foreverPeers[peerID] = store
-  if isNew then FDB.Prune() end
   FDB.ApplyConsensus()
   if ns.InvalidateDECache then ns.InvalidateDECache() end
   return added > 0
@@ -631,8 +639,6 @@ ns.On("GOSSIP_SHOW", function() FDB.ObserveNpcFaction() end)
 ns.On("LOOT_READY", function() FDB.ObserveLoot() end)
 ns.On("PLAYER_LOGIN", function()
   if not ComradeCraftDB then return end
-  FDB.Prune()
-  FDB.MarkLegacy()
   FDB.ApplyConsensus()
   if C_Timer and C_Timer.After then C_Timer.After(25, FDB.BroadcastGuild) end
 end)

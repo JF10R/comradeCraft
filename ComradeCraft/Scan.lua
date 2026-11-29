@@ -239,15 +239,35 @@ function ns.BoundIsCurrent(b)
   return not data or (type(b) == "table" and tonumber(b.b) and tonumber(b.b) >= data) or false
 end
 
+-- Keep the source thresholds for rollback. For custom recipes the source row
+-- is also a SavedVariable sent to other players, so never write an overlay into it.
+local calibrated = {}
+local function SetLiveBounds(id, r, y, g)
+  if calibrated[id] ~= r then
+    local view = { baseRecipe = r }
+    for k, v in pairs(r) do view[k] = v end
+    calibrated[id], ns.Recipes[id] = view, view
+    r = view
+  end
+  r[2], r[3] = y, g
+end
+
 local function LoadRecipeBounds()
-  if not (ComradeCraftDB and ComradeCraftDB.recipeBounds) then return end
-  for id, b in pairs(ComradeCraftDB.recipeBounds) do
-    local r = ns.Recipes and ns.Recipes[id]
+  if not (ComradeCraftDB and ns.Recipes) then return end
+  local bounds = ComradeCraftDB.recipeBounds or {}
+  for id, view in pairs(calibrated) do
+    if ns.Recipes[id] ~= view or not (bounds[id] and ns.BoundIsCurrent(bounds[id])) then
+      if ns.Recipes[id] == view then ns.Recipes[id] = view.baseRecipe end
+      calibrated[id] = nil
+    end
+  end
+  for id, b in pairs(bounds) do
+    local r = ns.Recipes[id]
     if r and type(b) == "table" and ns.BoundIsCurrent(b) then
       local y = b.y or b[1]
       local g = b.g or b[2]
-      if y and y > 0 then r[2] = y end
-      if g and g > 0 then r[3] = g end
+      local base = r.baseRecipe or r
+      SetLiveBounds(id, r, y and y > 0 and y or base[2], g and g > 0 and g or base[3])
     end
   end
 end
@@ -270,9 +290,18 @@ local function ObserveRecipeBound(id, r, diff, rank)
     ny = math.min(y, rank)
   end
   if ny ~= y or ng ~= g then
-    r[2], r[3] = ny, ng
     ComradeCraftDB.recipeBounds = ComradeCraftDB.recipeBounds or {}
-    ComradeCraftDB.recipeBounds[id] = { y = ny, g = ng, b = ns.ClientBuild() }
+    local prev = ComradeCraftDB.recipeBounds[id]
+    local b = { y = ny, g = ng, b = ns.ClientBuild() }
+    -- A local refinement confirms the half it changed. The unmodified peer
+    -- half keeps its provenance and remains subject to its original quorum.
+    if prev and ns.BoundIsCurrent(prev) then
+      if ns.ForeverDB then ns.ForeverDB.MarkLegacy() end -- the first scan can precede login
+      if ny == y and (prev.y or prev[1]) then b.py, b.legacyY = prev.py or prev.peer, prev.legacyY end
+      if ng == g and (prev.g or prev[2]) then b.pg, b.legacyG = prev.pg or prev.peer, prev.legacyG end
+    end
+    ComradeCraftDB.recipeBounds[id] = b
+    SetLiveBounds(id, r, ny, ng)
   end
 end
 
