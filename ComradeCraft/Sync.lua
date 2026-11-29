@@ -120,7 +120,7 @@ function Sync.CleanRecord(r)
   local out = { class = Class(r.class), level = Num(r.level, 1, 200), updated = Num(r.updated, 0, 2 ^ 31) or 0,
     spec = Str(r.spec, 40), specIcon = Num(r.specIcon, 1, 2 ^ 31) or Str(r.specIcon, 120),
     specOverride = Str(r.specOverride, 24), bankAlt = r.bankAlt and true or nil,
-    route = r.route == "profit" and "profit" or nil,
+    route = (r.route == "profit" or r.route == "simple") and r.route or nil,
     professions = {}, known = {}, bags = {}, equipped = {} }
   if out.updated > time() + MAX_SKEW then return nil end -- would freeze the owner's real updates
   local reserved = type(r.reserved) == "table" and r.reserved or {}

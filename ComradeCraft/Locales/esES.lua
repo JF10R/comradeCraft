@@ -546,8 +546,6 @@ ns.Translations[loc] = {
       "otra profesión",
     ["Routes"] =
       "Rutas",
-    ["Each character picks Cheapest (least spent on mats) or Profitable (products sold back). The milestone table compares both: mats, what the products bring back (merchant, disenchant or AH) and the net cost."] =
-      "Cada personaje elige Más barata (lo mínimo en materiales) o Rentable (productos revendidos). La tabla por hito compara ambas: materiales, lo que devuelven los productos (vendedor, desencantado o casa de subastas) y el coste neto.",
     ["Learning recipes"] =
       "Aprender recetas",
     ["Hover a Learn line for its trainers, vendors and drops; click it for a TomTom waypoint (with Questie installed for positions)."] =
@@ -1063,6 +1061,16 @@ ns.Translations[loc] = {
   ["Wishlist completed: %s"] = "Lista completada: %s",
   ["measured"] = "medido",
     -- Target skill (Plan tab)
+    ["Simplest"] =
+      "Más sencilla",
+    ["Fewer recipe switches, fewer different mats, fewer recipes to fetch, for a little more gold."] =
+      "Menos cambios de receta, menos materiales distintos, menos recetas que ir a buscar, por un poco más de oro.",
+    ["Steps"] =
+      "Pasos",
+    ["Different mats to buy"] =
+      "Materiales distintos que comprar",
+    ["Each character picks Cheapest (least spent on mats), Simplest (a little more gold for fewer recipes and mats) or Profitable (products sold back). The milestone table compares them: mats, what the products bring back (merchant, disenchant or AH) and the net cost."] =
+      "Cada personaje elige Más barata (lo mínimo en materiales), Más sencilla (un poco más de oro por menos recetas y materiales) o Rentable (productos revendidos). La tabla por tramos las compara: materiales, lo que devuelven los productos (vendedor, desencantar o subasta) y el coste neto.",
     ["Not listed? %s instead (%s)"] = "¿No está a la venta? %s en su lugar (%s)",
     ["same cost"] = "mismo coste",
     ["only to %d"] = "solo hasta %d",

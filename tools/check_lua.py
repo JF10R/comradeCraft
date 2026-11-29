@@ -862,8 +862,8 @@ def main():
       end
       local mt = ns.MilestoneRows(c.needs[197])
       local r1 = mt and mt.rows[1]
-      assert(r1 and r1.from == 1 and r1.to == 75 and #r1.routes == 2 and r1.routes[1].mode == "cheap"
-        and r1.routes[2].active and r1.routes[2].m and r1.routes[2].net == r1.routes[2].m.mats - r1.routes[2].m.best,
+      assert(r1 and r1.from == 1 and r1.to == 75 and #r1.routes == 3 and r1.routes[1].mode == "cheap" and r1.routes[2].mode == "simple"
+        and r1.routes[3].active and r1.routes[3].m and r1.routes[3].net == r1.routes[3].m.mats - r1.routes[3].m.best,
         "routes: milestone rows")
       local ro = ns.ResaleOptions(2996)
       assert(ro.vendor >= 0 and ro.ah == nil and ro.de == nil, "resale: no AH, cloth not disenchantable")
@@ -886,6 +886,20 @@ def main():
       ComradeCraftDB.ui.sel = "Test-Realm"
       ComradeCraftDB.ui.tab = "plan"
       ns.RefreshWindow()
+      ns.SetRouteMode("Test-Realm", "simple") -- whole pass + Plan tab with the simple route
+      ns.RefreshWindow()
+      do
+      ns.UpdateNeeds(c) -- other routes: computed only when the comparison asks (lazy), then kept
+      local ln = c.needs[197]
+      local la = ln.alts == nil and ns.NeedAlts(ln)
+      assert(la and #la == 2 and la[1].mode == "cheap" and la[2].mode == "profit" and ns.NeedAlts(ln) == la
+        and ns.routeBan == nil, "simple: other routes computed on demand, cached")
+      ns.RefreshWindow()
+      local sn = c.needs[197]
+      local smt = ns.MilestoneRows(sn)
+      assert(sn.mode == "simple" and #sn.alts == 2 and ns.routeBan == nil and smt and #smt.rows[1].routes == 3
+        and smt.rows[1].routes[2].active and #ns.TargetTotals(sn, 0, true).routes == 3, "simple: full pass, 3 routes compared")
+      end
       ns.SetRouteMode("Test-Realm", "cheap")
       -- Collapse: a folded profession renders as one line in Plan and Can craft.
       ComradeCraftDB.ui.collapsed = { [197] = true }
@@ -4863,6 +4877,59 @@ def main():
         assert(st and st.sales and math.abs(st.sales.vendor + st.sales.ah + st.sales.de - st.crafts) < 1e-6
           and st.sales.vendor > 0, "step sales: every craft accounted for, merchant here")
         ns.PriceSource, ns.ItemPrices[999872], ns.Recipes[999871] = oPS, oIP, nil
+        ns.InvalidateProducers()
+      end)() end
+
+      -- Simple route: cheap hops to a recipe for a point or two to save a few copper; simple stays.
+      do (function() -- own function: the outer one is at the 200-locals limit
+        local oPS, oCtx = ns.PriceSource, ns.resaleCtx
+        ns.resaleCtx = nil
+        -- A: 20c, orange to 14; B: 20.5c, cheapest only around 15; C: 21c, lasts to 34.
+        ns.Recipes[999881] = { 197, 14, 35, 1, 0, 0, { 2589, 2 } }
+        ns.Recipes[999882] = { 197, 15, 20, 1, 0, 0, { 4306, 1 } }
+        ns.Recipes[999883] = { 197, 30, 34, 1, 0, 0, { 2592, 2 } }
+        ns.InvalidateProducers()
+        ns.PriceSource = function(item) return ({ [2589] = 1000, [4306] = 2050, [2592] = 1050 })[item] end
+        local known = { [999881] = true, [999882] = true, [999883] = true }
+        local function Mats(g) local n = 0 for _ in pairs(g) do n = n + 1 end return n end
+        local gC, rC, pC = ns.ComputeNeeds(1, 30, known, nil, {}, nil, "cheap")
+        local gS, rS, pS = ns.ComputeNeeds(1, 30, known, nil, {}, nil, "simple")
+        local cC, cS = ns.RouteNetCost(gC, pC, known, "cheap"), ns.RouteNetCost(gS, pS, known, "simple")
+        assert(#pC == 3 and pC[2].spell == 999882 and pC[2].to - pC[2].from <= 2,
+          "simple: fixture, cheap hops to B for a point or two (" .. #pC .. " steps)")
+        assert(rS == rC and #pS < #pC and Mats(gS) < Mats(gC), "simple: fewer steps and mats, as far")
+        assert(cS <= cC * 1.12, "simple: a little more gold at most, " .. cC .. " -> " .. cS)
+        -- Short-step merge: with no surcharge the short B step comes back; the merge removes it.
+        local o1, o2, o3 = ns.SIMPLE_SWITCH, ns.SIMPLE_NEW_MAT, ns.SIMPLE_SWITCH_MIN
+        local o4 = ns.SIMPLE_NEW_MAT_MIN
+        ns.SIMPLE_SWITCH, ns.SIMPLE_NEW_MAT, ns.SIMPLE_SWITCH_MIN, ns.SIMPLE_NEW_MAT_MIN = 0, 0, 0, 0
+        local g0, r0, p0, i0 = ns.ComputeNeeds(1, 30, known, nil, {}, nil, "simple")
+        assert(#p0 == 3, "merge: fixture without surcharges has the short step")
+        local g1, r1, p1, _, ban = ns.DropShortSteps(1, 30, known, nil, {}, {}, "simple", nil, nil, g0, r0, p0, i0)
+        assert(#p1 == 2 and r1 == r0 and ban and ban[999882] and ns.routeBan == nil, "merge: short step dropped")
+        ns.SIMPLE_SWITCH, ns.SIMPLE_NEW_MAT, ns.SIMPLE_SWITCH_MIN, ns.SIMPLE_NEW_MAT_MIN = o1, o2, o3, o4
+        -- The cheap route is untouched by the simple route's settings.
+        local _, _, pC2 = ns.ComputeNeeds(1, 30, known, nil, {}, nil, "cheap")
+        assert(#pC2 == #pC and pC2[2].spell == pC[2].spell and pC2[2].to == pC[2].to, "simple: cheap unchanged")
+        -- A recipe to fetch (trainer here) must save more than its friction: simple keeps the known one.
+        ns.Recipes[999884] = { 197, 40, 60, 1, 0, 0, { 2589, 2 } } -- known, 20c
+        ns.Recipes[999886] = { 197, 40, 60, 1, 0, 0, { 2589, 1, 2592, 1 } } -- to learn: 10c, its Wool is in the bags
+        ns.InvalidateProducers()
+        ns.PriceSource = function(item) return ({ [2589] = 1000, [2592] = 990 })[item] end
+        local _, _, pl1 = ns.ComputeNeeds(1, 20, { [999884] = true }, nil, { [2592] = 100 }, { [999886] = 1 }, "cheap")
+        local _, _, pl2 = ns.ComputeNeeds(1, 20, { [999884] = true }, nil, { [2592] = 100 }, { [999886] = 1 }, "simple")
+        assert(pl1[1] and pl1[1].spell == 999886 and pl2[1] and pl2[1].spell == 999884 and #pl2 == 1,
+          "simple: a known recipe beats fetching one for a few copper")
+        ns.Recipes[999884], ns.Recipes[999886] = nil, nil
+        ns.InvalidateProducers()
+        -- Route choice: kept, synced, labeled.
+        assert(ns.RouteMode({ route = "simple" }) == "simple" and ns.RouteMode({ route = "x" }) == "cheap",
+          "simple: route mode")
+        local rec = ns.Sync.CleanRecord({ class = "MAGE", level = 10, updated = 1, route = "simple" })
+        assert(rec and rec.route == "simple", "simple: synced")
+        assert(ns.UI.RouteName("simple") == ns.L["Simplest"], "simple: label")
+        ns.PriceSource, ns.resaleCtx = oPS, oCtx
+        ns.Recipes[999881], ns.Recipes[999882], ns.Recipes[999883] = nil, nil, nil
         ns.InvalidateProducers()
       end)() end
 

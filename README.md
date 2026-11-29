@@ -25,7 +25,7 @@ Static guides don't know what's in your bags. Economy addons don't coordinate yo
 | The Problem | How ComradeCraft Fixes It |
 |---|---|
 | You AH or vendor Silk Cloth, and your friend buys it an hour later | **Bag highlights, Keep alerts & 1-click Mail / Trade / Bank helpers** |
-| Static guides waste gold ignoring mats already in your group | **Live Cheapest / Profitable routes** using group stock + live AH prices |
+| Static guides waste gold ignoring mats already in your group | **Live Cheapest / Simplest / Profitable routes** using group stock + live AH prices |
 | No idea what leveling to 225 will really cost, or if you can afford it | **Target skill + Budget**: gross, to buy, resale & net per step, with sales reinvested |
 | Guessing which crafts actually make gold | **Goldmaking view**: best AH crafts at real sales pace, merchant flips, cooldowns & recipes worth buying |
 | Mail takes 1 hour, so friends double-farm or send twice | **In-transit tracking** across the group + 1-click **Next recipient** mailbox tour |
@@ -42,7 +42,7 @@ Static guides don't know what's in your bags. Economy addons don't coordinate yo
 ## Key Features
 
 ### 1. Dynamic Leveling & Economy
-- **Cheapest vs Profitable routes**: Live cost per 75-point milestone, factoring vendor sell, disenchant value, and AH resale (after the AH cut & deposit). Routes include **merchant recipes** and **AH world-drop patterns** only when they pay for themselves, flag cheaper **quest recipes**, and skip recipes you can't learn yet (level, reputation, unobtainable mats).
+- **Cheapest, Simplest or Profitable routes**: Simplest spends a little more for fewer recipe switches, fewer different mats and fewer recipes to fetch. Live cost per 75-point milestone, factoring vendor sell, disenchant value, and AH resale (after the AH cut & deposit). Routes include **merchant recipes** and **AH world-drop patterns** only when they pay for themselves, flag cheaper **quest recipes**, and skip recipes you can't learn yet (level, reputation, unobtainable mats).
 - **Target Skill & Budget**: Type the skill you want to reach and the gold you want to spend. Every step shows `cost · resale · net` in green or red, the plan reinvests the sales of earlier crafts, and greys out what your budget can't reach yet. Works on a friend's or alt's plan too.
 - **Realistic Resale**: Each step tells you what to do with your crafts (`1 at the AH`, `disenchant 25`, `5 to a merchant`). Crafts are valued at what they really sell for (lowest of live price, TSM market, region sale average, Auctionator), only your realm's share of sales counts, listings already up reduce it, gear tops out at 5 copies, and neutral auction house prices are ignored.
 - **Recipe Not Listed?**: Auction house recipe steps show the alternative the plan would use and its extra cost. Click one at the auction house to search it: if nobody sells it, the plan switches for a day.

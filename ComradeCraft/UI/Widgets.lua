@@ -287,6 +287,9 @@ end
 -- Milestone table columns (x inside the steps column): range, route, mats, resale, net.
 local MS_COLS = { { 0, 64, "LEFT" }, { 66, 86, "LEFT" }, { 154, 92, "RIGHT" }, { 250, 110, "RIGHT" }, { 364, 92, "RIGHT" } }
 -- Totals to the target: route | gross | to buy | resale | net.
+-- Display name of a route type (ns.ROUTES).
+local ROUTE_NAMES = { cheap = "Cheapest", simple = "Simplest", profit = "Profitable" }
+function U.RouteName(mode) return ns.L[ROUTE_NAMES[mode] or "Cheapest"] end
 U.TOTAL_COLS = { { 0, 104, "LEFT" }, { 106, 84, "RIGHT" }, { 192, 92, "RIGHT" }, { 286, 84, "RIGHT" }, { 372, 92, "RIGHT" } }
 
 -- One line of the steps column: a range header ("87 - 107" + its cost), a learn/craft entry

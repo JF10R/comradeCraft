@@ -51,7 +51,7 @@ local function LayoutProfession(y, name, p, c, own, key)
   r.hit:SetShown(not filtered)
   r.fold:SetShown(not filtered)
   r.fold:SetTexture(FoldTexture(collapsed))
-  local d = ns.DescribeNeed(p, c)
+  local d = ns.DescribeNeed(p, c, not collapsed)
   if collapsed then
     -- Folded: one summary line, nothing else.
     r.shop:Hide()
@@ -177,7 +177,7 @@ local function LayoutProfession(y, name, p, c, own, key)
       "|cff8f8f8f" .. L["Resale"] .. "|r", "|cff8f8f8f" .. L["Net"] .. "|r" } }, own)
     local TM = ns.TotalMoney
     for i, rt in ipairs(t.routes) do
-      local name = L[rt.mode == "cheap" and "Cheapest" or "Profitable"]
+      local name = U.RouteName(rt.mode)
       if (rt.reached or goal) < goal then name = name .. " (" .. rt.reached .. ")" end
       name = rt.active and ("|cffffd100" .. name .. "|r") or ("|cffb0b0b0" .. name .. "|r")
       -- Unknown prices make a cost a minimum (">") but a profit a maximum ("<").
@@ -186,6 +186,8 @@ local function LayoutProfession(y, name, p, c, own, key)
       local tip = { { L["Gross"], TM(rt.brut, rt.brutOk) }, { L["To buy"], TM(rt.buy, rt.buyOk) },
         { L["Resale"], ShortMoney(rt.resale) },
         { L["Trainer & recipes"], rt.noTrainer and L["not counted"] or TM(rt.trainer, t.trainerOk) }, { L["Net"], net } }
+      if rt.steps then tip[#tip + 1] = { L["Steps"], tostring(rt.steps) } end
+      if rt.nBuy then tip[#tip + 1] = { L["Different mats to buy"], tostring(rt.nBuy) } end
       if (rt.reached or goal) < goal then tip[#tip + 1] = { L["Stops at"], tostring(rt.reached) } end
       yy = yy + PlaceStep(PROF_W, y - yy, RIGHT_W, { kind = "milestone", layout = lay, tip = tip, cols = {
         name, TM(rt.brut, rt.brutOk), TM(rt.buy, rt.buyOk), ShortMoney(rt.resale), net } }, own, i % 2 == 0)
@@ -242,7 +244,7 @@ local function LayoutProfession(y, name, p, c, own, key)
       for _, row in ipairs(ms.rows) do
         for i, rt in ipairs(row.routes) do
           mi = mi + 1
-          local name = L[rt.mode == "cheap" and "Cheapest" or "Profitable"]
+          local name = U.RouteName(rt.mode)
           name = rt.active and ("|cffffd100" .. name .. "|r") or ("|cffb0b0b0" .. name .. "|r")
           local cols, tip = { i == 1 and ("%d-%d"):format(row.from, row.to) or "", name, "-", "-", "-" }, nil
           local m = rt.m
@@ -321,12 +323,13 @@ end
 
 function U.RenderPlan(key, c)
   local y = 0
-  -- Route type of this character: cheapest (default) or profitable (products sold back).
-  -- Only its owner can change it; everything else (tooltips, give list, mail) follows it.
+  -- Route type of this character: cheapest (default), simplest or profitable (products sold
+  -- back). Only its owner can change it; everything else (tooltips, give list, mail) follows it.
   local mode = ns.RouteMode(c)
   Label(0, y - 5, L["Route:"], "GameFontNormal", 60)
   Toggle(60, y, L["Cheapest"], mode == "cheap", not c.peer, function() ns.SetRouteMode(key, "cheap") end)
-  Toggle(174, y, L["Profitable"], mode == "profit", not c.peer, function() ns.SetRouteMode(key, "profit") end)
+  Toggle(174, y, L["Simplest"], mode == "simple", not c.peer, function() ns.SetRouteMode(key, "simple") end)
+  Toggle(288, y, L["Profitable"], mode == "profit", not c.peer, function() ns.SetRouteMode(key, "profit") end)
   local visibleLines = {}
   local plist = SortedKeys(c.professions or {})
   for _, pname in ipairs(plist) do
@@ -334,18 +337,19 @@ function U.RenderPlan(key, c)
     if LineVisible(line) and line then visibleLines[#visibleLines + 1] = line end
   end
   local canFoldAll = #visibleLines > 1 and not ComradeCraftDB.ui.prof
-  local whyW = LIST_W - 296 - (canFoldAll and 106 or 0)
   local why = mode == "profit"
     and L["Picks recipes whose products sell back well. More crafts, so more mats: tooltips, the give list, mail and shopping all follow this route."]
+    or mode == "simple" and L["Fewer recipe switches, fewer different mats, fewer recipes to fetch, for a little more gold."]
     or L["Spends the least on mats."]
   if c.peer then why = why .. " " .. L["Chosen by its owner."] end
-  local _, hh = Label(296, y - 5, "|cff9d9d9d" .. why .. "|r", nil, math.max(120, whyW))
   if canFoldAll then
     local folded = AllCollapsed(visibleLines)
     Action(LIST_W - 100, y, folded and L["Expand all"] or L["Collapse all"],
       function() SetAllCollapsed(visibleLines, not folded) end)
   end
-  y = y - math.max(30, hh + 12)
+  -- Explanation on its own line under the three buttons (too narrow beside them).
+  local _, hh = Label(60, y - 30, "|cff9d9d9d" .. why .. "|r", nil, LIST_W - 60)
+  y = y - (30 + hh + 10)
   local own = key == ns.CharKey()
   if #plist == 0 then
     local _, h = Label(0, y, "|cff9d9d9d" .. L["No profession data. Open your profession windows."] .. "|r")

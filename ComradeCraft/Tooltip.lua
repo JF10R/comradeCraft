@@ -536,7 +536,8 @@ end
 
 -- Human-readable text for one profession's need, shared by the window and /comrade needs.
 -- Returns { status, plan = {lines}, used, vendor, blocked } (missing parts are nil).
-function ns.DescribeNeed(p, c)
+-- full: also the other route types (computed on demand: the Plan tab only).
+function ns.DescribeNeed(p, c, full)
   local line = p.skillLine
   if ns.GATHERING[line] then
     local nearCap = p.rank and p.max and p.rank >= p.max - 25
@@ -758,7 +759,7 @@ function ns.DescribeNeed(p, c)
         end
       end
     end
-    out.totals = ns.TargetTotals(need, trainer, trainerOk)
+    out.totals = ns.TargetTotals(need, trainer, trainerOk, full)
     -- What to do with the crafts: "Item: 5 at the AH, disenchant 12 with X, 3 to a merchant".
     local sales = {}
     for item, s in pairs(need.sales or {}) do
@@ -855,8 +856,19 @@ end
 
 -- Pure: totals of a need's route to its target, active route first. Per route: brut (every
 -- mat), buy (missing mats, AH + merchant), resale (best per product, the milestone values),
--- net = buy - resale + trainer. The other route has no trainer cost (its recipes differ).
-function ns.TargetTotals(need, trainer, trainerOk)
+-- net = buy - resale + trainer, steps, nBuy (different mats to buy). The other routes have no
+-- trainer cost (their recipes differ).
+-- Other routes: computed on demand (ns.NeedAlts) only when full; else those already known.
+local function NeedAlts(need, full)
+  if full and ns.NeedAlts then return ns.NeedAlts(need) end
+  return need.alts or (need.alt and { need.alt }) or {}
+end
+local function Count(t)
+  local n = 0
+  for _ in pairs(t or {}) do n = n + 1 end
+  return n
+end
+function ns.TargetTotals(need, trainer, trainerOk, full)
   local function Buy(list)
     local t, ok = 0, true
     for item, n in pairs(list or {}) do
@@ -877,24 +889,29 @@ function ns.TargetTotals(need, trainer, trainerOk)
   local resale = Resale(need.milestones)
   routes[1] = { mode = need.mode, active = true, reached = need.reached, brut = brut, brutOk = brutOk,
     buy = b1 + b2, buyOk = ok1 and ok2, resale = resale, trainer = trainer or 0,
-    net = b1 + b2 - resale + (trainer or 0), netOk = ok1 and ok2 and (trainerOk ~= false) }
-  local alt = need.alt
-  if alt and alt.gross then
-    local ab, abOk = Buy(alt.gross)
-    local ob, obOk = Buy(alt.items)
-    local ar = Resale(alt.milestones)
-    routes[2] = { mode = alt.mode, reached = alt.reached, brut = ab, brutOk = abOk, buy = ob, buyOk = obOk,
-      resale = ar, net = ob - ar, netOk = obOk, noTrainer = true }
+    net = b1 + b2 - resale + (trainer or 0), netOk = ok1 and ok2 and (trainerOk ~= false),
+    steps = need.plan and #need.plan, nBuy = Count(need.items) + Count(need.vendor) }
+  for _, alt in ipairs(NeedAlts(need, full)) do
+    if alt.gross then
+      local ab, abOk = Buy(alt.gross)
+      local ob, obOk = Buy(alt.items)
+      local ar = Resale(alt.milestones)
+      routes[#routes + 1] = { mode = alt.mode, reached = alt.reached, brut = ab, brutOk = abOk, buy = ob, buyOk = obOk,
+        resale = ar, net = ob - ar, netOk = obOk, noTrainer = true, steps = alt.steps, nBuy = Count(alt.items) }
+    end
   end
   return { routes = routes, trainer = trainer or 0, trainerOk = trainerOk ~= false }
 end
 
--- Cost per bracket of both route types, for the Plan tab's table. Per route: copper spent on
+-- Cost per bracket of every route type, for the Plan tab's table. Per route: copper spent on
 -- mats, best resale (per item: merchant, disenchant or AH), net = mats - best, plus each way
--- of selling for the tooltip. { header, rows = { { from, to, routes = { {..}, {..} } } } }.
+-- of selling for the tooltip. { header, rows = { { from, to, routes = { {..}, ... } } } }.
 function ns.MilestoneRows(need)
-  if not (need and need.milestones and need.alt) then return nil end
-  local byMode = { [need.mode] = need.milestones, [need.alt.mode] = need.alt.milestones }
+  if not (need and need.milestones) then return nil end
+  local alts = NeedAlts(need, true)
+  if #alts == 0 then return nil end
+  local byMode = { [need.mode] = need.milestones }
+  for _, alt in ipairs(alts) do byMode[alt.mode] = alt.milestones or {} end
   local starts, seen = {}, {}
   for _, ms in pairs(byMode) do
     for b in pairs(ms) do
@@ -907,9 +924,11 @@ function ns.MilestoneRows(need)
   for _, b in ipairs(starts) do
     local row = { from = math.max(1, b), to = b + ns.MILESTONE, routes = {} }
     for _, mode in ipairs(ns.ROUTES) do
-      local m = byMode[mode][b]
-      row.routes[#row.routes + 1] = { mode = mode, active = mode == need.mode, m = m,
-        net = m and (m.mats - (m.best or 0)) }
+      if byMode[mode] then
+        local m = byMode[mode][b]
+        row.routes[#row.routes + 1] = { mode = mode, active = mode == need.mode, m = m,
+          net = m and (m.mats - (m.best or 0)) }
+      end
     end
     rows[#rows + 1] = row
   end

@@ -421,8 +421,6 @@ ns.Translations[loc] = {
     ["other profession"] = "другая профессия",
     ["Routes"] =
       "Маршруты",
-    ["Each character picks Cheapest (least spent on mats) or Profitable (products sold back). The milestone table compares both: mats, what the products bring back (merchant, disenchant or AH) and the net cost."] =
-      "Каждый персонаж выбирает «Дешевле» (меньше трат на материалы) или «Выгоднее» (продажа продуктов). Таблица этапов сравнивает оба: материалы, выручку с продуктов (торговец, распыление или аукцион) и итог.",
     ["Learning recipes"] =
       "Изучение рецептов",
     ["Hover a Learn line for its trainers, vendors and drops; click it for a TomTom waypoint (with Questie installed for positions)."] =
@@ -937,6 +935,16 @@ ns.Translations[loc] = {
   ["Wishlist completed: %s"] = "Список выполнен: %s",
   ["measured"] = "измерено",
     -- Target skill (Plan tab)
+    ["Simplest"] =
+      "Проще",
+    ["Fewer recipe switches, fewer different mats, fewer recipes to fetch, for a little more gold."] =
+      "Меньше смен рецептов, меньше разных материалов, меньше рецептов, за которыми надо идти, за чуть больше золота.",
+    ["Steps"] =
+      "Шаги",
+    ["Different mats to buy"] =
+      "Разных материалов купить",
+    ["Each character picks Cheapest (least spent on mats), Simplest (a little more gold for fewer recipes and mats) or Profitable (products sold back). The milestone table compares them: mats, what the products bring back (merchant, disenchant or AH) and the net cost."] =
+      "Каждый персонаж выбирает «Дешевле» (меньше всего на материалы), «Проще» (чуть больше золота за меньше рецептов и материалов) или «Выгоднее» (продукты продаются). Таблица по этапам сравнивает их: материалы, что приносят продукты (торговец, распыление или аукцион) и чистую стоимость.",
     ["Not listed? %s instead (%s)"] = "Нет в продаже? Вместо этого %s (%s)",
     ["same cost"] = "та же цена",
     ["only to %d"] = "только до %d",

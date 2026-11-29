@@ -424,8 +424,6 @@ translations.frFR = {
     ["other profession"] = "autre profession",
     ["Routes"] =
       "Routes",
-    ["Each character picks Cheapest (least spent on mats) or Profitable (products sold back). The milestone table compares both: mats, what the products bring back (merchant, disenchant or AH) and the net cost."] =
-      "Chaque perso choisit Moins chère (le moins de mats) ou Rentable (produits revendus). Le tableau par palier compare les deux : mats, revente des produits (marchand, désenchant ou HV) et coût net.",
     ["Learning recipes"] =
       "Apprendre les recettes",
     ["Hover a Learn line for its trainers, vendors and drops; click it for a TomTom waypoint (with Questie installed for positions)."] =
@@ -942,6 +940,16 @@ translations.frFR = {
     ["Wishlist completed: %s"] = "Liste de souhaits terminée : %s",
     ["measured"] = "mesuré",
     -- Target skill (Plan tab)
+    ["Simplest"] =
+      "Plus simple",
+    ["Fewer recipe switches, fewer different mats, fewer recipes to fetch, for a little more gold."] =
+      "Moins de changements de recette, moins de mats différents, moins de recettes à aller chercher, pour un peu plus d'or.",
+    ["Steps"] =
+      "Étapes",
+    ["Different mats to buy"] =
+      "Mats différents à acheter",
+    ["Each character picks Cheapest (least spent on mats), Simplest (a little more gold for fewer recipes and mats) or Profitable (products sold back). The milestone table compares them: mats, what the products bring back (merchant, disenchant or AH) and the net cost."] =
+      "Chaque perso choisit Moins chère (le moins dépensé en mats), Plus simple (un peu plus d'or pour moins de recettes et de mats) ou Rentable (produits revendus). Le tableau par palier les compare : mats, ce que rapportent les produits (marchand, désenchantement ou HV) et le coût net.",
     ["Not listed? %s instead (%s)"] = "Pas en vente ? %s à la place (%s)",
     ["same cost"] = "même coût",
     ["only to %d"] = "seulement jusqu'à %d",
