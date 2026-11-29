@@ -236,9 +236,10 @@ function ns.ComputeNeeds(rank, target, known, allKnown, owned, learnable, mode, 
     a.unit = { item = r[5], q = q, vendor = o.vendor, de = o.de, ah = o.ah }
     a.resale = ns.BestResale(a.back)
     -- A recipe bought from a merchant or the AH: its price spread over its orange + yellow points.
+    -- a.fixed is per skill point; a.cost (mats, net of resale in "profit") is per craft.
     local price = minRank and ns.RecipeLearnCost and ns.RecipeLearnCost(spell)
     a.fixed = price and price / math.max(5, (r[2] or minRank + 25) - minRank) or 0
-    a.cost = (mode == "profit" and (a.mats - a.resale) or a.mats) + a.fixed
+    a.cost = mode == "profit" and (a.mats - a.resale) or a.mats
     if stock then
       -- Flat arrays for the inner loop: raw item ids, counts and values.
       a.ids, a.cnt, a.val = {}, {}, {}
@@ -327,8 +328,8 @@ function ns.ComputeNeeds(rank, target, known, allKnown, owned, learnable, mode, 
       end
       if gain >= floor and affordable then
         local n = 1 / gain -- actions for one expected point
-        local cost = a.cost * n
-        if mode == "profit" then cost = (a.mats + a.fixed) * n - (Marginal(a, n)) end
+        local cost = a.cost * n + a.fixed
+        if mode == "profit" then cost = a.mats * n + a.fixed - (Marginal(a, n)) end
         if left then
           for j = 1, #a.ids do
             local id = a.ids[j]

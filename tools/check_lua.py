@@ -3839,6 +3839,20 @@ def main():
         assert(math.abs((pk.peak or 0) - 100) < 1e-6, "peak: outlay measured before the point's own sale, got "
           .. tostring(pk.peak))
         ns.Recipes[998711] = nil
+        -- Recipe price is per skill point: at 0.5 points per craft only mats double.
+        -- Known 998721: 2 crafts x 100 = 200. Bought 998724: 2 x 50 + 1200/20 = 160 (was 220).
+        ns.Recipes[998721] = { 197, 30, 70, 1, 998722, 1, { 998723, 1 } }
+        ns.Recipes[998724] = { 197, 30, 70, 1, 998725, 1, { 998726, 1 } }
+        ns.PriceSource = function(i) return ({ [998723] = 100, [998726] = 50 })[i] end
+        ns.RecipeLearnCost = function(s) return s == 998724 and 1200 or nil end
+        local oCal = ns.Calibration
+        ns.Calibration = function() return nil end
+        for _, mode in ipairs({ "cheap", "profit" }) do
+          local _, _, fp = ns.ComputeNeeds(50, 51, { [998721] = true }, nil, {}, { [998724] = 10 }, mode)
+          assert(fp[1] and fp[1].spell == 998724, "fixed: recipe price not scaled by crafts per point (" .. mode .. ")")
+        end
+        ns.Calibration = oCal
+        ns.Recipes[998721], ns.Recipes[998724] = nil, nil
         ns.PriceSource = oPS
         ns.ItemPrices, ns.RecipeLearnCost, ns.resaleCtx = oIP, oLC, oCtx
       end)() end
