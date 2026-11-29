@@ -1061,6 +1061,8 @@ ns.Translations[loc] = {
   ["Wishlist completed: %s"] = "Lista completada: %s",
   ["measured"] = "medido",
     -- Target skill (Plan tab)
+    ["Coming from disenchanting, not to buy: %s"] =
+      "Llegará por desencantar, no hace falta comprar: %s",
     ["Simplest"] =
       "Más sencilla",
     ["Fewer recipe switches, fewer different mats, fewer recipes to fetch, for a little more gold."] =

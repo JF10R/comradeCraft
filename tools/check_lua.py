@@ -5003,6 +5003,49 @@ def main():
         ComradeCraftDB.saleRates, TSM_API = sSR, oTSM
       end)() end
 
+      -- Enchanter's shopping list: dust another character's plan disenchants for it is not bought.
+      do (function() -- own function: the outer one is at the 200-locals limit
+        local db = ComradeCraftDB
+        local saved, oY, oBoP = db.chars, ns.DisenchantYield, ns.IsBoP
+        ns.Recipes[999891] = { 197, 40, 60, 1, 999892, 1, { 2589, 2 } }
+        ns.DisenchantYield = function(item) return item == 999892 and { [10940] = 1.5 } or nil end
+        ns.IsBoP = function(item) if item == 999892 then return false end return oBoP(item) end
+        local en = { class = "MAGE", level = 20, professions = { Enchanting = { skillLine = 333, rank = 50, max = 75 } },
+          known = { [333] = {} },
+          needs = { [333] = { name = "Enchanting", items = { [10940] = 30, [10938] = 4 }, plan = {}, reached = 50, target = 75,
+            cap = 75, gross = {}, vendor = {}, milestones = {} } } }
+        db.chars = {
+          ["Cr-Realm"] = { class = "WARRIOR", level = 20, professions = { Tailoring = { skillLine = 197, rank = 40, max = 75 } },
+            needs = { [197] = { name = "Tailoring", items = {}, sales = { [999892] = { ah = 2, de = 10, vendor = 0, deBy = "En-Realm" } },
+              plan = { { spell = 999891, from = 40, to = 50, crafts = 12 } } } } },
+          ["En-Realm"] = en,
+        }
+        ns.InvalidateAllChars()
+        local net = { [10940] = 30, [10938] = 4 }
+        local inc = ns.ApplyIncomingDE(net, "En-Realm")
+        assert(net[10940] == 15 and net[10938] == 4 and inc and inc[10940].n == 15
+          and math.abs(inc[10940].by["Cr-Realm"] - 15) < 1e-9, "incoming dust: 10 x 1.5 off the list, by Cr")
+        en.needs[333].items, en.needs[333].incoming = net, inc
+        assert(ns.NeedOf(en, 10940) == 15 and ns.DENeedFor(en, 10940, "Cr-Realm") == 30
+          and ns.DENeedFor(en, 10940, "Other-Realm") == 15, "incoming dust: the sender's own share counted back")
+        local x
+        for _, y in ipairs(ns.Synergies.Find()) do if y.kind == "de" and y.item == 999892 then x = y end end
+        assert(x and x.to == "En-Realm" and x.qty == 10, "incoming dust: the synergy still tells Cr to send them")
+        local d = ns.DescribeNeed({ skillLine = 333, rank = 50, max = 75 }, en)
+        assert(d.incoming and d.incoming:find("15", 1, true), "incoming dust: shown in the enchanter's plan")
+        local net2 = { [10940] = 5 }
+        local inc2 = ns.ApplyIncomingDE(net2, "En-Realm")
+        assert(net2[10940] == nil and inc2[10940].n == 5 and math.abs(inc2[10940].by["Cr-Realm"] - 5) < 1e-9,
+          "incoming dust: more coming than needed, nothing left to buy")
+        en.needs[333].items, en.needs[333].incoming = net2, inc2
+        ns.InvalidateAllChars()
+        local x2
+        for _, y in ipairs(ns.Synergies.Find()) do if y.kind == "de" and y.item == 999892 then x2 = y end end
+        assert(x2 and x2.to == "En-Realm", "incoming dust: fully covered by Cr, the synergy stays")
+        db.chars, ns.DisenchantYield, ns.IsBoP, ns.Recipes[999891] = saved, oY, oBoP, nil
+        ns.InvalidateAllChars()
+      end)() end
+
       -- Log: commands and their output are kept, colors stripped; errors logged then re-raised.
       local log = ComradeCraftDB.log
       local joined = table.concat(log, " / ")

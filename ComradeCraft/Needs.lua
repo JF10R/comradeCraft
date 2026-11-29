@@ -979,6 +979,47 @@ end
 
 -- Who can disenchant for character `c`: itself or a character of the same account (yours, or
 -- the friend's own synced alts), the one with the most Enchanting. { deBy(item) -> key|nil }.
+-- Dust/essences the other characters' plans disenchant for enchanter `key` (need.sales: units
+-- whose deBy is key) come off its shopping list `net`. Returns { [mat] = { n, by = { [key] = n } } }.
+function ns.ApplyIncomingDE(net, key)
+  local inc = {}
+  for k, x in pairs(ns.AllChars and ns.AllChars() or {}) do
+    for _, n in pairs(x.needs or {}) do
+      for item, s in pairs(n.sales or {}) do
+        if s.deBy == key and (s.de or 0) > 0 then
+          for mat, per in pairs(ns.DisenchantYield(item) or {}) do
+            local t = inc[mat] or { n = 0, by = {} }
+            inc[mat] = t
+            t.n, t.by[k] = t.n + s.de * per, (t.by[k] or 0) + s.de * per
+          end
+        end
+      end
+    end
+  end
+  local out
+  for mat, t in pairs(inc) do
+    local m = net[mat] or 0
+    local cov = math.min(m, math.floor(t.n)) -- expected yield, rounded down
+    if cov > 0 then
+      net[mat] = m - cov > 0 and m - cov or nil
+      local by = {}
+      for k, v in pairs(t.by) do by[k] = v * cov / t.n end
+      out = out or {}
+      out[mat] = { n = cov, by = by }
+    end
+  end
+  return out
+end
+
+-- What enchanter character `ec` still lacks of `mat` for crafter `key`: its shopping list plus
+-- the share already counted as coming from key's own disenchanting (so it is not counted twice).
+function ns.DENeedFor(ec, mat, key)
+  local n = ns.NeedOf(ec, mat)
+  local inc = ec.needs and ec.needs[ns.ENCHANTING] and ec.needs[ns.ENCHANTING].incoming
+  local t = inc and inc[mat]
+  return n + (t and t.by and t.by[key] or 0)
+end
+
 -- prevNeeds: c's needs before this pass (its own Enchanting need until recomputed).
 function ns.ResaleContext(c, key, prevNeeds)
   local pool, list = {}, {}
@@ -1005,7 +1046,7 @@ function ns.ResaleContext(c, key, prevNeeds)
       local holder, memo = { needs = n }, {}
       f = function(mat)
         local v = memo[mat]
-        if v == nil then v = ns.NeedOf(holder, mat) memo[mat] = v end
+        if v == nil then v = ns.DENeedFor(holder, mat, key) memo[mat] = v end
         return v
       end
     end
@@ -1378,6 +1419,7 @@ function ns.UpdateNeeds(c)
         end
       end
     end
+    local incoming = p.skillLine == ns.ENCHANTING and foundKey and ns.ApplyIncomingDE(net, foundKey) or nil
     for item, u in pairs(info.used or {}) do
       remOwned[item] = math.max(0, (remOwned[item] or 0) - u)
       if remStock then remStock[item] = math.max(0, (remStock[item] or 0) - u) end
@@ -1388,7 +1430,7 @@ function ns.UpdateNeeds(c)
       knownOnly = { reached = kReached, reason = kInfo.reason },
       mode = mode, milestones = info.milestones, sales = info.sales, peak = info.peak, short = info.short,
       overPlan = overPlan, overReached = overReached, alternatives = alternatives, skippedBuys = skippedBuys,
-      ahFallback = ahFallback,
+      ahFallback = ahFallback, incoming = incoming,
     }
     altArgsOf[c.needs[p.skillLine]] = altArgs
   end

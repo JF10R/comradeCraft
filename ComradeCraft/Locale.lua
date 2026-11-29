@@ -940,6 +940,8 @@ translations.frFR = {
     ["Wishlist completed: %s"] = "Liste de souhaits terminée : %s",
     ["measured"] = "mesuré",
     -- Target skill (Plan tab)
+    ["Coming from disenchanting, not to buy: %s"] =
+      "Viendra du désenchantement, pas à acheter : %s",
     ["Simplest"] =
       "Plus simple",
     ["Fewer recipe switches, fewer different mats, fewer recipes to fetch, for a little more gold."] =

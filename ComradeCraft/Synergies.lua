@@ -53,7 +53,7 @@ function Synergies.Find()
               local bestTo, matParts, score = nil, {}, 0
               for mat, perItem in pairs(yield) do
                 for okey, oc in pairs(chars) do
-                  local want = ns.NeedOf(oc, mat)
+                  local want = ns.DENeedFor(oc, mat, key)
                   if want > 0 then
                     local est = math.floor(perItem * qty + 0.5)
                     if est > 0 then

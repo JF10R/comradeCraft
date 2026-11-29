@@ -24,6 +24,7 @@ A reliability release: a full code audit, with every finding fixed.
   - The auction house absorbs only **your realm's share** of the region's sales over two days (three for stackables), fewer when many copies are already listed, and **at most 5 of the same gear piece**. The rest counts at the disenchant or merchant value.
   - Prices seen at a **neutral auction house** (Booty Bay, Gadgetzan, Everlook) no longer count as your market.
   - Disenchanting for **your own enchanter**: the dust it still needs counts at what you would pay for it, extra dust at what it sells for.
+  - The **enchanter's shopping list** no longer includes the dust your other characters' plans will disenchant for it, and its plan says where it comes from (`Coming from disenchanting, not to buy: 15 Strange Dust (Vezareth)`).
   - With a known sales rate, a slow seller counts the deposits lost while you repost it (up to 5), a fast seller almost none.
   - Group synergies suggest disenchanting only the crafts the plan doesn't sell at the auction house, across the whole plan (not just its first step).
   - Each craft line now says exactly what its resale counts, e.g. `1 at the AH, Disenchant for your enchanting plan (25)`.

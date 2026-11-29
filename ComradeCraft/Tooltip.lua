@@ -746,6 +746,18 @@ function ns.DescribeNeed(p, c, full)
   if k and k.reached < need.reached then
     out.knownOnly = ns.L["With only your current recipes, you would be stuck at %d."]:format(k.reached)
   end
+  -- Enchanting: dust other characters will disenchant for you (off the shopping list).
+  if need.incoming then
+    local parts = {}
+    for mat, t in pairs(need.incoming) do
+      local from = {}
+      for k in pairs(t.by or {}) do from[#from + 1] = ns.DisplayName(k) end
+      table.sort(from)
+      parts[#parts + 1] = ("%d %s (%s)"):format(t.n, ItemName(mat), table.concat(from, ", "))
+    end
+    table.sort(parts)
+    if #parts > 0 then out.incoming = ns.L["Coming from disenchanting, not to buy: %s"]:format(table.concat(parts, ", ")) end
+  end
 
   -- Totals of the route to the target, both route types (ns.TargetTotals).
   if priced then
