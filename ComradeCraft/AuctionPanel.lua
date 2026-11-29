@@ -10,6 +10,7 @@ ns.AuctionPanel = AH
 
 local PANEL_W, MAX_ROWS = 258, 10
 local isOpen = false
+local Draw -- redraw that keeps the audit cache (AH.UpdatePanel drops it)
 
 -- Pure: missing non-vendor materials for the current character (plans + Wishlist), sorted
 -- by urgency then estimated cost. Returns items, totalCost, allPriced.
@@ -52,20 +53,13 @@ function AH.Items()
   return out, total, complete
 end
 
--- Pure: unlearned BoE (non-BoP) BiS patterns from Audit.Run() + PatternsForCrafter() worth searching on the AH.
-function AH.BoEPatterns()
+-- Unpriced { item, forWho, crafter } list of unlearned BoE BiS patterns (the heavy audit pass).
+local function PatternIds()
   local out, seen = {}, {}
   local function AddPat(rid, forWho, crafter)
     if rid and rid > 0 and not seen[rid] and not (ns.IsBoP and ns.IsBoP(rid)) then
       seen[rid] = true
-      local unit = ns.PriceSource and ns.PriceSource(rid)
-      out[#out + 1] = {
-        item = rid,
-        n = 1,
-        cost = unit and unit > 0 and unit or nil,
-        forWho = forWho,
-        crafter = crafter,
-      }
+      out[#out + 1] = { item = rid, forWho = forWho, crafter = crafter }
     end
   end
   local groups = ns.Audit and ns.Audit.Run and ns.Audit.Run() or {}
@@ -78,6 +72,18 @@ function AH.BoEPatterns()
       AddPat(p.recipeItem, p.forList and p.forList[1] and p.forList[1].key or me, me)
     end
   end
+  return out
+end
+
+-- Pure: unlearned BoE (non-BoP) BiS patterns from Audit.Run() + PatternsForCrafter() worth
+-- searching on the AH, priced now. `ids`: optional cached PatternIds() result.
+function AH.BoEPatterns(ids)
+  local out = {}
+  for _, p in ipairs(ids or PatternIds()) do
+    local unit = ns.PriceSource and ns.PriceSource(p.item)
+    out[#out + 1] = { item = p.item, n = 1, cost = unit and unit > 0 and unit or nil,
+      forWho = p.forWho, crafter = p.crafter }
+  end
   table.sort(out, function(a, b) return (a.cost or 1e12) < (b.cost or 1e12) end)
   return out
 end
@@ -86,17 +92,28 @@ end
 -- market prices, or falls back to a local rolling average in ComradeCraftDB.ahSeen).
 local liveSeen = {} -- [itemID] = { price = lowestLiveCopper, ref = marketCopper, pct = discountPct }
 local BARGAIN_MIN_PCT = 20
+local SEEN_TTL = 30 * 86400 -- ahSeen entries not refreshed for 30 days are dropped
+local recorded = {} -- items already fed into ahSeen this AH visit (re-sorts re-send the same rows)
 
 local function RecordSeenPrice(itemID, price)
-  if not (ComradeCraftDB and itemID and itemID > 0 and price and price > 0) then return end
+  if not (ComradeCraftDB and itemID and itemID > 0 and price and price > 0) or recorded[itemID] then return end
+  recorded[itemID] = true
   ComradeCraftDB.ahSeen = ComradeCraftDB.ahSeen or {}
   local cur = ComradeCraftDB.ahSeen[itemID]
   if type(cur) ~= "table" then
-    ComradeCraftDB.ahSeen[itemID] = { avg = price, n = 1 }
+    ComradeCraftDB.ahSeen[itemID] = { avg = price, n = 1, t = time() }
   else
     local n = math.min(20, (cur.n or 1) + 1)
     cur.avg = math.floor(((cur.avg or price) * (n - 1) + price) / n + 0.5)
-    cur.n = n
+    cur.n, cur.t = n, time()
+  end
+end
+
+-- Undated entries predate the once-per-visit count (biased averages): dropped too.
+local function PruneSeen()
+  local now = time()
+  for id, e in pairs(ComradeCraftDB and ComradeCraftDB.ahSeen or {}) do
+    if type(e) ~= "table" or now - (e.t or 0) > SEEN_TTL then ComradeCraftDB.ahSeen[id] = nil end
   end
 end
 
@@ -124,7 +141,8 @@ function AH.ObserveListing(itemID, unitPrice)
 end
 
 -- Pure: group-needed materials & unlearned BoE BiS patterns spotted at >= 20% below market.
-function AH.Bargains()
+-- `patterns`: optional AH.BoEPatterns() result already built for this redraw.
+function AH.Bargains(patterns)
   local want = {}
   if ns.GroupPlan then
     for _, row in ipairs(ns.GroupPlan()) do
@@ -134,7 +152,7 @@ function AH.Bargains()
       end
     end
   end
-  for _, p in ipairs(AH.BoEPatterns()) do
+  for _, p in ipairs(patterns or AH.BoEPatterns()) do
     if not want[p.item] then want[p.item] = { n = 1, forWho = p.forWho } end
   end
   local out = {}
@@ -171,7 +189,7 @@ local function ScanBrowseResults(added)
       end
     end
   end
-  if changed then AH.UpdatePanel() end
+  if changed then Draw() end
 end
 
 -- Searches `itemID` directly in the open Auction House (Blizzard Buy tab, Auctionator Shopping,
@@ -254,7 +272,7 @@ function AH.PriceNext()
   local price = Enum and Enum.AuctionHouseSortOrder and Enum.AuctionHouseSortOrder.Price or 0
   priceTried[item], priceStepping = true, true
   pcall(C.SendSearchQuery, key, { { sortOrder = price, reverseSort = false } }, false)
-  AH.UpdatePanel()
+  Draw()
   return true
 end
 
@@ -266,7 +284,7 @@ local function OnSearchResult()
     ns.DetectPriceSource()
     ns.RequestRefresh()
   end
-  AH.UpdatePanel()
+  Draw()
 end
 
 local panel, rows, dismissed = nil, nil, false
@@ -355,17 +373,17 @@ local function CreatePanel()
   panel.matsBtn:SetSize(74, 18)
   panel.matsBtn:SetPoint("TOPLEFT", 10, -30)
   panel.matsBtn:SetText(L["Materials"])
-  panel.matsBtn:SetScript("OnClick", function() activeTab = "mats" AH.UpdatePanel() end)
+  panel.matsBtn:SetScript("OnClick", function() activeTab = "mats" Draw() end)
   panel.patBtn = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
   panel.patBtn:SetSize(82, 18)
   panel.patBtn:SetPoint("LEFT", panel.matsBtn, "RIGHT", 4, 0)
   panel.patBtn:SetText(L["BoE patterns"])
-  panel.patBtn:SetScript("OnClick", function() activeTab = "patterns" AH.UpdatePanel() end)
+  panel.patBtn:SetScript("OnClick", function() activeTab = "patterns" Draw() end)
   panel.dealBtn = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
   panel.dealBtn:SetSize(74, 18)
   panel.dealBtn:SetPoint("LEFT", panel.patBtn, "RIGHT", 4, 0)
   panel.dealBtn:SetText(L["Bargains"])
-  panel.dealBtn:SetScript("OnClick", function() activeTab = "bargains" AH.UpdatePanel() end)
+  panel.dealBtn:SetScript("OnClick", function() activeTab = "bargains" Draw() end)
   panel.sub = panel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
   panel.sub:SetPoint("TOPLEFT", 10, -52)
   panel.sub:SetWidth(PANEL_W - 20)
@@ -386,12 +404,14 @@ local function CreatePanel()
 end
 
 local panelItems = {} -- items on the panel rows: only their info loads trigger a redraw
-function AH.UpdatePanel()
+local patIds -- PatternIds() cache: bag/browse redraws reuse it, AH.UpdatePanel (Core refresh) drops it
+function Draw()
   if not panel then return end
   if dismissed or not isOpen or (ns.PanelEnabled and not ns.PanelEnabled("ah")) then panel:Hide() return end
   local items, total = AH.Items()
-  local patterns = AH.BoEPatterns()
-  local bargains = AH.Bargains()
+  patIds = patIds or PatternIds()
+  local patterns = AH.BoEPatterns(patIds)
+  local bargains = AH.Bargains(patterns)
   if #items == 0 and #patterns == 0 and #bargains == 0 then panel:Hide() return end
   if activeTab == "bargains" and #bargains == 0 then activeTab = #items > 0 and "mats" or "patterns"
   elseif activeTab == "patterns" and #patterns == 0 then activeTab = #items > 0 and "mats" or "bargains"
@@ -474,14 +494,20 @@ function AH.UpdatePanel()
   panel:Show()
 end
 
+function AH.UpdatePanel()
+  patIds = nil
+  Draw()
+end
+
 ns.On("AUCTION_HOUSE_SHOW", function()
-  isOpen, dismissed = true, false
+  isOpen, dismissed, recorded = true, false, {}
+  PruneSeen()
   CreatePanel()
   AH.UpdatePanel()
 end)
 ns.On("AUCTION_HOUSE_CLOSED", function()
   isOpen = false
-  liveSeen, priceTried, priceStepping = {}, {}, false
+  liveSeen, priceTried, priceStepping, recorded, patIds = {}, {}, false, {}, nil
   if panel then panel:Hide() end
 end)
 ns.On("COMMODITY_SEARCH_RESULTS_UPDATED", OnSearchResult)
@@ -489,7 +515,7 @@ ns.On("ITEM_SEARCH_RESULTS_UPDATED", OnSearchResult)
 ns.On("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", ScanBrowseResults)
 ns.On("AUCTION_HOUSE_BROWSE_RESULTS_ADDED", ScanBrowseResults)
 ns.On("AUCTION_ITEM_LIST_UPDATE", ScanBrowseResults)
-ns.On("BAG_UPDATE_DELAYED", function() if isOpen then AH.UpdatePanel() end end)
+ns.On("BAG_UPDATE_DELAYED", function() if isOpen then Draw() end end)
 local infoRefreshPending = false
 ns.On("GET_ITEM_INFO_RECEIVED", function(itemID)
   if not isOpen or infoRefreshPending or not panelItems[itemID] then return end

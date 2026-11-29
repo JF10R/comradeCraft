@@ -4204,6 +4204,34 @@ def main():
         ns.Alerts.Set("zone", saved[5])
       end)() end
 
+      do (function() -- AH panel: audit list reused by local redraws; seen prices counted once per visit, pruned.
+        local saved = { AuctionHouseFrame, C_AuctionHouse, ns.Audit.Run, ns.Audit.PatternsForCrafter,
+          ComradeCraftDB.ahSeen, ComradeCraftDB.ahPrices }
+        local runs, now = 0, time()
+        AuctionHouseFrame = MockWidget()
+        ns.Audit.Run = function()
+          runs = runs + 1
+          return { { targetKey = "Test-Realm", patterns = { { recipeItem = 7361, crafter = "Test-Realm" } } } }
+        end
+        ns.Audit.PatternsForCrafter = function() return {} end
+        C_AuctionHouse = { GetBrowseResults = function() return { { itemKey = { itemID = 113 }, minPrice = 5 } } end }
+        ComradeCraftDB.ahSeen = { [111] = { avg = 5, n = 2 }, [112] = { avg = 5, n = 2, t = now - 40 * 86400 },
+          [113] = { avg = 5, n = 2, t = now } }
+        f.onEvent(f, "AUCTION_HOUSE_SHOW")
+        assert(runs == 1, "ah panel: one audit pass per redraw, got " .. runs)
+        local seen = ComradeCraftDB.ahSeen
+        assert(seen[111] == nil and seen[112] == nil and seen[113], "ah seen: undated and 30-day-old entries pruned")
+        f.onEvent(f, "BAG_UPDATE_DELAYED")
+        for _ = 1, 3 do f.onEvent(f, "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED") end
+        assert(runs == 1, "ah panel: bag/browse redraws reuse the audit list, got " .. runs)
+        assert(seen[113].n == 3, "ah seen: same listing counted once per visit, n=" .. seen[113].n)
+        ns.AuctionPanel.UpdatePanel() -- Core refresh: recompute
+        assert(runs == 2, "ah panel: refresh recomputes the audit list")
+        f.onEvent(f, "AUCTION_HOUSE_CLOSED")
+        AuctionHouseFrame, C_AuctionHouse, ns.Audit.Run, ns.Audit.PatternsForCrafter,
+          ComradeCraftDB.ahSeen, ComradeCraftDB.ahPrices = unpack(saved, 1, 6)
+      end)() end
+
       -- Log: commands and their output are kept, colors stripped; errors logged then re-raised.
       local log = ComradeCraftDB.log
       local joined = table.concat(log, " / ")
