@@ -188,12 +188,19 @@ function ns.ComputeNeeds(rank, target, known, allKnown, owned, learnable, mode, 
     return c and c < v and c or v
   end
   local function AddProducers(set)
+    local unit = {} -- cheapest unit cost per item within this set; earlier sets are kept
     for spell in pairs(set) do
       local r = ns.Recipes[spell]
-      if r and r[5] ~= 0 and not producers[r[5]] and not (ns.IsCooldownRecipe and ns.IsCooldownRecipe(spell)) then
+      local item = r and r[5]
+      if r and item ~= 0 and (not producers[item] or unit[item])
+        and not (ns.IsCooldownRecipe and ns.IsCooldownRecipe(spell)) then
         local mats = 0
         for i = 1, #r[7], 2 do mats = mats + r[7][i + 1] * MatValue(r[7][i]) end
-        if mats / math.max(1, r[6]) <= ns.ItemValue(r[5]) then producers[r[5]] = spell end
+        local u = mats / math.max(1, r[6])
+        if u <= ns.ItemValue(item) and (not unit[item] or u < unit[item]
+          or (u == unit[item] and spell < producers[item])) then
+          producers[item], unit[item] = spell, u
+        end
       end
     end
   end

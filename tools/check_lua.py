@@ -3893,6 +3893,18 @@ def main():
         lib.GetRecipeSources = oSrc
         ns.Recipes[998751], ns.Recipes[998754] = nil, nil
         ns.InvalidateProducers()
+        -- Two known recipes make the intermediate 998762: the cheaper one is used, whatever pairs() order.
+        ns.PriceSource = function(i) return ({ [998762] = 1000, [998763] = 10, [998764] = 300 })[i] end
+        for _, ids in ipairs({ { 998765, 998766 }, { 998766, 998765 } }) do
+          local cheapS, dearS = ids[1], ids[2]
+          ns.Recipes[998761] = { 197, 20, 40, 1, 998767, 1, { 998762, 1 } }
+          ns.Recipes[cheapS] = { 186, 1, 1, 1, 998762, 1, { 998763, 1 } }
+          ns.Recipes[dearS] = { 186, 1, 1, 1, 998762, 1, { 998764, 1 } }
+          local pk2 = { [998761] = true, [cheapS] = true, [dearS] = true }
+          local _, _, pp = ns.ComputeNeeds(1, 2, { [998761] = true }, pk2, {}, nil, "cheap")
+          assert(pp[1] and pp[1].subs[cheapS] and not pp[1].subs[dearS], "producers: cheapest known recipe, " .. cheapS)
+        end
+        ns.Recipes[998761], ns.Recipes[998765], ns.Recipes[998766] = nil, nil, nil
         ns.PriceSource = oPS
         ns.ItemPrices, ns.RecipeLearnCost, ns.resaleCtx = oIP, oLC, oCtx
       end)() end
