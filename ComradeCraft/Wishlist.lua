@@ -128,12 +128,7 @@ function Wishlist.SetPinned(id, on)
   end
 end
 
--- Computes reagent needs for one wishlist entry against `char`'s owned stock (bags+bank+mail).
--- Expands missing intermediates (e.g. Bolts) when the crafter knows a recipe making them.
-function Wishlist.Progress(entry, charData)
-  local r = ns.Recipes and ns.Recipes[entry.spell]
-  if not r then return { mats = {}, ready = false, missingCount = 0 } end
-  local c = charData or (ComradeCraftDB and ComradeCraftDB.chars and ComradeCraftDB.chars[entry.char]) or {}
+local function Stock(c)
   local owned, bagOwned = {}, {}
   for item, n in pairs(c.bags or {}) do
     owned[item] = (owned[item] or 0) + n
@@ -142,6 +137,19 @@ function Wishlist.Progress(entry, charData)
   for _, src in ipairs({ c.bank or {}, c.mail or {} }) do
     for item, n in pairs(src) do owned[item] = (owned[item] or 0) + n end
   end
+  return owned, bagOwned
+end
+
+-- Entries drawing on the same stock, in allocation order (wishlist order).
+local function SameStock(entry, c)
+  if entry.remote or c.peer then return type(c.wishlist) == "table" and c.wishlist or {} end
+  return Wishlist.List(entry.char)
+end
+
+-- One entry against the remaining stock; takes what it uses out of `owned` and `bagOwned`.
+local function Compute(entry, c, owned, bagOwned)
+  local r = ns.Recipes and ns.Recipes[entry.spell]
+  if not r then return { mats = {}, ready = false, missingCount = 0 } end
   -- Known producers on this character for expanding missing intermediates.
   local producers = {}
   for _, set in pairs(c.known or {}) do
@@ -177,6 +185,7 @@ function Wishlist.Progress(entry, charData)
     mats[#mats + 1] = { item = item, need = need, have = math.min(have, need), missing = miss,
       vendor = ns.IsVendorItem and ns.IsVendorItem(item) or false }
   end
+  local left, bagLeft = {}, {} -- stock this entry leaves to the next ones
   for item, need in pairs(gross) do
     if not handled[item] then
       local t = ns.ITEM_TRANSFORMS and ns.ITEM_TRANSFORMS[item]
@@ -185,12 +194,15 @@ function Wishlist.Progress(entry, charData)
         local big = t.isSmall and t.other or item
         handled[small], handled[big] = true, true
         local nS, nB = gross[small] or 0, gross[big] or 0
-        local hS, _, _, hB = ns.PairBalance(owned[small] or 0, owned[big] or 0, nS, nB, t.ratio)
-        local bS, _, _, bB = ns.PairBalance(bagOwned[small] or 0, bagOwned[big] or 0, nS, nB, t.ratio)
+        local hS, _, sS, hB, _, sB = ns.PairBalance(owned[small] or 0, owned[big] or 0, nS, nB, t.ratio)
+        local bS, _, bsS, bB, _, bsB = ns.PairBalance(bagOwned[small] or 0, bagOwned[big] or 0, nS, nB, t.ratio)
         if nS > 0 then PushMat(small, nS, hS, bS) end
         if nB > 0 then PushMat(big, nB, hB, bB) end
+        left[small], left[big], bagLeft[small], bagLeft[big] = sS, sB, bsS, bsB
       else
         PushMat(item, need, owned[item] or 0, bagOwned[item] or 0)
+        left[item] = math.max(0, (owned[item] or 0) - need)
+        bagLeft[item] = math.max(0, (bagOwned[item] or 0) - need)
       end
     end
   end
@@ -199,7 +211,30 @@ function Wishlist.Progress(entry, charData)
     return a.need > b.need
   end)
   local convHints = ns.ConversionHints and ns.ConversionHints(entry.spell, entry.qty, bagOwned) or {}
+  for item, n in pairs(left) do owned[item] = n end
+  for item, n in pairs(bagLeft) do bagOwned[item] = n end
   return { mats = mats, ready = ready, bagReady = bagReady, missingCount = missingCount, convHints = convHints }
+end
+
+-- Progress of every entry in `entries` (one stock, shared in list order).
+function Wishlist.ProgressAll(entries, c)
+  local owned, bagOwned = Stock(c)
+  local out = {}
+  for i, e in ipairs(entries) do out[i] = Compute(e, c, owned, bagOwned) end
+  return out
+end
+
+-- Reagent needs for one wishlist entry against its crafter's stock (bags+bank+mail), after the
+-- entries before it took their share. Expands missing intermediates the crafter can make.
+function Wishlist.Progress(entry, charData)
+  local c = charData or (ComradeCraftDB and ComradeCraftDB.chars and ComradeCraftDB.chars[entry.char]) or {}
+  local owned, bagOwned = Stock(c)
+  local list, at = SameStock(entry, c), nil
+  for i, e in ipairs(list) do
+    if e == entry or (e.id and e.id == entry.id) then at = i break end
+  end
+  for i = 1, (at or 1) - 1 do Compute(list[i], c, owned, bagOwned) end
+  return Compute(entry, c, owned, bagOwned)
 end
 
 -- Injects missing wishlist materials into `c.needs[0]` so tooltips, bags, mail, trade,
@@ -210,11 +245,12 @@ function Wishlist.InjectNeeds(c, charKey)
   if #entries == 0 then return end
   local items, vendor, gross, have, when, whenSpell = {}, {}, {}, {}, {}, {}
   local any = false
-  for _, e in ipairs(entries) do
-    local prog = Wishlist.Progress(e, c)
+  local progs = Wishlist.ProgressAll(entries, c)
+  for i, e in ipairs(entries) do
+    local prog = progs[i]
     for _, m in ipairs(prog.mats) do
       gross[m.item] = (gross[m.item] or 0) + m.need
-      have[m.item] = math.max(have[m.item] or 0, m.have)
+      have[m.item] = (have[m.item] or 0) + m.have -- shares of one stock: they add up
       if m.missing > 0 then
         any = true
         when[m.item] = 1
@@ -385,8 +421,10 @@ function Wishlist.CheckReady()
   local c = ComradeCraftDB.chars and ComradeCraftDB.chars[me]
   if not c then return end
   local alertedKey = {}
-  for _, e in ipairs(Wishlist.List(me)) do
-    local prog = Wishlist.Progress(e, c)
+  local entries = Wishlist.List(me)
+  local progs = Wishlist.ProgressAll(entries, c)
+  for i, e in ipairs(entries) do
+    local prog = progs[i]
     if prog.bagReady then
       if not e.readyAlerted then
         e.readyAlerted = true
