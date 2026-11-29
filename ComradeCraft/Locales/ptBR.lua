@@ -1063,6 +1063,7 @@ ns.Translations[loc] = {
   ["Wishlist completed: %s"] = "Lista concluída: %s",
   ["measured"] = "medido",
     -- Target skill (Plan tab)
+    ["Click: buy %dx (%s)"] = "Clique: comprar %dx (%s)",
     ["Price mats (%d/%d)"] = "Preços dos materiais (%d/%d)",
     ["Mats priced (%d/%d)"] = "Materiais com preço (%d/%d)",
     ["Each click searches the next material without a price."] = "Cada clique busca o próximo material sem preço.",

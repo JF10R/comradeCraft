@@ -942,6 +942,7 @@ translations.frFR = {
     ["Wishlist completed: %s"] = "Liste de souhaits terminée : %s",
     ["measured"] = "mesuré",
     -- Target skill (Plan tab)
+    ["Click: buy %dx (%s)"] = "Clic : acheter %dx (%s)",
     ["Price mats (%d/%d)"] = "Chiffrer les mats (%d/%d)",
     ["Mats priced (%d/%d)"] = "Mats chiffrés (%d/%d)",
     ["Each click searches the next material without a price."] = "Chaque clic cherche le prochain matériau sans prix.",

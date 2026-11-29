@@ -4002,6 +4002,45 @@ def main():
           ns.Mail.CurrentRecipient, ns.Mail.ItemsFor, ns.Mail.NextRecipient = unpack(saved, 1, 8)
       end)() end
 
+      do (function() -- Merchant: buy rows say so; no double purchase before needs refresh; rows refresh tooltip.
+        local saved = { MerchantFrame, GameTooltip, C_Timer, BuyMerchantItem, GetMerchantItemMaxStack, GetMoney,
+          ns.Merchant.PlanItems, ns.Merchant.RecipeItems }
+        local timers, bought = {}, 0
+        C_Timer = { After = function(_, fn) timers[#timers + 1] = fn end }
+        BuyMerchantItem = function(_, n) bought = bought + (n or 1) end
+        GetMerchantItemMaxStack = function() return 20 end
+        GetMoney = function() return 1000000 end
+        MerchantFrame = MockWidget()
+        local tt, spy = __TooltipSpy()
+        tt.SetOwner = function(_, o) spy.owner = o end
+        GameTooltip = tt
+        local list = { { index = 1, item = 2320, need = 6, stackSize = 1, price = 10, cost = 60 } }
+        ns.Merchant.PlanItems = function() return list, 60 end
+        ns.Merchant.RecipeItems = function() return {} end
+        f.onEvent(f, "MERCHANT_SHOW")
+        list = { { index = 1, item = 2321, need = 4, stackSize = 1, price = 10, cost = 40 } }
+        ns.Merchant.UpdatePanel()
+        local buyLine = false
+        for _, l in ipairs(spy.lines) do if tostring(l):find("buy", 1, true) then buyLine = true end end
+        assert(spy.items[#spy.items] == 2321 and buyLine, "merchant rows: changed row re-shows tooltip with a buy line")
+        local btn = ComradeCraftMerchantButton
+        btn.scripts.OnClick(btn)
+        btn.scripts.OnClick(btn)
+        assert(bought == 4, "merchant: double click buys once before needs refresh, bought " .. bought)
+        spy.owner.scripts.OnClick(spy.owner)
+        assert(bought == 4, "merchant: row click ignored while a purchase is in flight")
+        f.onEvent(f, "BAG_UPDATE_DELAYED")
+        ns.Merchant.UpdatePanel() -- Core refresh after the bag update: needs recomputed
+        btn.scripts.OnClick(btn)
+        assert(bought == 8, "merchant: buys again once needs were refreshed")
+        for _, fn in ipairs(timers) do fn() end -- 1.5 s fallback releases without a bag update
+        btn.scripts.OnClick(btn)
+        assert(bought == 12, "merchant: timeout releases the guard")
+        f.onEvent(f, "MERCHANT_CLOSED")
+        MerchantFrame, GameTooltip, C_Timer, BuyMerchantItem, GetMerchantItemMaxStack, GetMoney,
+          ns.Merchant.PlanItems, ns.Merchant.RecipeItems = unpack(saved, 1, 8)
+      end)() end
+
       -- Log: commands and their output are kept, colors stripped; errors logged then re-raised.
       local log = ComradeCraftDB.log
       local joined = table.concat(log, " / ")

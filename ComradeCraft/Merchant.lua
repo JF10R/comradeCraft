@@ -224,6 +224,22 @@ end
 -- Panel docked to the right of MerchantFrame ----------------------------------------------
 
 local panel, button, rows, dismissed = nil, nil, nil, false
+local Draw
+
+-- In-flight guard: after a buy, ignore buy clicks until needs are recomputed after the bag
+-- update (Core's refresh calls Merchant.UpdatePanel) or 1.5 s pass.
+local inflight
+local function StartBuy()
+  if inflight then return false end
+  if C_Timer and C_Timer.After then
+    local token = {}
+    inflight = token
+    C_Timer.After(1.5, function()
+      if inflight == token then inflight = nil Draw() end
+    end)
+  end
+  return true
+end
 
 local function ItemInfo(id)
   local name = ns.ItemName and ns.ItemName(id)
@@ -255,14 +271,18 @@ local function CreateRow(parent)
     if self.itemID then
       GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
       GameTooltip:SetItemByID(self.itemID)
+      if self.buyIndex then
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine(L["Click: buy %dx (%s)"]:format(self.buyQty or 1, ns.Money(self.buyCost or 0)), 0.5, 0.8, 1)
+      end
       GameTooltip:Show()
     end
   end)
   b:SetScript("OnLeave", function() GameTooltip:Hide() end)
   b:SetScript("OnClick", function(self)
-    if self.buyIndex and Merchant.BuyItem then
+    if self.buyIndex and Merchant.BuyItem and StartBuy() then
       Merchant.BuyItem(self.buyIndex, self.buyQty or 1, self.buyStack or 1)
-      if C_Timer then C_Timer.After(0.3, Merchant.UpdatePanel) else Merchant.UpdatePanel() end
+      if C_Timer then C_Timer.After(0.3, Draw) else Draw() end
     end
   end)
   return b
@@ -295,21 +315,27 @@ local function CreatePanel()
   button = CreateFrame("Button", "ComradeCraftMerchantButton", panel, "UIPanelButtonTemplate")
   button:SetSize(PANEL_W - 20, 22)
   button:SetScript("OnClick", function()
+    if not StartBuy() then return end
     Merchant.BuyAll()
-    if C_Timer then C_Timer.After(0.4, Merchant.UpdatePanel) else Merchant.UpdatePanel() end
+    if C_Timer then C_Timer.After(0.4, Draw) else Draw() end
   end)
   rows = {}
 end
 
+-- Called by Core after needs were recomputed: releases the guard once the bag update was seen.
 function Merchant.UpdatePanel()
+  if inflight and inflight.bagSeen then inflight = nil end
+  Draw()
+end
+
+function Draw()
   Merchant.HighlightSlots()
   if not panel then return end
   if dismissed or not isOpen or (ns.PanelEnabled and not ns.PanelEnabled("merchant")) then panel:Hide() return end
   local items, total = Merchant.PlanItems()
   local recipes = Merchant.RecipeItems()
   if #items == 0 and #recipes == 0 then panel:Hide() return end
-  for _, r in ipairs(rows) do r:Hide() end
-  local y, idx = -34, 0
+  local y, idx = -34, 0 -- rows stay shown across redraws; the unused tail is hidden below
   -- Surface needed skill-rank books & vendor recipes first (even if hidden on Page 3!).
   for i = 1, math.min(#recipes, 4) do
     local rc = recipes[i]
@@ -317,7 +343,8 @@ function Merchant.UpdatePanel()
     local r = rows[idx]
     if not r then r = CreateRow(panel) rows[idx] = r end
     local name, icon = ItemInfo(rc.item)
-    r.itemID, r.buyIndex, r.buyQty, r.buyStack = rc.item, rc.index, 1, 1
+    local changed = r.itemID ~= rc.item or r.buyQty ~= 1 or r.buyCost ~= rc.price
+    r.itemID, r.buyIndex, r.buyQty, r.buyStack, r.buyCost = rc.item, rc.index, 1, 1, rc.price
     r:ClearAllPoints()
     r:SetPoint("TOPLEFT", 10, y)
     r.icon:SetTexture(icon)
@@ -326,6 +353,7 @@ function Merchant.UpdatePanel()
     r.name:SetText(tag .. (name or ("item:" .. rc.item)) .. " |cff9d9d9d(" .. who .. ")|r")
     r.cost:SetText(rc.price > 0 and ("|cffffd100" .. ns.Money(rc.price) .. "|r") or "")
     r:Show()
+    if changed and GameTooltip and GameTooltip:IsOwned(r) then r:GetScript("OnEnter")(r) end
     y = y - 24
   end
   for i = 1, math.min(#items, math.max(1, MAX_ROWS - idx)) do
@@ -334,19 +362,23 @@ function Merchant.UpdatePanel()
     local r = rows[idx]
     if not r then r = CreateRow(panel) rows[idx] = r end
     local name, icon = ItemInfo(it.item)
-    r.itemID, r.buyIndex, r.buyQty, r.buyStack = it.item, it.index, it.need, it.stackSize or 1
+    local changed = r.itemID ~= it.item or r.buyQty ~= it.need or r.buyCost ~= it.cost
+    r.itemID, r.buyIndex, r.buyQty, r.buyStack, r.buyCost = it.item, it.index, it.need, it.stackSize or 1, it.cost
     r:ClearAllPoints()
     r:SetPoint("TOPLEFT", 10, y)
     r.icon:SetTexture(icon)
     r.name:SetText(("%dx %s"):format(it.need, name or ("item:" .. it.item)))
     r.cost:SetText("|cffffd100" .. ns.Money(it.cost) .. "|r")
     r:Show()
+    if changed and GameTooltip and GameTooltip:IsOwned(r) then r:GetScript("OnEnter")(r) end
     y = y - 24
   end
+  for i = idx + 1, #rows do rows[i]:Hide() rows[i].itemID, rows[i].buyIndex = nil, nil end
   if #items > 0 then
     button:ClearAllPoints()
     button:SetPoint("TOPLEFT", 10, y - 4)
     button:SetText(L["Buy plan reagents (%s)"]:format(ns.Money(total)))
+    button:SetEnabled(not inflight)
     button:Show()
     panel:SetHeight(-y + 36)
   else
@@ -364,14 +396,17 @@ local function HookMerchantUI()
 end
 
 ns.On("MERCHANT_SHOW", function()
-  isOpen, dismissed = true, false
+  isOpen, dismissed, inflight = true, false, nil
   HookMerchantUI()
   CreatePanel()
   Merchant.UpdatePanel()
 end)
-ns.On("MERCHANT_UPDATE", function() if isOpen then Merchant.UpdatePanel() end end)
+ns.On("MERCHANT_UPDATE", function() if isOpen then Draw() end end)
 ns.On("MERCHANT_CLOSED", function()
-  isOpen = false
+  isOpen, inflight = false, nil
   if panel then panel:Hide() end
 end)
-ns.On("BAG_UPDATE_DELAYED", function() if isOpen then Merchant.UpdatePanel() end end)
+ns.On("BAG_UPDATE_DELAYED", function()
+  if inflight then inflight.bagSeen = true end -- needs refresh follows ~0.3 s later
+  if isOpen then Draw() end
+end)
