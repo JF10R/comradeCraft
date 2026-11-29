@@ -334,7 +334,7 @@ end
 -- used only once QUORUM distinct senders agree. Own observations are never touched.
 function FDB.ApplyConsensus()
   local db = DB()
-  local crVotes, yVotes, gVotes = {}, {}, {}
+  local crVotes, yVotes, gVotes, recipesChanged = {}, {}, {}, false
   local function Vote(t, spell, v, x)
     t[spell] = t[spell] or {}
     local e = t[spell][v] or { n = 0, x = x }
@@ -355,7 +355,7 @@ function FDB.ApplyConsensus()
   for spell, row in pairs(db.customRecipes) do
     if type(row) == "table" and row.peer and Winner(crVotes[spell]) ~= RecipeSig(row) then
       db.customRecipes[spell] = nil
-      if ns.Recipes and ns.Recipes[spell] == row then ns.Recipes[spell] = nil end
+      if ns.Recipes and ns.Recipes[spell] == row then ns.Recipes[spell], recipesChanged = nil, true end
     end
   end
   for spell, votes in pairs(crVotes) do
@@ -363,7 +363,7 @@ function FDB.ApplyConsensus()
     if src and not db.customRecipes[spell] and not (ns.Recipes and ns.Recipes[spell]) then
       local row = { src[1], src[2], src[3], src[4], src[5], src[6], src[7], peer = true } -- not re-shared
       db.customRecipes[spell] = row
-      if ns.Recipes then ns.Recipes[spell] = row end
+      if ns.Recipes then ns.Recipes[spell], recipesChanged = row, true end
     end
   end
   -- Bounds: strip peer-filled values, then fill again from agreed values only.
@@ -395,6 +395,7 @@ function FDB.ApplyConsensus()
     end
   end
   if ns.LoadCustomRecipes then ns.LoadCustomRecipes() end
+  if recipesChanged and ns.InvalidateProducers then ns.InvalidateProducers() end
   if ns.ApplyRecipeBounds then ns.ApplyRecipeBounds() end
 end
 
