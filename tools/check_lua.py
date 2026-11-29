@@ -3793,6 +3793,16 @@ def main():
       -- Planner audit fixes (ids 9987xx).
       do (function() -- own function: the outer one is at the 200-locals limit
         local oPS = ns.PriceSource
+        -- Custom recipes loaded after the index was built still show up in it.
+        ns.RecipesOfLine(202)
+        local oCR = ComradeCraftDB.customRecipes
+        ComradeCraftDB.customRecipes = { [998790] = { 202, 1, 10, 1, 998791, 1, { 2589, 1 } } }
+        ns.LoadCustomRecipes()
+        local seen = false
+        for _, s in ipairs(ns.RecipesOfLine(202)) do if s == 998790 then seen = true end end
+        assert(seen, "producers: LoadCustomRecipes invalidates the recipe index")
+        ns.Recipes[998790], ComradeCraftDB.customRecipes = nil, oCR
+        ns.InvalidateProducers()
         ns.PriceSource = function(i) return ({ [998703] = 10, [998702] = 5000 })[i] end
         -- Producers index: no per-call count; rebuilt on InvalidateProducers or a new ns.Recipes.
         ns.Recipes[998701] = { 202, 1, 10, 1, 998702, 1, { 998703, 1 } }

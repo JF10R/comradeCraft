@@ -174,6 +174,7 @@ local function LoadCustomRecipes()
   for id, r in pairs(ComradeCraftDB.customRecipes) do
     if not ns.Recipes[id] and type(r) == "table" and r[1] and r[7] then ns.Recipes[id] = r end
   end
+  if ns.InvalidateProducers then ns.InvalidateProducers() end
 end
 ns.LoadCustomRecipes = LoadCustomRecipes
 
@@ -218,6 +219,7 @@ local function DiscoverRecipe(id, info, line, rank)
   ComradeCraftDB.customRecipes = ComradeCraftDB.customRecipes or {}
   ComradeCraftDB.customRecipes[id] = row
   ns.Recipes[id] = row
+  if ns.InvalidateProducers then ns.InvalidateProducers() end
   return row
 end
 
