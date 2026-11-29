@@ -4182,6 +4182,28 @@ def main():
         ns.DescribeNeed, ns.OrdersQueue, ns.openLine, ComradeCraftDB.settings.trackerMode = origD, origO, origLine, origMode
       end)() end
 
+      do (function() -- ZoneRadar: Questie ZoneDB imported once per scan; DB errors stay inside the timer.
+        local alerts = ComradeCraftDB.settings.alerts
+        local saved = { LibQuestieDB, QuestieLoader, C_Map, ns.GroupPlan, alerts and alerts.zone }
+        local imports = 0
+        QuestieLoader = { ImportModule = function()
+          imports = imports + 1
+          return { GetUiMapIdByAreaId = function(_, a) return a end }
+        end }
+        LibQuestieDB = { Npc = { spawns = function() return { [1] = { { 10, 10 } } } end },
+          Item = { npcDrops = function() return { 1, 2, 3, 4, 5 } end } }
+        ns.GroupPlan = function() return { { item = 99901, toGet = 3, by = {} } } end
+        ns.ZoneRadar.Scan(1999)
+        assert(imports <= 1, "zoneradar: ZoneDB imported once per scan, got " .. imports)
+        LibQuestieDB.Item.npcDrops = function() error("questie boom") end
+        C_Map = { GetBestMapForUnit = function() return 1999 end }
+        ns.Alerts.Set("zone", true)
+        local ok, err = pcall(f.onEvent, f, "ZONE_CHANGED_NEW_AREA")
+        assert(ok, "zoneradar: Questie error stays inside the zone timer: " .. tostring(err))
+        LibQuestieDB, QuestieLoader, C_Map, ns.GroupPlan = unpack(saved, 1, 4)
+        ns.Alerts.Set("zone", saved[5])
+      end)() end
+
       -- Log: commands and their output are kept, colors stripped; errors logged then re-raised.
       local log = ComradeCraftDB.log
       local joined = table.concat(log, " / ")

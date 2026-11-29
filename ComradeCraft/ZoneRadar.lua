@@ -27,8 +27,8 @@ end
 
 -- Returns { x, y } for `npcID` inside `uiMap` (or nil if this NPC does not spawn in `uiMap`),
 -- plus `isRare` (true when QuestieDB marks the mob as Rare=2 or Rare-Elite=4).
-local function SpawnInMap(npcID, uiMap)
-  local ndb, zdb = NpcDB(), ZoneDB()
+-- `ndb`/`zdb`: NpcDB()/ZoneDB(), resolved once per scan by the caller.
+local function SpawnInMap(npcID, uiMap, ndb, zdb)
   if not (ndb and ndb.spawns and zdb) then return nil end
   local spawns = ndb.spawns(npcID)
   if type(spawns) ~= "table" then return nil end
@@ -62,6 +62,7 @@ function Radar.Scan(uiMap)
   local out, seen = {}, {}
   local chars = ns.AllChars and ns.AllChars() or {}
   local mineFaction = UnitFactionGroup and UnitFactionGroup("player")
+  local ndb, zdb = NpcDB(), ZoneDB()
 
   local function Push(key, entry)
     if seen[key] then return end
@@ -152,7 +153,7 @@ function Radar.Scan(uiMap)
       -- Vendors in this zone
       for _, e in ipairs(src.vendor or {}) do
         if FriendlyNpc(e.id) then
-          local sp = SpawnInMap(e.id, uiMap)
+          local sp = SpawnInMap(e.id, uiMap, ndb, zdb)
           if sp then
             Push("pv:" .. spell .. ":" .. e.id, {
               kind = "vendor", prio = 2, spell = spell, item = p.recipeItem or p.item or 0,
@@ -166,7 +167,7 @@ function Radar.Scan(uiMap)
       if drops and #drops > 0 and (drops.total or #drops) <= 30 then
         local rate = ns.DropRateText and ns.DropRateText(p.recipeItem, spell)
         for _, e in ipairs(drops) do
-          local sp = SpawnInMap(e.id, uiMap)
+          local sp = SpawnInMap(e.id, uiMap, ndb, zdb)
           if sp then
             Push("pd:" .. spell .. ":" .. e.id, {
               kind = sp.rare and "rare" or "pattern", prio = sp.rare and 1 or 3,
@@ -209,7 +210,7 @@ function Radar.Scan(uiMap)
         if type(npcs) == "table" then
           local best
           for i = 1, math.min(#npcs, 40) do
-            local sp = SpawnInMap(npcs[i], uiMap)
+            local sp = SpawnInMap(npcs[i], uiMap, ndb, zdb)
             if sp then
               if not best or (sp.rare and not best.rare) then best = { id = npcs[i], sp = sp } end
               if sp.rare then break end
@@ -265,7 +266,8 @@ local function OnZoneChanged()
   if not uiMap then return end
   local now = time()
   if now - (lastZoneAlert[uiMap] or 0) < ALERT_COOLDOWN then return end
-  local hits, zoneName = Radar.Scan(uiMap)
+  local ok, hits, zoneName = pcall(Radar.Scan, uiMap) -- a Questie DB error must not escape the timer
+  if not ok then return ns.Log and ns.Log("zoneradar: scan failed: " .. tostring(hits)) end
   -- Only toast automatically for high-value hits (rare mob, vendor/rank book, or BiS pattern).
   local top
   for _, h in ipairs(hits) do
