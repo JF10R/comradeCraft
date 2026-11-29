@@ -88,10 +88,10 @@ function FarmAdvice.Evaluate(itemID, qty, playerGold)
   qty = math.max(1, qty or 1)
   local gold = playerGold or (GetMoney and GetMoney()) or 0
   local cost = ns.BuyCost and ns.BuyCost(itemID, qty) or nil
-  local spot = FarmAdvice.Spot(itemID)
   if ns.IsVendorItem and ns.IsVendorItem(itemID) then
     return { action = "buy", cost = cost, label = "|cff40ff40" .. L["Vendor"] .. "|r" }
   end
+  local spot = FarmAdvice.Spot(itemID) -- QuestieDB lookups: only when farming is an option
   if not cost then
     return { action = spot and "farm" or "either", spot = spot,
       label = spot and ("|cff66ccff" .. L["Farm"] .. "|r") or "|cff9d9d9d?|r" }

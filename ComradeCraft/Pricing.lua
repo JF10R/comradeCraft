@@ -198,7 +198,8 @@ function ns.ResaleOptions(item)
     local get = (C_Item and C_Item.GetItemInfo) or GetItemInfo
     vendor = (get and select(11, get(item))) or 0
   end
-  local ah = not ns.IsBoP(item) and ns.PriceSource and ns.PriceSource(item) or nil
+  -- Bind unknown (nil: not cached yet) counts as not sellable at the AH, until it loads.
+  local ah = ns.IsBoP(item) == false and ns.PriceSource and ns.PriceSource(item) or nil
   local de = ns.DisenchantPrice and ns.DisenchantPrice(item)
   if not de and ns.DisenchantEstimate then de = ns.DisenchantEstimate(item) end
   local o = { vendor = vendor, de = de }

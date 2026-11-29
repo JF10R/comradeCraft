@@ -45,7 +45,8 @@ UISpecialFrames = {}
 tinsert = table.insert
 RAID_CLASS_COLORS = { MAGE = { colorStr = "ff3fc7eb" } }
 LOCALIZED_CLASS_NAMES_MALE = { MAGE = "Mage" }
-GetItemInfo = function(id) return "Item" .. id, "|Hitem:" .. id .. "|h" end
+-- 14th value: bindType 0 (no binding), so synthetic items are known tradeable (ns.IsBoP).
+GetItemInfo = function(id) return "Item" .. id, "|Hitem:" .. id .. "|h", nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, 0 end
 GetItemIcon = function() return 134400 end
 C_Timer = { After = function(_, fn) fn() end }
 DEFAULT_CHAT_FRAME = { AddMessage = function(_, m) __log[#__log + 1] = m end }
@@ -3915,6 +3916,23 @@ def main():
         local sA, sC = ns.GroupStock(gA)[2589], ns.GroupStock(gC)[2589]
         ns.AllChars = oAll
         assert(sA == 300 and sC == 150, "group stock: spare not promised twice, A " .. tostring(sA) .. " C " .. tostring(sC))
+        -- Bind type unknown (uncached, no ItemMeta): not sold at the AH, not a goldmaker.
+        local oGet = GetItemInfo
+        GetItemInfo = function(id) if id == 998782 then return nil end return oGet(id) end
+        ns.Recipes[998781] = { 202, 1, 10, 1, 998782, 1, { 998783, 1 } }
+        ns.PriceSource = function(i) return ({ [998782] = 5000, [998783] = 10 })[i] end
+        local ro = ns.ResaleOptions(998782)
+        local ce = ns.CraftEconomics(998781, {}, {}, {})
+        GetItemInfo = oGet
+        ns.Recipes[998781] = nil
+        assert(ro.ah == nil and ce == nil, "bop unknown: no AH resale, no goldmaker")
+        assert(ns.ResaleOptions(998783).ah, "bop known false: AH resale kept")
+        -- FarmAdvice: a merchant item answers before the (costly) farm spot lookup.
+        local oSpot, spotCalls = ns.FarmAdvice.Spot, 0
+        ns.FarmAdvice.Spot = function() spotCalls = spotCalls + 1 end
+        local fa = ns.FarmAdvice.Evaluate(2320, 5, 100000)
+        ns.FarmAdvice.Spot = oSpot
+        assert(fa.action == "buy" and spotCalls == 0, "farm advice: vendor item skips Spot")
         ns.PriceSource = oPS
         ns.ItemPrices, ns.RecipeLearnCost, ns.resaleCtx = oIP, oLC, oCtx
       end)() end

@@ -102,7 +102,8 @@ end
 -- expected deposit loss), perDay, daily, stackable, subs = { { item, spell, known } } } or nil.
 function ns.CraftEconomics(spell, can, mine, memo)
   local r = ns.Recipes[spell]
-  if not (r and r[5] and r[5] ~= 0 and ns.PriceSource) or (ns.IsBoP and ns.IsBoP(r[5])) then return nil end
+  -- BoP or bind unknown (not cached yet): no AH sale to count on.
+  if not (r and r[5] and r[5] ~= 0 and ns.PriceSource) or ns.IsBoP(r[5]) ~= false then return nil end
   local price = ns.PriceSource(r[5])
   if not price then return nil end
   local cost = ns.RecipeMatsCost(spell, can, memo)
