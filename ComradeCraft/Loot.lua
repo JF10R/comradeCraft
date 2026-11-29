@@ -34,7 +34,7 @@ end
 function Loot.RecipeStatus(itemID)
   local info = itemID and RecipeByItem()[itemID]
   if not info then return nil end
-  local unknown, known = {}, {}
+  local unknown, known, unscanned = {}, {}, {}
   for key, c in pairs(ns.AllChars()) do
     for pname, p in pairs(c.professions or {}) do
       if p.skillLine == info.line then
@@ -46,7 +46,9 @@ function Loot.RecipeStatus(itemID)
         end
         local locProf = ns.ProfName and ns.ProfName(info.line, pname) or pname
         local e = { key = key, class = c.class, prof = locProf, rank = p.rank or 0, max = p.max or 0, req = info.req }
-        if has then known[#known + 1] = e else unknown[#unknown + 1] = e end
+        -- Own character whose profession window was never opened: status unknown, not "unknown by".
+        local blind = not has and not info.isRankBook and not c.peer and not (c.known and c.known[info.line])
+        if has then known[#known + 1] = e elseif blind then unscanned[#unscanned + 1] = e else unknown[#unknown + 1] = e end
       end
     end
   end
@@ -54,7 +56,7 @@ function Loot.RecipeStatus(itemID)
   table.sort(unknown, function(a, b) return a.rank > b.rank end)
   table.sort(known, function(a, b) return a.key < b.key end)
   return { spell = info.spell, line = info.line, req = info.req, isRankBook = info.isRankBook,
-    unknown = unknown, known = known }
+    unknown = unknown, known = known, unscanned = unscanned }
 end
 
 -- Tooltip hook for recipe items (works on loot rolls, bags, vendors, AH, chat links).
