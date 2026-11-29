@@ -1,5 +1,45 @@
 # ComradeCraft
 
+## v0.5.1
+
+A reliability release: a full code audit, with every finding fixed.
+
+### Safer Sharing
+- **Shared WoW Forever knowledge stays open to everyone, but can't be faked**: a new custom recipe or skill threshold from other players now changes your plans only once **2 different players** report the same thing (your own discoveries count right away). What you already received before this version stays valid. One player can no longer skew a drop rate on their own.
+- **Only players you added can send character data**: bags, recipes and needs from a player you haven't added are ignored. They still appear in `Requests and suggestions` so you can add them.
+- **Mesh sync keeps your guild up to date** (A meets B, later B meets C: C gets A's update), with new integrity checks: a character can't be taken over by another account, and dates in the future are refused.
+- **Excluding a player now also removes your characters on their side**, and **Forget** also clears their shared WoW Forever data.
+- After a dungeon or raid, only the latest update is sent instead of a burst of outdated messages.
+
+### Leveling Plan & Goldmaking
+- **Faster**: plans are recalculated about a third faster.
+- **More accurate costs**: recipe prices are no longer inflated on yellow recipes, the budget counts recipes needed for intermediates, "Gold needed at the worst moment" is exact, and the cheapest recipe is used when several make the same item.
+- Quest alternatives now account for resale in the Profitable route.
+- In the **group** objective, two characters no longer count on the same spare stock of a third.
+- Items whose binding isn't known yet are no longer counted as sellable or tradable until the game loads them.
+- **Fixed**: the Goldmaking **Restock** button did nothing with Auctionator installed.
+
+### Panels
+- **Mailbox & Trade**: a stranger with the same first name as a friend (e.g. *Mirandaa Smith* vs *Mirandaa Jenkins*) is no longer mistaken for them.
+- **Merchant**: buy rows now say `Click: buy 5x (price)`, and a quick double click can no longer buy twice.
+- **Bank & Trade**: clicking a row now moves the full amount, across several stacks.
+- **Trade**: items count as delivered only when the trade actually completes.
+- Panel rows no longer flicker, and the tooltip always matches the row under your mouse.
+- **Auction House**: the bargain reference price is no longer skewed by the same listings counted several times.
+
+### Requests, Wishlist & Alerts
+- A craft request you removed no longer comes back from your mailbox. Open requests expire after 60 days. A cancel now wins over an accept sent at the same time.
+- **Wishlist** entries now share your stock: two entries no longer both say "ready" with mats for one.
+- An alt that never opened its profession window is no longer shown as not knowing a recipe.
+- One "Cooldown ready" alert per shared cooldown (e.g. Transmutes) instead of one per recipe.
+- Expired mail is no longer counted as items you own.
+
+### Bug Fixes
+- Fixed a Lua error when a friend's data was malformed.
+- An error in one part of the addon no longer stops the others from updating.
+- Class colors are shown again in Quick add.
+- A cancelled Disenchant no longer records a wrong disenchant result.
+
 ## v0.5.0
 
 ### Highlights
