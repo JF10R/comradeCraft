@@ -5065,10 +5065,12 @@ def main():
         n = run(ns)
         with open(os.path.join(ROOT, "tools", "check_consensus.lua"), encoding="utf-8") as tests:
             consensus_cases = lua.execute(tests.read(), ns, name="@tools/check_consensus.lua")
+        with open(os.path.join(ROOT, "tools", "check_audit.lua"), encoding="utf-8") as tests:
+            audit_cases = lua.execute(tests.read(), ns, name="@tools/check_audit.lua")
     except lupa.LuaError as e:
         print(f"RUN {e}")
         return 1
-    print(f"OK: {len(files)} files, {n} recipes, smoke test passed, {consensus_cases} consensus migration cases passed")
+    print(f"OK: {len(files)} files, {n} recipes, smoke test passed, {consensus_cases} consensus migration cases passed, {audit_cases} audit regression cases passed")
     for m in lua.globals().__log.values():
         print("  chat:", re.sub(r"\|c\w{8}|\|r", "", m))
     return 0
