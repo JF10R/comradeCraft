@@ -94,8 +94,10 @@ function ns.DisenchantBucketStats(localOnly)
   end
   if not localOnly and ComradeCraftDB and ComradeCraftDB.foreverPeers then
     for _, p in pairs(ComradeCraftDB.foreverPeers) do
-      for bkey, st in pairs(p.dv == ns.DE_KEY_VERSION and p.de or {}) do -- older keys mis-bucket reqLevel 0
-        if type(st) == "table" and (st.n or 0) > 0 then Push(bkey, st.n, st.mats) end
+      if type(p) == "table" and p.dv == ns.DE_KEY_VERSION and type(p.de) == "table" then
+        for bkey, st in pairs(p.de) do -- older keys mis-bucket reqLevel 0
+          if type(st) == "table" and (st.n or 0) > 0 then Push(bkey, st.n, st.mats) end
+        end
       end
     end
   end
@@ -192,11 +194,28 @@ function ns.BagAdvice(key)
     if s then slots[#slots + 1] = { class = s[1], mask = s[2], spell = step.spell } end
   end
 
-  -- An enchanter in the group, for characters without Enchanting.
-  local enchanter
+  -- Enchanters in the group, sorted by rank (highest first), with `key` preferred on tie.
+  local enchanters, selfEnchRank = {}, nil
   for k, oc in pairs(chars) do
     for _, p in pairs(oc.professions or {}) do
-      if p.skillLine == ns.ENCHANTING and (k == key or not enchanter) then enchanter = k end
+      if p.skillLine == ns.ENCHANTING then
+        local rk = p.rank or 0
+        if k == key then selfEnchRank = math.max(selfEnchRank or 0, rk) end
+        enchanters[#enchanters + 1] = { key = k, rank = rk }
+      end
+    end
+  end
+  table.sort(enchanters, function(a, b)
+    if a.rank ~= b.rank then return a.rank > b.rank end
+    if (a.key == key) ~= (b.key == key) then return a.key == key end
+    return a.key < b.key
+  end)
+  local function EnchanterFor(reqSkill, bound)
+    reqSkill = reqSkill or 1
+    if selfEnchRank and selfEnchRank >= reqSkill then return key end
+    if bound then return nil end
+    for _, en in ipairs(enchanters) do
+      if en.rank >= reqSkill then return en.key end
     end
   end
 
@@ -233,12 +252,15 @@ function ns.BagAdvice(key)
       end
     end
     if not entry.verdict then
+      local reqSkill = ns.DisenchantSkill and ns.DisenchantSkill(item) or 1
+      local enchanter = EnchanterFor(reqSkill, bound)
       local de = (ns.DisenchantPrice and ns.DisenchantPrice(item)) or DisenchantValue(cand.yield)
-      local ah = not bound and ns.PriceSource and ns.PriceSource(item) or nil
+      local ah = not bound and ((ns.ResalePrice and ns.ResalePrice(item)) or (ns.PriceSource and ns.PriceSource(item))) or nil
       if ah and ns.AuctionDeposit then ah = ah * 0.95 - ns.AuctionDeposit(item) * ns.DepositLoss(item) end
-      if de and ah and ah > de * SELL_RATIO then
+      local vendor = f.sellPrice or 0
+      if ah and ah > math.max(de or 0, vendor) * SELL_RATIO and (de or vendor > 0) then
         entry.verdict, entry.ah, entry.de = "sell", ah, de
-      elseif not bound or enchanter == key then
+      elseif enchanter and (not de or de >= vendor) then
         entry.verdict, entry.de = "disenchant", de
         for mat in pairs(cand.yield) do
           for _, oc in pairs(chars) do
@@ -263,7 +285,8 @@ end
 local pending -- { t, before = bag snapshot, loot = { [itemID] = n } }
 
 local function DB()
-  ComradeCraftDB.disenchants = ComradeCraftDB.disenchants or { raw = {} }
+  if type(ComradeCraftDB.disenchants) ~= "table" then ComradeCraftDB.disenchants = {} end
+  ComradeCraftDB.disenchants.raw = ComradeCraftDB.disenchants.raw or {}
   return ComradeCraftDB.disenchants
 end
 
@@ -273,16 +296,27 @@ local function ItemFacts(item)
   return name and { quality = quality, ilvl = ilvl, reqLevel = reqLevel or 0, classID = classID } or nil
 end
 
--- Pure: the item that went missing between two snapshots (count dropped), ignoring loot.
+-- Pure: the disenchantable item that went missing between two snapshots (count dropped), ignoring loot.
 function ns.DisenchantedItem(before, after, loot)
+  local fallback
   for item, n in pairs(before) do
-    if (after[item] or 0) < n and not (loot and loot[item]) then return item end
+    if (after[item] or 0) < n and not (loot and loot[item]) then
+      local f = Facts(item)
+      if f and f.classID then
+        if (f.classID == 2 or f.classID == 4) and (f.quality or 0) >= 2 and (f.quality or 0) <= 4 then
+          return item
+        end
+      elseif not fallback then
+        fallback = item
+      end
+    end
   end
+  return fallback
 end
 
-local function Finish()
-  local p = pending
-  pending = nil
+local function Finish(p)
+  p = p or pending
+  if pending == p then pending = nil end
   if not (p and p.loot and next(p.loot)) then return end
   local source = ns.DisenchantedItem(p.before, ns.ScanBagContents(), p.loot)
   if not source then return end
@@ -339,5 +373,9 @@ end)
 
 -- The source item leaves the bags when the loot window closes (auto-loot included).
 ns.On("LOOT_CLOSED", function()
-  if pending and pending.loot and C_Timer then C_Timer.After(0.5, Finish) end
+  local p = pending
+  if p and p.loot and C_Timer then
+    if pending == p then pending = nil end
+    C_Timer.After(0.5, function() Finish(p) end)
+  end
 end)

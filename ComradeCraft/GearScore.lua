@@ -403,7 +403,7 @@ local STAT_MAP = {
   ITEM_MOD_ATTACK_POWER_SHORT = { "atkpwr", 1 },
   ITEM_MOD_RANGED_ATTACK_POWER_SHORT = { "rgdatkpwr", 1 },
   ITEM_MOD_FERAL_ATTACK_POWER_SHORT = { "feratkpwr", 1 },
-  ITEM_MOD_MELEE_ATTACK_POWER_SHORT = { "feratkpwr", 1 },
+  ITEM_MOD_MELEE_ATTACK_POWER_SHORT = { "atkpwr", 1 },
   ITEM_MOD_SPELL_POWER_SHORT = { "splpwr", 1 },
   ITEM_MOD_SPELL_DAMAGE_DONE_SHORT = { "spldmg", 1 },
   ITEM_MOD_SPELL_HEALING_DONE_SHORT = { "splheal", 1 },
@@ -584,14 +584,45 @@ function GS.UpgradeFor(item, c, scoreFn, levelAhead)
     return rf and rf.ilvl or 0, "ilvl"
   end
 
+  local function RefIlvl(ref)
+    local rf = ref and ItemFacts(ref)
+    return rf and rf.ilvl or 0
+  end
+  local function RefQuality(ref)
+    local rf = ref and ItemFacts(ref)
+    return rf and rf.quality or 0
+  end
+
+  -- Compares candidate against one worn reference without mixing incompatible scales
+  -- (stats vs pawn vs ilvl fallback). Returns gain, how (gain <= 0 means not an upgrade).
+  local function CompareOne(cand, candHow, worn, wornHow, wornRef)
+    if not cand or cand <= 0 then return 0, candHow end
+    if not wornRef or not wornHow or worn == 0 then return cand, candHow end
+    if candHow == wornHow then return cand - worn, candHow end
+    if candHow == "ilvl" then return 0, "ilvl" end -- never downgrade statted gear to statless gear
+    if wornHow == "ilvl" and RefQuality(wornRef) < 2 then return cand, candHow end -- common/poor statless -> statted
+    return (f.ilvl or 0) - RefIlvl(wornRef), "ilvl"
+  end
+
   local eq = f.equipLoc
   -- 2H Weapon: compare against worn MH + worn OH combined (so a staff must beat dagger + off-hand!).
   if eq == "INVTYPE_2HWEAPON" then
     local cand, how = Score(item, false)
     if not cand or cand <= 0 then return false end
     local mhRef, ohRef = WornRef(c, 16), WornRef(c, 17)
-    local wornScore = Score(mhRef, false) + Score(ohRef, true)
-    if cand > wornScore then return true, cand - wornScore, how, 16 end
+    local mhScore, mhHow = Score(mhRef, false)
+    local ohScore, ohHow = Score(ohRef, true)
+    local sameScale = (not mhHow or mhHow == how) and (not ohHow or ohHow == how)
+    if sameScale then
+      local wornScore = (mhScore or 0) + (ohScore or 0)
+      if cand > wornScore then return true, cand - wornScore, how, 16 end
+      return false
+    end
+    if how == "ilvl" and ((mhHow and mhHow ~= "ilvl" and (mhScore or 0) > 0) or (ohHow and ohHow ~= "ilvl" and (ohScore or 0) > 0)) then
+      return false
+    end
+    local wornIlvl = math.max(RefIlvl(mhRef), RefIlvl(ohRef))
+    if (f.ilvl or 0) > wornIlvl then return true, (f.ilvl or 0) - wornIlvl, "ilvl", 16 end
     return false
   end
 
@@ -606,25 +637,26 @@ function GS.UpgradeFor(item, c, scoreFn, levelAhead)
     if eq == "INVTYPE_WEAPONOFFHAND" then
       if wearing2H or not canDW then return false end
       local cand, how = Score(item, true)
-      if not cand or cand <= 0 then return false end
-      local worn = Score(ohRef, true)
-      if cand > worn then return true, cand - worn, how, 17 end
+      local worn, wornHow = Score(ohRef, true)
+      local gain, useHow = CompareOne(cand, how, worn, wornHow, ohRef)
+      if gain > 0 then return true, gain, useHow, 17 end
       return false
     end
 
-    local candMH, how = Score(item, false)
-    if not candMH or candMH <= 0 then return false end
-    local wornMH = Score(mhRef, false)
-    local bestGain, bestSlot = candMH - wornMH, 16
+    local candMH, howMH = Score(item, false)
+    local wornMH, wornMHHow = Score(mhRef, false)
+    local bestGain, bestHow = CompareOne(candMH, howMH, wornMH, wornMHHow, mhRef)
+    local bestSlot = 16
 
     if eq == "INVTYPE_WEAPON" and canDW and not wearing2H then
-      local candOH = Score(item, true)
-      local wornOH = Score(ohRef, true)
-      if candOH and (candOH - wornOH) > bestGain then
-        bestGain, bestSlot = candOH - wornOH, 17
+      local candOH, howOH = Score(item, true)
+      local wornOH, wornOHHow = Score(ohRef, true)
+      local gainOH, useHowOH = CompareOne(candOH, howOH, wornOH, wornOHHow, ohRef)
+      if gainOH > bestGain then
+        bestGain, bestHow, bestSlot = gainOH, useHowOH, 17
       end
     end
-    if bestGain > 0 then return true, bestGain, how, bestSlot end
+    if bestGain > 0 then return true, bestGain, bestHow, bestSlot end
     return false
   end
 
@@ -637,20 +669,23 @@ function GS.UpgradeFor(item, c, scoreFn, levelAhead)
     if mhFacts and mhFacts.equipLoc == "INVTYPE_2HWEAPON" then
       return false -- wearing a 2H weapon; don't push a solo off-hand
     end
-    local worn = Score(ohRef, true)
-    if cand > worn then return true, cand - worn, how, 17 end
+    local worn, wornHow = Score(ohRef, true)
+    local gain, useHow = CompareOne(cand, how, worn, wornHow, ohRef)
+    if gain > 0 then return true, gain, useHow, 17 end
     return false
   end
 
   -- Armor, Jewelry, Ranged / Wands.
   local cand, how = Score(item, false)
   if not cand or cand <= 0 then return false end
-  local worst, worstSlot
+  local bestGain, bestHow, bestSlot = 0, how, slots[1]
   for _, slot in ipairs(slots) do
-    local s = Score(WornRef(c, slot), false)
-    if not worst or s < worst then worst, worstSlot = s, slot end
+    local ref = WornRef(c, slot)
+    local s, sHow = Score(ref, false)
+    local gain, useHow = CompareOne(cand, how, s, sHow, ref)
+    if gain > bestGain then bestGain, bestHow, bestSlot = gain, useHow, slot end
   end
-  if cand > (worst or 0) then return true, cand - (worst or 0), how, worstSlot end
+  if bestGain > 0 then return true, bestGain, bestHow, bestSlot end
   return false
 end
 

@@ -128,16 +128,75 @@ function Wishlist.SetPinned(id, on)
   end
 end
 
-local function Stock(c)
+local function Stock(c, charKey, overrideOwned)
   local owned, bagOwned = {}, {}
   for item, n in pairs(c.bags or {}) do
-    owned[item] = (owned[item] or 0) + n
     bagOwned[item] = (bagOwned[item] or 0) + n
   end
-  for _, src in ipairs({ c.bank or {}, c.mail or {} }) do
-    for item, n in pairs(src) do owned[item] = (owned[item] or 0) + n end
+  if overrideOwned then
+    for item, n in pairs(overrideOwned) do
+      if n > 0 then owned[item] = n end
+    end
+  else
+    for item, n in pairs(c.bags or {}) do owned[item] = (owned[item] or 0) + n end
+    for _, src in ipairs({ c.bank or {}, c.mail or {} }) do
+      for item, n in pairs(src) do owned[item] = (owned[item] or 0) + n end
+    end
+    for item, rv in pairs(c.reserved or {}) do
+      local rq = type(rv) == "table" and (rv.qty or 0) or 0
+      if rq > 0 then
+        owned[item] = math.max(0, (owned[item] or 0) - rq)
+        bagOwned[item] = math.max(0, (bagOwned[item] or 0) - rq)
+      end
+    end
+    if charKey and ns.InTransitFor then
+      local _, trList = ns.InTransitFor(charKey)
+      for _, tr in ipairs(trList or {}) do
+        if tr.item and (tr.qty or 0) > 0 then
+          owned[tr.item] = (owned[tr.item] or 0) + tr.qty
+        end
+      end
+    end
+  end
+  for item, rv in pairs(c.reserved or {}) do
+    local rq = type(rv) == "table" and (rv.qty or 0) or 0
+    if rq > 0 and overrideOwned then
+      bagOwned[item] = math.max(0, (bagOwned[item] or 0) - rq)
+    end
   end
   return owned, bagOwned
+end
+
+local function BuildProducers(c)
+  local producers, spellCost = {}, {}
+  for _, set in pairs(c.known or {}) do
+    for sp in pairs(set) do
+      local sr = ns.Recipes and ns.Recipes[sp]
+      if sr and sr[5] and sr[5] ~= 0 and not (ns.IsCooldownRecipe and ns.IsCooldownRecipe(sp)) then
+        local outItem = sr[5]
+        local prev = producers[outItem]
+        if not prev then
+          producers[outItem] = sp
+        else
+          local function RawCost(spell)
+            if spellCost[spell] ~= nil then return spellCost[spell] end
+            local r = ns.Recipes[spell]
+            local tot = 0
+            for i = 1, #(r and r[7] or {}), 2 do
+              local u = (ns.ItemValue and ns.ItemValue(r[7][i])) or 1
+              tot = tot + u * r[7][i + 1]
+            end
+            tot = tot / math.max(1, (r and r[6]) or 1)
+            spellCost[spell] = tot
+            return tot
+          end
+          local cNew, cPrev = RawCost(sp), RawCost(prev)
+          if cNew < cPrev or (cNew == cPrev and sp < prev) then producers[outItem] = sp end
+        end
+      end
+    end
+  end
+  return producers
 end
 
 -- Entries drawing on the same stock, in allocation order (wishlist order).
@@ -147,31 +206,31 @@ local function SameStock(entry, c)
 end
 
 -- One entry against the remaining stock; takes what it uses out of `owned` and `bagOwned`.
-local function Compute(entry, c, owned, bagOwned)
+local function Compute(entry, c, owned, bagOwned, producers)
   local r = ns.Recipes and ns.Recipes[entry.spell]
   if not r then return { mats = {}, ready = false, missingCount = 0 } end
-  -- Known producers on this character for expanding missing intermediates.
-  local producers = {}
-  for _, set in pairs(c.known or {}) do
-    for sp in pairs(set) do
-      local sr = ns.Recipes[sp]
-      if sr and sr[5] and sr[5] ~= 0 and not producers[sr[5]] then producers[sr[5]] = sp end
-    end
-  end
+  producers = producers or BuildProducers(c)
+  -- Working copy of owned intermediates so diamond trees don't double-count the same stack.
+  local workOwned = {}
+  for k, v in pairs(owned) do workOwned[k] = v end
   local gross = {}
   local function Accum(spell, mult, depth)
     local reag = ns.Recipes[spell] and ns.Recipes[spell][7] or {}
     for i = 1, #reag, 2 do
       local item, need = reag[i], math.ceil(reag[i + 1] * mult - 1e-9)
-      local have = owned[item] or 0
+      local have = workOwned[item] or 0
       local sub = producers[item]
       if sub and sub ~= spell and depth < 3 and have < need then
-        if have > 0 then gross[item] = (gross[item] or 0) + have end
+        if have > 0 then
+          gross[item] = (gross[item] or 0) + have
+          workOwned[item] = 0
+        end
         local deficit = need - have
         local subYield = math.max(1, ns.Recipes[sub][6] or 1)
         Accum(sub, deficit / subYield, depth + 1)
       else
         gross[item] = (gross[item] or 0) + need
+        workOwned[item] = math.max(0, have - need)
       end
     end
   end
@@ -217,42 +276,48 @@ local function Compute(entry, c, owned, bagOwned)
 end
 
 -- Progress of every entry in `entries` (one stock, shared in list order).
-function Wishlist.ProgressAll(entries, c)
-  local owned, bagOwned = Stock(c)
+function Wishlist.ProgressAll(entries, c, charKey, overrideOwned)
+  local owned, bagOwned = Stock(c or {}, charKey, overrideOwned)
+  local producers = BuildProducers(c or {})
   local out = {}
-  for i, e in ipairs(entries) do out[i] = Compute(e, c, owned, bagOwned) end
+  for i, e in ipairs(entries) do out[i] = Compute(e, c or {}, owned, bagOwned, producers) end
   return out
 end
 
 -- Reagent needs for one wishlist entry against its crafter's stock (bags+bank+mail), after the
 -- entries before it took their share. Expands missing intermediates the crafter can make.
 function Wishlist.Progress(entry, charData)
-  local c = charData or (ComradeCraftDB and ComradeCraftDB.chars and ComradeCraftDB.chars[entry.char]) or {}
-  local owned, bagOwned = Stock(c)
+  local c = charData or (ns.AllChars and ns.AllChars()[entry.char])
+    or (ComradeCraftDB and ComradeCraftDB.chars and ComradeCraftDB.chars[entry.char]) or {}
+  local owned, bagOwned = Stock(c, entry.char)
+  local producers = BuildProducers(c)
   local list, at = SameStock(entry, c), nil
   for i, e in ipairs(list) do
     if e == entry or (e.id and e.id == entry.id) then at = i break end
   end
-  for i = 1, (at or 1) - 1 do Compute(list[i], c, owned, bagOwned) end
-  return Compute(entry, c, owned, bagOwned)
+  for i = 1, (at or 1) - 1 do Compute(list[i], c, owned, bagOwned, producers) end
+  return Compute(entry, c, owned, bagOwned, producers)
 end
 
--- Injects missing wishlist materials into `c.needs[0]` so tooltips, bags, mail, trade,
--- merchant auto-buy, shopping lists and group plan all include pinned wishlist goals.
-function Wishlist.InjectNeeds(c, charKey)
+-- Injects wishlist materials into `c.needs[0]` so tooltips, bags, mail, trade, merchant auto-buy,
+-- shopping lists, surplus protection, and group plan all include pinned wishlist goals.
+function Wishlist.InjectNeeds(c, charKey, remOwned)
   if not (ComradeCraftDB and c and charKey) then return end
   local entries = c.peer and (c.wishlist or {}) or Wishlist.List(charKey)
-  if #entries == 0 then return end
+  if #entries == 0 then
+    if c.needs then c.needs[0] = nil end
+    return
+  end
   local items, vendor, gross, have, when, whenSpell = {}, {}, {}, {}, {}, {}
-  local any = false
-  local progs = Wishlist.ProgressAll(entries, c)
+  local hasGross = false
+  local progs = Wishlist.ProgressAll(entries, c, charKey, remOwned)
   for i, e in ipairs(entries) do
     local prog = progs[i]
     for _, m in ipairs(prog.mats) do
+      hasGross = true
       gross[m.item] = (gross[m.item] or 0) + m.need
       have[m.item] = (have[m.item] or 0) + m.have -- shares of one stock: they add up
       if m.missing > 0 then
-        any = true
         when[m.item] = 1
         if not whenSpell[m.item] then whenSpell[m.item] = e.spell end
         if m.vendor then vendor[m.item] = (vendor[m.item] or 0) + m.missing
@@ -260,10 +325,12 @@ function Wishlist.InjectNeeds(c, charKey)
       end
     end
   end
-  if any then
+  if hasGross then
     c.needs = c.needs or {}
     c.needs[0] = { name = L["Wishlist"], items = items, vendor = vendor, gross = gross, have = have,
       when = when, whenSpell = whenSpell, plan = { { spell = entries[1].spell } } }
+  elseif c.needs then
+    c.needs[0] = nil
   end
 end
 
@@ -651,12 +718,24 @@ function Wishlist.RefreshTracker()
   if not tracker then CreateTracker() end
   for _, r in ipairs(rows) do r:Hide() end
   local me = ns.CharKey()
+  local chars = ns.AllChars and ns.AllChars() or {}
+  local progByEntry = {}
+  local byChar = {}
+  for _, e in ipairs(DB()) do
+    byChar[e.char] = byChar[e.char] or {}
+    byChar[e.char][#byChar[e.char] + 1] = e
+  end
+  for ck, list in pairs(byChar) do
+    local c = chars[ck] or (ComradeCraftDB.chars and ComradeCraftDB.chars[ck]) or {}
+    local progs = Wishlist.ProgressAll(list, c, ck)
+    for idx, e in ipairs(list) do progByEntry[e] = progs[idx] end
+  end
   local y = -30
   for i = 1, math.min(#pinned, MAX_PINNED) do
     local e = pinned[i]
     local r = rows[i]
     if not r then r = CreateTrackerRow() rows[i] = r end
-    local prog = Wishlist.Progress(e)
+    local prog = progByEntry[e] or Wishlist.Progress(e)
     local label = e.item ~= 0 and ItemName(e.item) or ns.SpellName(e.spell)
     r.entry, r.spell, r.own, r.done.id = e, e.spell, e.char == me, e.id
     r:ClearAllPoints()

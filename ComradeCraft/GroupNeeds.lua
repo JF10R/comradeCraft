@@ -45,7 +45,7 @@ local CLASS_ID = { WARRIOR = 1, PALADIN = 2, HUNTER = 3, ROGUE = 4, PRIEST = 5, 
 -- Pawn's scale fields are not documented: every access is guarded, nil means "use standalone stats".
 local pawnScaleCache = {}
 function ns.PawnScaleFor(c)
-  if not (PawnCommon and type(PawnCommon.Scales) == "table" and c.class) then return nil end
+  if not (PawnCommon and type(PawnCommon.Scales) == "table" and c and c.class) then return nil end
   local cacheKey = c.class .. "/" .. tostring(c.spec)
   if pawnScaleCache[cacheKey] ~= nil then return pawnScaleCache[cacheKey] or nil end
   local classID, best = CLASS_ID[c.class], nil
@@ -151,6 +151,7 @@ end
 function ns.CraftCatalog(key)
   local chars = ns.AllChars()
   local c = chars[key]
+  if not c then return {} end
   local rankOf = {}
   for _, p in pairs(c.professions or {}) do
     if p.skillLine then rankOf[p.skillLine] = p.rank end
@@ -232,12 +233,16 @@ end
 -- Respects bidirectional essence conversions so Lesser needed to form Greater (and vice versa)
 -- are never marked as spare.
 function ns.Surplus(c, item)
-  local function OwnedOf(id)
-    local raw = ((c.bags or {})[id] or 0) + ((c.bank or {})[id] or 0) + ((c.mail or {})[id] or 0)
+  if not c then return 0 end
+  local function TradableOf(id)
+    local bagN = (c.bound and c.bound[id]) and 0 or ((c.bags or {})[id] or 0)
+    local bankN = (c.bankBound and c.bankBound[id]) and 0 or ((c.bank or {})[id] or 0)
+    local mailN = (c.mail or {})[id] or 0
+    local raw = bagN + bankN + mailN
     local res = c.reserved and c.reserved[id] and (c.reserved[id].qty or 0) or 0
     return math.max(0, raw - res)
   end
-  local owned = OwnedOf(item)
+  local owned = TradableOf(item)
   if owned == 0 then return 0 end
   if c.bankAlt then return owned end
   local t = ns.ITEM_TRANSFORMS[item]
@@ -249,8 +254,9 @@ function ns.Surplus(c, item)
       needS = needS + ((need.gross or {})[small] or 0) + ((need.used or {})[small] or 0)
       needB = needB + ((need.gross or {})[big] or 0) + ((need.used or {})[big] or 0)
     end
-    local _, _, spareS, _, _, spareB = ns.PairBalance(OwnedOf(small), OwnedOf(big), needS, needB, t.ratio)
-    return t.isSmall and spareS or spareB
+    local ownS, ownB = TradableOf(small), TradableOf(big)
+    local _, _, spareS, _, _, spareB = ns.PairBalance(ownS, ownB, needS, needB, t.ratio)
+    return t.isSmall and math.min(ownS, spareS) or math.min(ownB, spareB)
   end
   local used = 0
   for _, need in pairs(c.needs or {}) do
@@ -302,17 +308,20 @@ function ns.GiveList(key)
   local out = {}
   if not c then return out end
   local bags = c.bags or {}
+  local bank = c.bank or {}
   local spareOf, bagLeftOf, itemOrder = {}, {}, {}
   local seenItem = {}
-  for _, src in ipairs({ bags, c.bank or {} }) do
+  for _, src in ipairs({ bags, bank }) do
     for item in pairs(src) do
       if not seenItem[item] then
         seenItem[item] = true
-        local bound = ns.IsBoP(item) ~= false or (c.bound and c.bound[item] and (c.bank and c.bank[item] or 0) == 0)
-        local sp = not bound and ns.Surplus(c, item) or 0
+        local bagN = (c.bound and c.bound[item]) and 0 or (bags[item] or 0)
+        local bankN = (c.bankBound and c.bankBound[item]) and 0 or (bank[item] or 0)
+        local phys = bagN + bankN
+        local sp = (phys > 0 and ns.IsBoP(item) == false) and math.min(ns.Surplus(c, item), phys) or 0
         if sp > 0 then
           spareOf[item] = sp
-          bagLeftOf[item] = math.min(sp, bags[item] or 0)
+          bagLeftOf[item] = math.min(sp, bagN)
           itemOrder[#itemOrder + 1] = item
         end
       end
@@ -455,17 +464,27 @@ local function NowServer() return (GetServerTime and GetServerTime()) or time() 
 
 function ns.PruneInTransit()
   if not (ComradeCraftDB and ComradeCraftDB.chars) then return end
-  local now = NowServer()
+  local now, expiredTo = NowServer(), {}
   for _, c in pairs(ComradeCraftDB.chars) do
     if type(c.inTransit) == "table" then
       local kept = {}
       for _, e in ipairs(c.inTransit) do
         if type(e) == "table" and (e.arrives or 0) > now and (e.qty or 0) > 0 then
           kept[#kept + 1] = e
+        elseif type(e) == "table" and e.to then
+          expiredTo[e.to] = true
         end
       end
       c.inTransit = #kept > 0 and kept or nil
     end
+  end
+  if next(expiredTo) then
+    local chars = ns.AllChars and ns.AllChars() or {}
+    for toKey in pairs(expiredTo) do
+      local target = chars[toKey]
+      if target and ns.UpdateNeeds then ns.UpdateNeeds(target) end
+    end
+    ns.ClearGiveCache()
   end
 end
 

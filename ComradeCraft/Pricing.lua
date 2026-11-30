@@ -40,7 +40,22 @@ local AH_REF_TTL = 7 * 86400 -- scanned prices kept this long as deal benchmarks
 
 function ns.LiveAHPrice(item)
   local e = ComradeCraftDB and ComradeCraftDB.ahPrices and ComradeCraftDB.ahPrices[item]
-  if e and e.price and e.price > 0 and (time() - (e.t or 0)) <= AH_PRICE_TTL then return e.price end
+  if type(e) == "table" and e.price and e.price > 0 and (time() - (e.t or 0)) <= AH_PRICE_TTL then return e.price end
+end
+
+local memo, memoDepth = nil, 0
+local NIL = {}
+function ns.BeginPriceMemo()
+  memoDepth = memoDepth + 1
+  if memoDepth == 1 then
+    memo = { tsm = {}, auc = {}, ps = {}, resale = {}, sold = {}, de = {}, opts = {} }
+  end
+end
+function ns.EndPriceMemo()
+  if memoDepth <= 1 then memo, memoDepth = nil, 0 else memoDepth = memoDepth - 1 end
+end
+function ns.ClearPriceMemo()
+  if memo then memo = { tsm = {}, auc = {}, ps = {}, resale = {}, sold = {}, de = {}, opts = {} } end
 end
 
 local function HasTSM() return TSM_API ~= nil and TSM_API.GetCustomPriceValue ~= nil end
@@ -50,16 +65,28 @@ local function HasAuc()
 end
 local function TSMPrice(item)
   if not HasTSM() then return nil end
-  local key = "i:" .. item
+  if memo then
+    local c = memo.tsm[item]
+    if c ~= nil then return c ~= NIL and c or nil end
+  end
+  local key, found = "i:" .. item, nil
   for _, expr in ipairs({ "DBMinBuyout", "DBRecent", "DBMarket" }) do
     local ok, v = pcall(TSM_API.GetCustomPriceValue, expr, key)
-    if ok and type(v) == "number" and v > 0 then return v end
+    if ok and type(v) == "number" and v > 0 then found = v break end
   end
+  if memo then memo.tsm[item] = found ~= nil and found or NIL end
+  return found
 end
 local function AucPrice(item)
   if not HasAuc() then return nil end
+  if memo then
+    local c = memo.auc[item]
+    if c ~= nil then return c ~= NIL and c or nil end
+  end
   local ok, v = pcall(Auctionator.API.v1.GetAuctionPriceByItemID, "ComradeCraft", item)
-  if ok and type(v) == "number" and v > 0 then return v end
+  local found = (ok and type(v) == "number" and v > 0) and v or nil
+  if memo then memo.auc[item] = found ~= nil and found or NIL end
+  return found
 end
 
 -- True only when TSM or Auctionator prices items (live scans cover just what you browsed).
@@ -73,7 +100,7 @@ function ns.ReferencePrice(item)
   local v = TSMPrice(item) or AucPrice(item)
   if v then return v end
   local e = ComradeCraftDB and ComradeCraftDB.ahPrices and ComradeCraftDB.ahPrices[item]
-  if e and (e.prev or 0) > 0 and (time() - (e.prevT or 0)) <= AH_REF_TTL then return e.prev end
+  if type(e) == "table" and (e.prev or 0) > 0 and (time() - (e.prevT or 0)) <= AH_REF_TTL then return e.prev end
 end
 
 -- Auction prices from live AH scans, TSM (latest buyout/recent/market) and/or Auctionator.
@@ -91,7 +118,13 @@ function ns.DetectPriceSource()
     ns.PriceSourceName = hasTSM and hasAuc and "TSM + Auctionator"
       or hasTSM and "TSM" or hasAuc and "Auctionator" or "AH"
     ns.PriceSource = function(item)
-      return ns.LiveAHPrice(item) or TSMPrice(item) or AucPrice(item)
+      if memo then
+        local c = memo.ps[item]
+        if c ~= nil then return c ~= NIL and c or nil end
+      end
+      local v = ns.LiveAHPrice(item) or TSMPrice(item) or AucPrice(item)
+      if memo then memo.ps[item] = v ~= nil and v or NIL end
+      return v
     end
   else
     ns.PriceSource, ns.PriceSourceName = nil, nil
@@ -102,16 +135,24 @@ function ns.DetectPriceSource()
     and Auctionator.API.v1.GetDisenchantPriceByItemID ~= nil
   if hasTSM or hasAucDE then
     ns.DisenchantPrice = function(item)
+      if memo then
+        local c = memo.de[item]
+        if c ~= nil then return c ~= NIL and c or nil end
+      end
+      local found
       if hasTSM then
         local ok, v = pcall(TSM_API.GetCustomPriceValue, "Destroy", "i:" .. item)
-        if ok and type(v) == "number" and v > 0 then return v end
+        if ok and type(v) == "number" and v > 0 then found = v end
       end
-      if hasAucDE then
+      if not found and hasAucDE then
         local ok, v = pcall(Auctionator.API.v1.GetDisenchantPriceByItemID, "ComradeCraft", item)
-        if ok and type(v) == "number" and v > 0 then return v end
+        if ok and type(v) == "number" and v > 0 then found = v end
       end
+      if memo then memo.de[item] = found ~= nil and found or NIL end
+      return found
     end
   end
+  ns.ClearPriceMemo()
 end
 ns.On("PLAYER_LOGIN", function()
   ns.DetectPriceSource()
@@ -133,15 +174,14 @@ function ns.BuyCost(item, n)
   return v and v > 0 and v * n or nil
 end
 
--- Value of one item in copper: AH price if a source is plugged in (ns.PriceSource),
--- else the merchant price (buy price for vendor reagents, sell price otherwise). Min 1.
+-- Value of one item in copper: merchant buy price for vendor reagents, else AH price if a
+-- source is plugged in (ns.PriceSource), else merchant sell price. Min 1.
 function ns.ItemValue(item)
+  local p = ns.ItemPrices and ns.ItemPrices[item]
+  if ns.IsVendorItem(item) and p and p[2] > 0 then return p[2] end
   local v = ns.PriceSource and ns.PriceSource(item)
   if v and v > 0 then return v end
-  local p = ns.ItemPrices and ns.ItemPrices[item]
-  if p then
-    v = (ns.IsVendorItem(item) and p[2] > 0) and p[2] or p[1]
-  end
+  if p then v = p[1] end
   return math.max(1, v or 1)
 end
 
@@ -170,15 +210,21 @@ ns.AH_MARGIN = 1.1 -- the AH must beat the merchant/disenchant by 10% (time, com
 ns.SALE_RATE_TTL = 7 * 86400
 ns.REALM_SHARE = 0.18
 function ns.RealmSoldPerDay(item)
+  if memo then
+    local c = memo.sold[item]
+    if c ~= nil then return c ~= NIL and c or nil end
+  end
+  local found
   local r = ComradeCraftDB and ComradeCraftDB.saleRates and ComradeCraftDB.saleRates[item]
   if type(r) == "table" and type(r.perDay) == "number" and r.perDay >= 0
     and (time() - (r.t or 0)) <= ns.SALE_RATE_TTL then
-    return r.perDay
-  end
-  if TSM_API and TSM_API.GetCustomPriceValue then
+    found = r.perDay
+  elseif TSM_API and TSM_API.GetCustomPriceValue then
     local ok, v = pcall(TSM_API.GetCustomPriceValue, "DBRegionSoldPerDay*1000", "i:" .. item)
-    if ok and type(v) == "number" then return v / 1000 * ns.REALM_SHARE end
+    if ok and type(v) == "number" then found = v / 1000 * ns.REALM_SHARE end
   end
+  if memo then memo.sold[item] = found ~= nil and found or NIL end
+  return found
 end
 
 -- Listings of an item seen on your AH in the last day (browse scans), nil if not scanned.
@@ -244,8 +290,15 @@ end
 -- the region's average sale (x1.15) and Auctionator's price, so a one-day spike or an unsold
 -- listing does not count as income. Buying keeps ns.PriceSource. nil without a price source.
 function ns.ResalePrice(item)
+  if memo then
+    local c = memo.resale[item]
+    if c ~= nil then return c ~= NIL and c or nil end
+  end
   local best = ns.PriceSource and ns.PriceSource(item)
-  if not (best and best > 0) then return nil end
+  if not (best and best > 0) then
+    if memo then memo.resale[item] = NIL end
+    return nil
+  end
   local function Low(v) if type(v) == "number" and v > 0 and v < best then best = v end end
   if HasTSM() then
     local ok, v = pcall(TSM_API.GetCustomPriceValue, "DBMarket", "i:" .. item)
@@ -254,6 +307,7 @@ function ns.ResalePrice(item)
     if ok and type(v) == "number" then Low(v * 1.15) end
   end
   Low(AucPrice(item))
+  if memo then memo.resale[item] = best end
   return best
 end
 

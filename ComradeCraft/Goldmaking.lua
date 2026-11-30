@@ -35,36 +35,44 @@ function ns.RecipesOfLine(line) return Index().byLine[line] or {} end
 -- Cheapest way to get one item: buy it (AH, or merchant for vendor mats) or craft it with a
 -- recipe in `can` ({ [spell] = true }), recursively. Returns copper (nil: no price anywhere)
 -- and the recipe used (nil = bought). `memo` is shared across calls of one computation.
-function ns.UnitCost(item, can, memo, depth)
+function ns.UnitCost(item, can, memo, depth, visiting)
   memo = memo or {}
-  local m = memo[item]
-  if m then return m[1], m[2] end
-  memo[item] = {} -- cycle guard
-  local best, via = ns.BuyCost(item, 1), nil
-  if (depth or 0) < 4 then
+  depth = depth or 0
+  visiting = visiting or {}
+  if visiting[item] then return nil, nil, true end
+  if depth < 4 then
+    local m = memo[item]
+    if m then return m[1], m[2], false end
+  end
+  visiting[item] = true
+  local best, via, truncated = ns.BuyCost(item, 1), nil, depth >= 4
+  if depth < 4 then
     for _, spell in ipairs(ProducersOf(item) or {}) do
       if can[spell] and not (ns.IsCooldownRecipe and ns.IsCooldownRecipe(spell)) then
-        local c = ns.RecipeMatsCost(spell, can, memo, (depth or 0) + 1)
+        local c, subTrunc = ns.RecipeMatsCost(spell, can, memo, depth + 1, visiting)
+        if subTrunc then truncated = true end
         c = c and c / math.max(1, ns.Recipes[spell][6])
         if c and (not best or c < best) then best, via = c, spell end
       end
     end
   end
-  memo[item] = { best, via }
-  return best, via
+  visiting[item] = nil
+  if not truncated then memo[item] = { best, via } end
+  return best, via, truncated
 end
 
 -- Mats of one craft at their cheapest (ns.UnitCost); nil when one has no price.
-function ns.RecipeMatsCost(spell, can, memo, depth)
+function ns.RecipeMatsCost(spell, can, memo, depth, visiting)
   local r = ns.Recipes[spell]
-  if not r then return nil end
-  local v = 0
+  if not r then return nil, false end
+  local v, truncated = 0, false
   for i = 1, #r[7], 2 do
-    local u = ns.UnitCost(r[7][i], can, memo, depth)
-    if not u then return nil end
+    local u, _, subTrunc = ns.UnitCost(r[7][i], can, memo, depth, visiting)
+    if subTrunc then truncated = true end
+    if not u then return nil, truncated end
     v = v + u * r[7][i + 1]
   end
-  return v
+  return v, truncated
 end
 
 -- Items sold per day at the AH: saleRates (fresh), else TSM; nil when unknown.
@@ -164,10 +172,10 @@ function ns.ProfitableRecipes(c, line, rank)
   local cands = {}
   for s, req in pairs(ns.VendorRecipes(line, ns.MAX_SKILL, known, c)) do cands[s] = req end
   for s, req in pairs(ns.AuctionRecipes(line, ns.MAX_SKILL, known)) do cands[s] = cands[s] or req end
-  for s in pairs(cands) do can[s] = true end
   local memo, out = {}, {}
   for spell, req in pairs(cands) do
     local price = ns.RecipeLearnCost and ns.RecipeLearnCost(spell)
+    -- Sub-components only use recipes already known (never free unlearned candidates).
     local e = price and price > 0 and ns.CraftEconomics(spell, can, mine, memo)
     if e and e.net > 0 then
       e.price, e.req, e.canLearn = price, req, (rank or 0) >= (req or 0)
@@ -215,24 +223,62 @@ function ns.VendorShuffles(c, line)
 end
 
 -- Raw mats to buy for `crafts` crafts of a recipe (sub-components crafted when cheaper), minus
--- what the group already holds (ns.GroupStock); merchant mats left out. { { item, n } }, biggest first.
+-- what the group already holds (ns.GroupStock, including intermediates & essence conversions);
+-- merchant mats left out. { { item, n } }, biggest first.
 function ns.RestockItems(c, spell, crafts)
+  if not ns.Recipes[spell] then return {} end
   local can, memo, raw = AllKnown(c), {}, {}
+  local have = {}
+  for item, n in pairs(ns.GroupStock and ns.GroupStock(c) or {}) do have[item] = n end
+  local function TakeStock(item, want)
+    local direct = math.min(have[item] or 0, want)
+    if direct > 0 then
+      have[item] = have[item] - direct
+      want = want - direct
+    end
+    local t = want > 1e-9 and ns.ITEM_TRANSFORMS and ns.ITEM_TRANSFORMS[item]
+    if t then
+      local ph = have[t.other] or 0
+      if ph > 0 then
+        if t.isSmall then
+          local useB = math.min(ph, math.ceil(want / t.ratio - 1e-9))
+          if useB > 0 then
+            have[t.other] = ph - useB
+            local made = useB * t.ratio
+            if made > want then
+              have[item] = (have[item] or 0) + (made - want)
+              want = 0
+            else
+              want = want - made
+            end
+          end
+        else
+          local conv = math.min(math.floor(ph / t.ratio), math.ceil(want - 1e-9))
+          if conv > 0 then
+            have[t.other] = ph - conv * t.ratio
+            want = math.max(0, want - conv)
+          end
+        end
+      end
+    end
+    return want
+  end
   local function Walk(sp, mult, depth)
     local r = ns.Recipes[sp]
     for i = 1, #r[7], 2 do
       local item, n = r[7][i], r[7][i + 1] * mult
-      local _, via = ns.UnitCost(item, can, memo)
-      if via and depth < 4 then Walk(via, n / math.max(1, ns.Recipes[via][6]), depth + 1)
-      else raw[item] = (raw[item] or 0) + n end
+      local rem = TakeStock(item, n)
+      if rem > 1e-9 then
+        local _, via = ns.UnitCost(item, can, memo)
+        if via and depth < 4 then Walk(via, rem / math.max(1, ns.Recipes[via][6]), depth + 1)
+        else raw[item] = (raw[item] or 0) + rem end
+      end
     end
   end
-  if not ns.Recipes[spell] then return {} end
   Walk(spell, crafts, 0)
-  local stock = ns.GroupStock and ns.GroupStock(c) or {}
   local out = {}
   for item, n in pairs(raw) do
-    local miss = math.ceil(n - 1e-9) - (stock[item] or 0)
+    local miss = math.ceil(n - 1e-9)
     if miss > 0 and not ns.IsVendorItem(item) then out[#out + 1] = { item = item, n = miss } end
   end
   table.sort(out, function(a, b) return a.n ~= b.n and a.n > b.n or a.item < b.item end)

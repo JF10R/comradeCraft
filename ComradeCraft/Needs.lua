@@ -38,7 +38,13 @@ function ns.PairBalance(ownS, ownB, needS, needB, ratio)
   elseif defS > 0 and remB > 0 then
     local conv = math.min(remB, math.ceil(defS / ratio))
     remB = remB - conv
-    defS = math.max(0, defS - conv * ratio)
+    local made = conv * ratio
+    if made > defS then
+      remS = remS + (made - defS)
+      defS = 0
+    else
+      defS = defS - made
+    end
   end
   local reserveS = defB > 0 and math.min(remS, defB * ratio) or 0
   return needS - defS, defS, remS - reserveS, needB - defB, defB, remB
@@ -649,20 +655,28 @@ function ns.TrainerRecipes(line, maxRank, known, rank)
   local skipped = ComradeCraftDB and ComradeCraftDB.skippedLearn or {}
   local spots = ComradeCraftDB and ComradeCraftDB.trainerSpots or {}
   local refused = ComradeCraftDB and ComradeCraftDB.trainerRefused or {}
-  -- Highest recipe rank actually seen on a scanned trainer of this profession on Forever.
-  local maxScannedReq, seenOnTrainer = 0, {}
+  -- Recipes offered on scanned trainers of this profession, and skill ranges actually covered
+  -- (Artisan-only 200-300 trainers do not cover 1-199 recipes).
+  local scannedRanges, seenOnTrainer = {}, {}
   for _, t in pairs(spots) do
-    if t.scanned and t.line == line then
-      if (t.maxReq or 0) > maxScannedReq then maxScannedReq = t.maxReq end
+    if t.scanned and t.line == line and (t.maxReq or 0) > 0 then
+      local lo = t.minReq or (t.maxReq <= 150 and 0 or t.maxReq)
+      scannedRanges[#scannedRanges + 1] = { lo, t.maxReq }
       for sp in pairs(t.spells or {}) do seenOnTrainer[sp] = true end
     end
   end
+  local function CoveredByScanned(req)
+    for _, rng in ipairs(scannedRanges) do
+      if req >= rng[1] and req <= rng[2] then return true end
+    end
+    return false
+  end
   -- If a trainer of this profession refused us ("You'll need more training...") at `refRank`,
-  -- unconfirmed recipes with req <= refRank cannot be learned yet: defer them to the next
-  -- Classic/Forever trainer tier (50, 125, 200, 275) so the planner levels us there with known crafts!
+  -- unconfirmed recipes with req <= refRank cannot be learned yet: only apply to characters at
+  -- or above that refusal rank so a high-skill refusal never blocks a lower-rank alt.
   local deferUntil = 0
   for _, rf in pairs(refused) do
-    if rf.line == line and (rf.rank or 0) > 0 then
+    if rf.line == line and (rf.rank or 0) > 0 and (rank == nil or rank >= rf.rank) then
       local nextTier = (rf.rank < 50 and 50) or (rf.rank < 125 and 125)
         or (rf.rank < 200 and 200) or (rf.rank < 275 and 275) or (rf.rank + 10)
       if nextTier > deferUntil then deferUntil = nextTier end
@@ -671,8 +685,8 @@ function ns.TrainerRecipes(line, maxRank, known, rank)
   for spell, req in pairs(out) do
     if req > maxRank or skipped[spell] then
       out[spell] = nil
-    elseif maxScannedReq >= req and not seenOnTrainer[spell] then
-      -- A scanned trainer of this skill tier didn't offer it on Forever.
+    elseif CoveredByScanned(req) and not seenOnTrainer[spell] then
+      -- A scanned trainer covering this skill tier didn't offer it on Forever.
       out[spell] = nil
     elseif ns.HasEligibleTrainer and ns.HasEligibleTrainer(spell, rank) == false then
       out[spell] = nil
@@ -689,14 +703,21 @@ ns.COOLDOWN_RECIPES = { [11479] = true, [11480] = true, [17187] = true, [17559] 
   [17561] = true, [17562] = true, [17563] = true, [17564] = true, [17565] = true, [17566] = true,
   [25146] = true, [18560] = true, [1317279] = true } -- 1317279 Legionite: category 310, 47 h
 ns.MIN_COOLDOWN = 600 -- from 10 min on (Elemental Fire), a recipe cannot be ground; Campfire (5 min) can
+local cooldownMemo
 function ns.IsCooldownRecipe(spell)
   if ns.COOLDOWN_RECIPES[spell] then return true end
   local cd = ns.RecipeCooldowns and ns.RecipeCooldowns[spell]
   if cd and cd >= ns.MIN_COOLDOWN then return true end
-  for _, c in pairs(ComradeCraftDB and ComradeCraftDB.chars or {}) do
-    if type(c) == "table" and c.cooldowns and c.cooldowns[spell] then return true end
+  if cooldownMemo then
+    local v = cooldownMemo[spell]
+    if v ~= nil then return v end
   end
-  return false
+  local found = false
+  for _, c in pairs(ComradeCraftDB and ComradeCraftDB.chars or {}) do
+    if type(c) == "table" and c.cooldowns and c.cooldowns[spell] then found = true break end
+  end
+  if cooldownMemo then cooldownMemo[spell] = found end
+  return found
 end
 
 -- Price of a recipe bought from a merchant: as seen on one (yours or a group member's), else the
@@ -927,6 +948,12 @@ function ns.GroupStock(c)
   for _, src in ipairs({ c.bags or {}, c.bank or {}, c.mail or {} }) do
     for item, n in pairs(src) do Add(item, n) end
   end
+  for item, rv in pairs(c.reserved or {}) do
+    local rq = type(rv) == "table" and (rv.qty or 0) or 0
+    if rq > 0 and stock[item] then
+      stock[item] = stock[item] > rq and (stock[item] - rq) or nil
+    end
+  end
   local all = ns.AllChars()
   -- Others' spare goes first to characters sorted before c (by key), up to their missing mats.
   -- Deterministic, but favors lower keys and uses their last computed needs.
@@ -943,7 +970,7 @@ function ns.GroupStock(c)
   for _, o in pairs(all) do
     if o ~= c then
       local seen = {}
-      for _, src in ipairs({ o.bags or {}, o.bank or {} }) do
+      for _, src in ipairs({ o.bags or {}, o.bank or {}, o.mail or {} }) do
         for item in pairs(src) do
           if not seen[item] then
             seen[item] = true
@@ -986,7 +1013,8 @@ function ns.ApplyIncomingDE(net, key)
   for k, x in pairs(ns.AllChars and ns.AllChars() or {}) do
     for _, n in pairs(x.needs or {}) do
       for item, s in pairs(n.sales or {}) do
-        if s.deBy == key and (s.de or 0) > 0 then
+        local matchDe = s.deBy == key or (s.deBy and ns.IsSameChar and ns.IsSameChar(s.deBy, key))
+        if matchDe and (s.de or 0) > 0 then
           for mat, per in pairs(ns.DisenchantYield(item) or {}) do
             local t = inc[mat] or { n = 0, by = {} }
             inc[mat] = t
@@ -997,15 +1025,34 @@ function ns.ApplyIncomingDE(net, key)
     end
   end
   local out
+  local function Credit(targetMat, cov, t, scale)
+    if cov <= 0 then return end
+    local m = net[targetMat] or 0
+    net[targetMat] = m - cov > 0 and m - cov or nil
+    out = out or {}
+    local entry = out[targetMat] or { n = 0, by = {} }
+    out[targetMat] = entry
+    entry.n = entry.n + cov
+    local denom = t.n > 0 and t.n or 1
+    for k, v in pairs(t.by) do
+      entry.by[k] = (entry.by[k] or 0) + (v * scale) * cov / (denom * scale)
+    end
+  end
+  local rem = {}
   for mat, t in pairs(inc) do
+    local avail = math.floor(t.n)
     local m = net[mat] or 0
-    local cov = math.min(m, math.floor(t.n)) -- expected yield, rounded down
-    if cov > 0 then
-      net[mat] = m - cov > 0 and m - cov or nil
-      local by = {}
-      for k, v in pairs(t.by) do by[k] = v * cov / t.n end
-      out = out or {}
-      out[mat] = { n = cov, by = by }
+    local cov = math.min(m, avail)
+    if cov > 0 then Credit(mat, cov, t, 1) end
+    rem[mat] = avail - cov
+  end
+  -- Second pass: apply leftover incoming essences to their convertible partner tier.
+  for mat, left in pairs(rem) do
+    local tr = left > 0 and ns.ITEM_TRANSFORMS[mat]
+    if tr and (net[tr.other] or 0) > 0 then
+      local prod = tr.isSmall and math.floor(left / tr.ratio) or (left * tr.ratio)
+      local cov = math.min(net[tr.other] or 0, prod)
+      if cov > 0 then Credit(tr.other, cov, inc[mat], tr.isSmall and (1 / tr.ratio) or tr.ratio) end
     end
   end
   return out
@@ -1041,7 +1088,7 @@ function ns.ResaleContext(c, key, prevNeeds)
     local x = pool[k]
     local n = x and x.needs
     if not (n and n[ns.ENCHANTING]) and k == key then n = prevNeeds end
-    local f = false
+    local f
     if n and n[ns.ENCHANTING] then
       local holder, memo = { needs = n }, {}
       f = function(mat)
@@ -1049,6 +1096,11 @@ function ns.ResaleContext(c, key, prevNeeds)
         if v == nil then v = ns.DENeedFor(holder, mat, key) memo[mat] = v end
         return v
       end
+    elseif x then
+      -- Maxed enchanter (300/300): needs 0 mats, so DE still values mats at net resale (not gross BuyCost).
+      f = function() return 0 end
+    else
+      f = false
     end
     needs[k] = f
     return f or nil
@@ -1177,6 +1229,7 @@ function ns.NeedAlts(need)
   if not a then return need.alt and { need.alt } or {} end
   local sCtx, sBan = ns.resaleCtx, ns.routeBan
   ns.resaleCtx, ns.routeBan = a.ctx, nil
+  if ns.BeginPriceMemo then ns.BeginPriceMemo() end
   local ok, res = pcall(function()
     local out = {}
     for _, om in ipairs(ns.ROUTES) do
@@ -1194,11 +1247,26 @@ function ns.NeedAlts(need)
     end
     return out
   end)
+  if ns.EndPriceMemo then ns.EndPriceMemo() end
   ns.resaleCtx, ns.routeBan = sCtx, sBan
   if not ok then error(res, 0) end
   need.alts, altArgsOf[need] = res, nil
   return res
 end
+
+-- Strip computed route comparisons before SavedVariables flush so they never bloat or freeze across reloads.
+ns.On("PLAYER_LOGOUT", function()
+  if not ComradeCraftDB then return end
+  for _, store in ipairs({ ComradeCraftDB.chars or {}, ComradeCraftDB.remote or {} }) do
+    for _, c in pairs(store) do
+      if type(c) == "table" and type(c.needs) == "table" then
+        for _, n in pairs(c.needs) do
+          if type(n) == "table" then n.alts = nil end
+        end
+      end
+    end
+  end
+end)
 
 -- Simple route: a recipe used for only a few points (in all) is left out when the route still
 -- reaches as far, with fewer steps, for at most SIMPLE_MERGE more (share of the cost, floor).
@@ -1272,20 +1340,19 @@ function ns.UpdateNeeds(c)
     if ns.ClearGiveCache then ns.ClearGiveCache() end
     return
   end
-  if not (c.professions and c.known) then return end
-  ns.calibrationMemo = {} -- skill-up calibration read once per pass (SkillLog)
-  ns.routeBan = nil -- never left over from an aborted pass
   local foundKey
   for key, ch in pairs(ns.AllChars and ns.AllChars() or {}) do
     if ch == c then foundKey = key break end
   end
-  local all = {}
-  for _, set in pairs(c.known) do
-    for spell in pairs(set) do all[spell] = true end
-  end
   local owned = {}
   for _, src in ipairs({ c.bags or {}, c.bank or {}, c.mail or {} }) do
     for item, n in pairs(src) do owned[item] = (owned[item] or 0) + n end
+  end
+  for item, rv in pairs(c.reserved or {}) do
+    local rq = type(rv) == "table" and (rv.qty or 0) or 0
+    if rq > 0 and owned[item] then
+      owned[item] = owned[item] > rq and (owned[item] - rq) or nil
+    end
   end
   -- Count active incoming peer mail (1h delay) as owned so nobody double-farms/double-mails.
   if foundKey and ns.InTransitFor then
@@ -1293,6 +1360,22 @@ function ns.UpdateNeeds(c)
     for _, tr in ipairs(tlist or {}) do
       owned[tr.item] = (owned[tr.item] or 0) + (tr.qty or 0)
     end
+  end
+  if not (c.professions and c.known) then
+    if ns.Wishlist and ns.Wishlist.InjectNeeds and foundKey then
+      ns.Wishlist.InjectNeeds(c, foundKey, owned)
+    end
+    if ns.ClearGiveCache then ns.ClearGiveCache() end
+    return
+  end
+  ns.calibrationMemo = {} -- skill-up calibration read once per pass (SkillLog)
+  cooldownMemo = {}
+  ns.routeBan = nil -- never left over from an aborted pass
+  if ns.BeginPriceMemo then ns.BeginPriceMemo() end
+  local ok, err = pcall(function()
+  local all = {}
+  for _, set in pairs(c.known) do
+    for spell in pairs(set) do all[spell] = true end
   end
   local baseStock = ns.GroupObjective() == "group" and ns.GroupStock(c) or nil
   local remOwned, remStock = {}, nil
@@ -1333,6 +1416,8 @@ function ns.UpdateNeeds(c)
     for spell, req in pairs(ns.AuctionRecipes(p.skillLine, target, known)) do
       if not learnable[spell] then learnable[spell] = req end
     end
+    local unprunedLearnable = {}
+    for s, rq in pairs(learnable) do unprunedLearnable[s] = rq end
     local mode = ns.RouteMode(c)
     ns.resaleCtx = ns.ResaleContext(c, foundKey, prevNeeds)
     local _, kReached, _, kInfo = ns.ComputeNeeds(p.rank, target, known, all, remOwned, nil, mode, remStock, breaks)
@@ -1373,7 +1458,7 @@ function ns.UpdateNeeds(c)
       return o
     end
     local altArgs = { rank = p.rank, target = target, known = known, all = all, owned = Copy(remOwned),
-      learnable = learnable, stock = Copy(remStock), breaks = breaks, ctx = ns.resaleCtx }
+      learnable = unprunedLearnable, stock = Copy(remStock), breaks = breaks, ctx = ns.resaleCtx }
     local alternatives = ns.QuestAlternatives(p, target, known, all, remOwned, learnable, mode, remStock, breaks,
       { reached = reached, cost = ns.RouteNetCost(gross, plan, all, mode) })
     local ahFallback = ns.AHFallbacks(p.rank, target, known, all, remOwned, learnable, mode, remStock, breaks,
@@ -1435,8 +1520,13 @@ function ns.UpdateNeeds(c)
     altArgsOf[c.needs[p.skillLine]] = altArgs
   end
   if ns.Wishlist and ns.Wishlist.InjectNeeds and foundKey then
-    ns.Wishlist.InjectNeeds(c, foundKey)
+    ns.Wishlist.InjectNeeds(c, foundKey, remOwned)
   end
+  end)
+  if ns.EndPriceMemo then ns.EndPriceMemo() end
   ns.calibrationMemo = nil
+  cooldownMemo = nil
+  ns.resaleCtx, ns.routeBan = nil, nil
   if ns.ClearGiveCache then ns.ClearGiveCache() end
+  if not ok then error(err, 0) end
 end
