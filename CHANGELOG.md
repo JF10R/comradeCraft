@@ -1,15 +1,18 @@
 # ComradeCraft
 
-## v0.5.1
+## v0.6.0
 
-A reliability release: a full code audit, with every finding fixed.
+A major reliability, data-integrity and performance release: a full codebase audit with an automatic graceful upgrade for existing users.
 
-### Safer Sharing
-- **Shared WoW Forever knowledge stays open to everyone, but can't be faked**: a new custom recipe or skill threshold from other players now changes your plans only once **2 different players** report the same thing (your own discoveries count right away). What you already received before this version stays valid. One player can no longer skew a drop rate on their own.
+### Automatic Upgrade & Safer Sharing
+- **Smooth upgrade from older versions**: on first login, ComradeCraft automatically cleans up old polluted name lookups, clears stale caches from excluded players, resets skewed skill-up calibration stats from capped crafts, and repairs offline character plans.
+- **WoW Forever full names & rolling upgrades**: friends upgrading at different times stay in sync. Accepting a renamed or newly surnamed character immediately reconnects sync, preserves reservations, in-transit items, targets, cooldowns and reputations when merging an older single-word entry, never confuses two characters who share a first name, and supports whispering two-word names from the Guild Directory.
+- **Shared WoW Forever knowledge stays open to everyone, but can't be faked**: a new custom recipe or skill threshold from other players now changes your plans only once **2 different players** report the same thing (your own discoveries count right away). What you already received before this version stays valid, and each threshold (yellow/grey) tracks its own provenance so forgetting a player removes only what they contributed. One player can no longer skew a drop rate on their own.
 - **Only players you added can send character data**: bags, recipes and needs from a player you haven't added are ignored. They still appear in `Requests and suggestions` so you can add them.
-- **Mesh sync keeps your guild up to date** (A meets B, later B meets C: C gets A's update), with new integrity checks: a character can't be taken over by another account, and dates in the future are refused.
+- **Soulbound & BoP protection**: soulbound items in your bags or bank (and uncached BoP items) are never broadcast as tradable group stock, and BoP items are kept out of shared group inventory and other players' loot-roll hints.
+- **Mesh sync keeps your guild up to date** (A meets B, later B meets C: C gets A's update), with integrity checks: a character can't be taken over by another account, dates in the future are refused, and unshared or renamed characters are never resurrected by another peer.
 - **Excluding a player now also removes your characters on their side**, and **Forget** also clears their shared WoW Forever data.
-- After a dungeon or raid, only the latest update is sent instead of a burst of outdated messages.
+- Lightweight updates now also sync level, spec, reputation and target changes over guild/group pulses without waiting for a bag change, and after a dungeon or raid only the latest update is sent instead of a burst of outdated messages.
 
 ### Leveling Plan & Goldmaking
 - **New route: Simplest**, next to Cheapest and Profitable. It costs a little more gold, and in exchange:
@@ -23,41 +26,48 @@ A reliability release: a full code audit, with every finding fixed.
   - Crafts are valued at what they **really sell for** (the lowest of the live price, TSM market value, the region's average sale and Auctionator), not at today's single overpriced listing. Buying still uses the live price.
   - The auction house absorbs only **your realm's share** of the region's sales over two days (three for stackables), fewer when many copies are already listed, and **at most 5 of the same gear piece**. The rest counts at the disenchant or merchant value.
   - Prices seen at a **neutral auction house** (Booty Bay, Gadgetzan, Everlook) no longer count as your market.
-  - Disenchanting for **your own enchanter**: the dust it still needs counts at what you would pay for it, extra dust at what it sells for.
+  - Disenchanting for **your own enchanter**: the dust it still needs counts at what you would pay for it, extra dust at what it sells for (and a maxed enchanter values dust at resale).
   - The **enchanter's shopping list** no longer includes the dust your other characters' plans will disenchant for it, and its plan says where it comes from (`Coming from disenchanting, not to buy: 15 Strange Dust (Vezareth)`).
   - With a known sales rate, a slow seller counts the deposits lost while you repost it (up to 5), a fast seller almost none.
-  - Group synergies suggest disenchanting only the crafts the plan doesn't sell at the auction house, across the whole plan (not just its first step).
+  - Group synergies suggest disenchanting only the crafts the plan doesn't sell at the auction house, across the whole plan (not just its first step), and skip BoP and cooldown recipes.
   - Each craft line now says exactly what its resale counts, e.g. `1 at the AH, Disenchant for your enchanting plan (25)`.
 - **Recipe not at the auction house?** Each "Buy recipe" step from the auction house now shows what the plan would use instead, and what it costs more (`Not listed? X instead (+12s)`). Click the step while the auction house is open to search for it: if nobody sells it, the plan drops it for a day and switches to the alternative by itself. Searches with a filter that could hide the pattern (usable only, a quality unticked...) never count as "not listed".
-- **Faster**: the other routes are only calculated when you look at the route comparison, so plans update with less work in the background.
-- **More accurate costs**: recipe prices are no longer inflated on yellow recipes, the budget counts recipes needed for intermediates, "Gold needed at the worst moment" is exact, and the cheapest recipe is used when several make the same item.
-- Quest alternatives now account for resale in the Profitable route.
-- In the **group** objective, two characters no longer count on the same spare stock of a third.
-- Items whose binding isn't known yet are no longer counted as sellable or tradable until the game loads them.
-- **Fixed**: the Goldmaking **Restock** button did nothing with Auctionator installed.
+- **More accurate costs, stocks & conversions**:
+  - Merchant-sold reagents always use their vendor price (never skewed by inflated AH listings).
+  - Recipe prices are no longer inflated on yellow recipes, the budget counts recipes needed for intermediates, "Gold needed at the worst moment" is exact, and the cheapest recipe is used when several make the same item.
+  - Reserved items are subtracted from available stock; bound items in your bank and items still in mail are excluded from bank transfer lists; leftover Lesser Essences and convertible essence surpluses in `Group plan` / `Farm` are never double-counted.
+  - Trainers are only marked as missing a recipe within the skill range you actually inspected, and vendor/trainer suggestions strictly respect your faction.
+  - Quest alternatives now account for resale in the Profitable route.
+  - In the **group** objective, two characters no longer count on the same spare stock of a third.
+  - Items whose binding isn't known yet are no longer counted as sellable or tradable until the game loads them.
+  - Crafts performed while already at your current profession cap no longer skew skill-up probability calibration.
+- **Goldmaking**: fixed the **Restock** button with Auctionator installed, restock now counts owned intermediates and essences, profitable recipes include sub-recipes cleanly, and deep craft-cost lookups never poison the price cache.
 
-### Panels
-- **Full names everywhere**: friends still on an older ComradeCraft show up as *Vezareth Ironcrest* instead of just *Vezareth* in lists, tooltips, requests and panels, and the mailbox fills in their full name. Names are learned as soon as the character is seen in your guild, friends list or group, or when a player you added sends you an update (a name already known is never replaced).
-- **Mailbox & Trade**: a stranger with the same first name as a friend (e.g. *Mirandaa Smith* vs *Mirandaa Jenkins*) is no longer mistaken for them.
-- **Merchant**: buy rows now say `Click: buy 5x (price)`, and a quick double click can no longer buy twice.
-- **Bank & Trade**: clicking a row now moves the full amount, across several stacks.
-- **Trade**: items count as delivered only when the trade actually completes.
+### Panels, Queue & Gear Upgrades
+- **Full names everywhere**: friends still on an older ComradeCraft show up as *Vezareth Ironcrest* instead of just *Vezareth* in lists, tooltips, requests, search and panels, and the mailbox fills in their full name. Names are learned from your group, guild, friends list or added peers — never polluted by typing or sending mail.
+- **Bank**: closing the bank window no longer wipes your saved bank inventory. Clicking a row or **Move/Withdraw all** smoothly paces multi-stack moves across frames and stops cleanly when your bags or bank are full. Soulbound bank stacks are tracked separately from unbound bag stacks.
+- **Mailbox & Trade**: a stranger with the same first name as a friend (e.g. *Mirandaa Smith* vs *Mirandaa Jenkins*) is no longer mistaken for them; sending with an empty recipient is safely ignored; Trade paces multi-stack placement cleanly and credits delivered items reliably when the trade completes.
+- **Merchant**: buy rows now say `Click: buy 5x (price)`, a quick double click can no longer buy twice, recipes already in your bags/bank/mailbox are skipped, gold and special currency costs are verified, and bulk buys are paced safely.
+- **Auction House & Trainer**: panels attach reliably even when Blizzard's UI loads on demand; the bargain reference price is no longer skewed by duplicate listings; Neutral AH and bid-only listings are handled cleanly; Auctionator shopping lists automatically disambiguate colliding alt names without changing single-character list names.
+- **Profession Step Panel & Craft Queue**: fixed a crash at skill rank caps when your target is higher; multi-yield sub-crafts now queue the right number of crafts (instead of item count); and the **Orders** queue subtracts bag stock across multiple pending requests.
+- **Gear Upgrades**: built-in gear scoring now properly counts Melee Attack Power and never recommends a statless higher-item-level piece over a statted piece (including 2H weapons vs main-hand + off-hand).
+- **Bag Badges & Disenchant**: bag badges skip combat updates until combat ends, avoid duplicate hooks with Bagnon/BagBrother/Baganator, and never flag bound items for others; chain-cast disenchants are captured accurately and a cancelled disenchant no longer records a wrong result.
 - Panel rows no longer flicker, and the tooltip always matches the row under your mouse.
-- **Auction House**: the bargain reference price is no longer skewed by the same listings counted several times.
-- **With ComradeGoblin installed**, gear upgrades (recipe tooltips, trainer, alerts, audit) use its gear score, so both addons agree. Without it, ComradeCraft keeps its own.
 
 ### Requests, Wishlist & Alerts
-- A craft request you removed no longer comes back from your mailbox. Open requests expire after 60 days. A cancel now wins over an accept sent at the same time.
-- **Wishlist** entries now share your stock: two entries no longer both say "ready" with mats for one.
+- A craft request you removed no longer comes back from your mailbox. Open requests expire after 60 days, same-second status updates apply cleanly, and a cancel wins over an accept sent at the same time.
+- **Wishlist** entries now share your stock with both each other and your leveling plans (two entries no longer both say "ready" with mats for one), work even before a profession window is scanned, and stay protected from `Surplus` when ready to craft.
 - An alt that never opened its profession window is no longer shown as not knowing a recipe.
-- One "Cooldown ready" alert per shared cooldown (e.g. Transmutes) instead of one per recipe.
+- One "Cooldown ready" alert per shared cooldown (e.g. Transmutes) instead of one per recipe, deduplicated upgrade alerts, consistent server-time cooldown display, and buyback alerts now account for stack size.
 - Expired mail is no longer counted as items you own.
 
-### Bug Fixes
-- Fixed a Lua error when a friend's data was malformed.
-- An error in one part of the addon no longer stops the others from updating.
-- Class colors are shown again in Quick add.
-- A cancelled Disenchant no longer records a wrong disenchant result.
+### Performance & Bug Fixes
+- **Faster & smoother**: other routes are only calculated when you open the route comparison; prices, cooldowns, Zone Radar scans, Farm spots and Audit pattern lookups are memoized/cached; Wishlist ready counts run in linear time; bank, trainer, AH and bag scans are debounced/incremental.
+- **UI Fixes**: fixed the **Budget (g)** box losing its value on Enter, fixed **What if I learned** so it can be toggled back off, fixed overlapping Request/Pin buttons and peer labels, fixed the Zone Radar alert toggle, and restored class colors in Quick add.
+- **Crash & Edge-Case Fixes**:
+  - Fixed Lua errors when opening Shopping with TSM on a Wishlist, clicking a TomTom waypoint for a zone-only vendor, hovering a missing recipe in tooltips, or reading malformed friend data.
+  - Stopped saving temporary Basic Campfires as permanent cooking stations.
+  - An error in one part of the addon no longer stops the others from updating.
 
 ## v0.5.0
 
