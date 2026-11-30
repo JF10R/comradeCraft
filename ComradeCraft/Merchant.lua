@@ -10,6 +10,27 @@ ns.Merchant = Merchant
 local PANEL_W, MAX_ROWS = 248, 8
 local isOpen = false
 
+local function MerchantItemDetails(i)
+  local price, stackSize, avail, hasExtendedCost
+  if C_MerchantFrame and C_MerchantFrame.GetItemInfo then
+    local info = C_MerchantFrame.GetItemInfo(i)
+    if info then
+      price = info.price
+      stackSize = info.stackCount
+      avail = info.numAvailable
+      hasExtendedCost = info.hasExtendedCost and true or false
+    end
+  elseif GetMerchantItemInfo then
+    local _, _, p, q, av, _, _, ext = GetMerchantItemInfo(i)
+    price, stackSize, avail, hasExtendedCost = p, q, av, ext and true or false
+  end
+  if not hasExtendedCost and GetMerchantItemCostInfo then
+    local costCount = GetMerchantItemCostInfo(i)
+    if costCount and costCount > 0 then hasExtendedCost = true end
+  end
+  return price, stackSize, avail, hasExtendedCost
+end
+
 -- Pure: missing vendor reagents of the current character that this merchant sells.
 -- Returns { { index, item, need, stackSize, price, cost }, ... }, totalCost.
 function Merchant.PlanItems()
@@ -31,15 +52,8 @@ function Merchant.PlanItems()
     local id = GetMerchantItemID(i)
     local need = id and not seen[id] and wanted[id]
     if need and need > 0 then
-      local price, stackSize, avail
-      if C_MerchantFrame and C_MerchantFrame.GetItemInfo then
-        local info = C_MerchantFrame.GetItemInfo(i)
-        if info then price, stackSize, avail = info.price, info.stackCount, info.numAvailable end
-      elseif GetMerchantItemInfo then
-        local _, _, p, q, av = GetMerchantItemInfo(i)
-        price, stackSize, avail = p, q, av
-      end
-      if price and price > 0 and (avail == nil or avail == -1 or avail > 0) then
+      local price, stackSize, avail, hasExtendedCost = MerchantItemDetails(i)
+      if not hasExtendedCost and price and price > 0 and (avail == nil or avail == -1 or avail > 0) then
         seen[id] = true
         stackSize = math.max(1, stackSize or 1)
         local buyQty = avail and avail > 0 and math.min(need, avail) or need
@@ -56,13 +70,13 @@ end
 
 -- Pure: skill-rank books (Expert Cookbook/First Aid/Fishing) and unknown vendor recipes on this
 -- merchant that you or a friend in your group still need (even if buried on Page 3!).
--- Returns { { index, item, price, canLearn, isRankBook, who = { shortName, ... } }, ... }.
+-- Returns { { index, item, price, canLearn, isRankBook, hasExtendedCost, who = { shortName, ... } }, ... }.
 function Merchant.RecipeItems()
   local out = {}
   if not (ComradeCraftDB and ComradeCraftDB.chars and GetMerchantNumItems and GetMerchantItemID
     and ns.Loot and ns.Loot.RecipeStatus) then return out end
   local meKey = ns.CharKey()
-  local seen = {}
+  local seen, bySpell = {}, {}
   for i = 1, GetMerchantNumItems() do
     local id = GetMerchantItemID(i)
     if id and not seen[id] then
@@ -78,18 +92,22 @@ function Merchant.RecipeItems()
           end
         end
         if #who > 0 then
-          local price, avail
-          if C_MerchantFrame and C_MerchantFrame.GetItemInfo then
-            local info = C_MerchantFrame.GetItemInfo(i)
-            if info then price, avail = info.price, info.numAvailable end
-          elseif GetMerchantItemInfo then
-            local _, _, p, _, av = GetMerchantItemInfo(i)
-            price, avail = p, av
-          end
+          local price, _, avail, hasExtendedCost = MerchantItemDetails(i)
           if avail == nil or avail == -1 or avail > 0 then
             seen[id] = true
-            out[#out + 1] = { index = i, item = id, price = price or 0, canLearn = canLearn,
-              forMe = forMe, isRankBook = st.isRankBook, who = who }
+            local entry = { index = i, item = id, price = price or 0, canLearn = canLearn,
+              forMe = forMe, isRankBook = st.isRankBook, hasExtendedCost = hasExtendedCost, who = who }
+            local prevIdx = st.spell and bySpell[st.spell]
+            if prevIdx then
+              local prev = out[prevIdx]
+              local preferNew = (prev.hasExtendedCost and not hasExtendedCost)
+                or (prev.hasExtendedCost == hasExtendedCost and (price or 0) > 0 and ((prev.price or 0) == 0 or (price or 0) < (prev.price or 0)))
+              if preferNew then out[prevIdx] = entry end
+            else
+              local idx = #out + 1
+              out[idx] = entry
+              if st.spell then bySpell[st.spell] = idx end
+            end
           end
         end
       end
@@ -141,14 +159,49 @@ local function GetSlotOverlay(btn)
   return ov
 end
 
-function Merchant.HighlightSlots()
+local panel, button, rows, dismissed = nil, nil, nil, false
+local Draw
+local inflight
+local buyGen = 0
+
+local function CurNeeds()
+  local c = ComradeCraftDB and ComradeCraftDB.chars and ComradeCraftDB.chars[ns.CharKey()]
+  return c and c.needs
+end
+
+local function ArmInflightTimeout(token)
+  if C_Timer and C_Timer.After then
+    C_Timer.After(1.5, function()
+      if inflight == token and not token.buying then
+        inflight = nil
+        Draw()
+      end
+    end)
+  end
+end
+
+local function StartBuy()
+  if inflight then return false end
+  if C_Timer and C_Timer.After then
+    local token = { buying = false }
+    inflight = token
+    ArmInflightTimeout(token)
+  end
+  return true
+end
+
+local function CancelBuyIfEmpty(bought)
+  if (bought or 0) <= 0 and inflight and not inflight.buying then
+    inflight = nil
+  end
+end
+
+local function ApplyHighlights(onMerchant, items, recipes)
   local perPage = MERCHANT_ITEMS_PER_PAGE or 10
-  local onMerchant = isOpen and MerchantFrame and (MerchantFrame.selectedTab == nil or MerchantFrame.selectedTab == 1)
-    and (not ns.PanelEnabled or ns.PanelEnabled("merchant"))
   local wantedRec, wantedMat = {}, {}
   if onMerchant then
-    for _, r in ipairs(Merchant.RecipeItems()) do wantedRec[r.item] = r end
-    for _, m in ipairs(Merchant.PlanItems()) do wantedMat[m.item] = true end
+    for _, r in ipairs(recipes or {}) do wantedRec[r.item] = r end
+    for _, m in ipairs(items or {}) do wantedMat[m.item] = true end
   end
   local page = (MerchantFrame and MerchantFrame.page) or 1
   for i = 1, perPage do
@@ -179,6 +232,17 @@ function Merchant.HighlightSlots()
         ov.tag:Hide()
       end
     end
+  end
+end
+
+function Merchant.HighlightSlots()
+  local onMerchant = isOpen and MerchantFrame
+    and (type(MerchantFrame.selectedTab) ~= "number" or MerchantFrame.selectedTab == 1)
+    and (not ns.PanelEnabled or ns.PanelEnabled("merchant"))
+  if onMerchant then
+    ApplyHighlights(true, Merchant.PlanItems(), Merchant.RecipeItems())
+  else
+    ApplyHighlights(false)
   end
 end
 
@@ -213,37 +277,83 @@ function Merchant.BuyAll()
     ns.Print(L["Not enough gold (%s needed)."]:format(ns.Money(total)))
     return 0
   end
-  local bought = 0
+  local steps = {}
   for _, it in ipairs(items) do
-    bought = bought + Merchant.BuyItem(it.index, it.need, it.stackSize)
+    local stackSize = math.max(1, tonumber(it.stackSize) or 1)
+    local maxStack = (GetMerchantItemMaxStack and GetMerchantItemMaxStack(it.index)) or 20
+    if maxStack < stackSize then maxStack = stackSize end
+    local maxChunk = math.max(stackSize, math.floor(maxStack / stackSize) * stackSize)
+    local left = math.ceil(math.max(1, tonumber(it.need) or 1) / stackSize) * stackSize
+    local price = it.price or 0
+    while left > 0 do
+      local chunk = math.min(left, maxChunk)
+      local stepCost = math.ceil(chunk / stackSize) * price
+      steps[#steps + 1] = { index = it.index, item = it.item, chunk = chunk, stackSize = stackSize, cost = stepCost }
+      left = left - chunk
+    end
   end
-  ns.Log(("merchant: bought %d plan reagents (%s)"):format(bought, ns.Money(total)))
+  if #steps == 0 then return 0 end
+
+  local bought, spent = 0, 0
+  local function ExecStep(step)
+    if not isOpen or not BuyMerchantItem then return false end
+    if GetMerchantItemID and step.item and GetMerchantItemID(step.index) ~= step.item then return false end
+    if GetMoney and step.cost and step.cost > 0 and GetMoney() < step.cost then
+      ns.Print(L["Not enough gold (%s needed)."]:format(ns.Money(step.cost)))
+      return false
+    end
+    if step.chunk <= step.stackSize then
+      BuyMerchantItem(step.index)
+    else
+      BuyMerchantItem(step.index, step.chunk)
+    end
+    bought = bought + step.chunk
+    spent = spent + (step.cost or 0)
+    return true
+  end
+
+  if not ExecStep(steps[1]) then return 0 end
+  if #steps == 1 then
+    ns.Log(("merchant: bought %d plan reagents (%s)"):format(bought, ns.Money(spent)))
+    return bought
+  end
+
+  if C_Timer and C_Timer.After then
+    local gen = buyGen
+    local token = inflight
+    if token then token.buying = true end
+    local idx = 2
+    local function RunNext()
+      if not isOpen or gen ~= buyGen or not BuyMerchantItem then
+        if token and inflight == token then token.buying = false end
+        return
+      end
+      local ok = ExecStep(steps[idx])
+      if ok and idx < #steps then
+        idx = idx + 1
+        C_Timer.After(0.08, RunNext)
+        return
+      end
+      if token and inflight == token then
+        token.buying = false
+        ArmInflightTimeout(token)
+      end
+      if bought > 0 then
+        ns.Log(("merchant: bought %d plan reagents (%s)"):format(bought, ns.Money(spent)))
+      end
+      Draw()
+    end
+    C_Timer.After(0.08, RunNext)
+  else
+    for idx = 2, #steps do
+      if not ExecStep(steps[idx]) then break end
+    end
+    ns.Log(("merchant: bought %d plan reagents (%s)"):format(bought, ns.Money(spent)))
+  end
   return bought
 end
 
 -- Panel docked to the right of MerchantFrame ----------------------------------------------
-
-local panel, button, rows, dismissed = nil, nil, nil, false
-local Draw
-
--- In-flight guard: after a buy, ignore buy clicks until needs were recomputed after the bag
--- update (UpdateNeeds replaces c.needs) or 1.5 s pass.
-local inflight
-local function CurNeeds()
-  local c = ComradeCraftDB and ComradeCraftDB.chars and ComradeCraftDB.chars[ns.CharKey()]
-  return c and c.needs
-end
-local function StartBuy()
-  if inflight then return false end
-  if C_Timer and C_Timer.After then
-    local token = {}
-    inflight = token
-    C_Timer.After(1.5, function()
-      if inflight == token then inflight = nil Draw() end
-    end)
-  end
-  return true
-end
 
 local function ItemInfo(id)
   local name = ns.ItemName and ns.ItemName(id)
@@ -275,7 +385,7 @@ local function CreateRow(parent)
     if self.itemID then
       GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
       GameTooltip:SetItemByID(self.itemID)
-      if self.buyIndex then
+      if self.buyIndex and not (self.buyExtendedCost and (self.buyCost or 0) == 0) then
         GameTooltip:AddLine(" ")
         GameTooltip:AddLine(L["Click: buy %dx (%s)"]:format(self.buyQty or 1, ns.Money(self.buyCost or 0)), 0.5, 0.8, 1)
       end
@@ -284,10 +394,19 @@ local function CreateRow(parent)
   end)
   b:SetScript("OnLeave", function() GameTooltip:Hide() end)
   b:SetScript("OnClick", function(self)
-    if self.buyIndex and Merchant.BuyItem and StartBuy() then
-      Merchant.BuyItem(self.buyIndex, self.buyQty or 1, self.buyStack or 1)
-      if C_Timer then C_Timer.After(0.3, Draw) else Draw() end
+    if not (self.buyIndex and Merchant.BuyItem) then return end
+    if inflight then return end
+    if not self.buyExtendedCost and self.buyCost and self.buyCost > 0 and GetMoney and GetMoney() < self.buyCost then
+      ns.Print(L["Not enough gold (%s needed)."]:format(ns.Money(self.buyCost)))
+      return
     end
+    if not StartBuy() then return end
+    local bought = Merchant.BuyItem(self.buyIndex, self.buyQty or 1, self.buyStack or 1)
+    if bought <= 0 then
+      CancelBuyIfEmpty(bought)
+      return
+    end
+    if C_Timer and C_Timer.After then C_Timer.After(0.3, Draw) else Draw() end
   end)
   return b
 end
@@ -320,19 +439,38 @@ local function CreatePanel()
   button:SetSize(PANEL_W - 20, 22)
   button:SetScript("OnClick", function()
     if not StartBuy() then return end
-    Merchant.BuyAll()
-    if C_Timer then C_Timer.After(0.4, Draw) else Draw() end
+    local bought = Merchant.BuyAll()
+    if bought <= 0 then
+      CancelBuyIfEmpty(bought)
+      return
+    end
+    if C_Timer and C_Timer.After then C_Timer.After(0.4, Draw) else Draw() end
   end)
   rows = {}
 end
 
 function Draw()
-  if inflight and inflight.bagNeeds and CurNeeds() ~= inflight.bagNeeds then inflight = nil end
-  Merchant.HighlightSlots()
-  if not panel then return end
-  if dismissed or not isOpen or (ns.PanelEnabled and not ns.PanelEnabled("merchant")) then panel:Hide() return end
+  if inflight and not inflight.buying and inflight.bagNeeds and CurNeeds() ~= inflight.bagNeeds then
+    inflight = nil
+  end
+  local enabled = isOpen and (not ns.PanelEnabled or ns.PanelEnabled("merchant"))
+  local onMerchant = enabled and MerchantFrame
+    and (type(MerchantFrame.selectedTab) ~= "number" or MerchantFrame.selectedTab == 1)
+  if not enabled then
+    ApplyHighlights(false)
+    if panel then panel:Hide() end
+    return
+  end
+  if dismissed then
+    Merchant.HighlightSlots()
+    if panel then panel:Hide() end
+    return
+  end
   local items, total = Merchant.PlanItems()
   local recipes = Merchant.RecipeItems()
+  ApplyHighlights(onMerchant, items, recipes)
+  if not panel then CreatePanel() end
+  if not panel then return end
   if #items == 0 and #recipes == 0 then panel:Hide() return end
   local y, idx = -34, 0 -- rows stay shown across redraws; the unused tail is hidden below
   -- Surface needed skill-rank books & vendor recipes first (even if hidden on Page 3!).
@@ -343,7 +481,8 @@ function Draw()
     if not r then r = CreateRow(panel) rows[idx] = r end
     local name, icon = ItemInfo(rc.item)
     local changed = r.itemID ~= rc.item or r.buyQty ~= 1 or r.buyCost ~= rc.price
-    r.itemID, r.buyIndex, r.buyQty, r.buyStack, r.buyCost = rc.item, rc.index, 1, 1, rc.price
+    r.itemID, r.buyIndex, r.buyQty, r.buyStack, r.buyCost, r.buyExtendedCost =
+      rc.item, rc.index, 1, 1, rc.price, rc.hasExtendedCost
     r:ClearAllPoints()
     r:SetPoint("TOPLEFT", 10, y)
     r.icon:SetTexture(icon)
@@ -362,7 +501,8 @@ function Draw()
     if not r then r = CreateRow(panel) rows[idx] = r end
     local name, icon = ItemInfo(it.item)
     local changed = r.itemID ~= it.item or r.buyQty ~= it.need or r.buyCost ~= it.cost
-    r.itemID, r.buyIndex, r.buyQty, r.buyStack, r.buyCost = it.item, it.index, it.need, it.stackSize or 1, it.cost
+    r.itemID, r.buyIndex, r.buyQty, r.buyStack, r.buyCost, r.buyExtendedCost =
+      it.item, it.index, it.need, it.stackSize or 1, it.cost, false
     r:ClearAllPoints()
     r:SetPoint("TOPLEFT", 10, y)
     r.icon:SetTexture(icon)
@@ -372,7 +512,7 @@ function Draw()
     if changed and GameTooltip and GameTooltip:IsOwned(r) then r:GetScript("OnEnter")(r) end
     y = y - 24
   end
-  for i = idx + 1, #rows do rows[i]:Hide() rows[i].itemID, rows[i].buyIndex = nil, nil end
+  for i = idx + 1, #rows do rows[i]:Hide() rows[i].itemID, rows[i].buyIndex, rows[i].buyExtendedCost = nil, nil, nil end
   if #items > 0 then
     button:ClearAllPoints()
     button:SetPoint("TOPLEFT", 10, y - 4)
@@ -397,6 +537,7 @@ end
 
 ns.On("MERCHANT_SHOW", function()
   isOpen, dismissed, inflight = true, false, nil
+  buyGen = buyGen + 1
   HookMerchantUI()
   CreatePanel()
   Merchant.UpdatePanel()
@@ -404,6 +545,7 @@ end)
 ns.On("MERCHANT_UPDATE", function() if isOpen then Draw() end end)
 ns.On("MERCHANT_CLOSED", function()
   isOpen, inflight = false, nil
+  buyGen = buyGen + 1
   if panel then panel:Hide() end
 end)
 ns.On("BAG_UPDATE_DELAYED", function()

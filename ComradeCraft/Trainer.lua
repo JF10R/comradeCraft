@@ -10,18 +10,53 @@ ns.Trainer = Trainer
 local PANEL_W, MAX_ROWS = 264, 8
 local isOpen = false
 
-local nameIndex
-local function SpellsByName(name)
-  if not nameIndex then
-    nameIndex = {}
-    for spell in pairs(ns.Recipes or {}) do
-      local n = ns.SpellName and ns.SpellName(spell)
-      if n and not n:find("^spell:") then
-        nameIndex[n] = nameIndex[n] or {}
-        nameIndex[n][#nameIndex[n] + 1] = spell
-      end
+local nameIndex, nameIndexSrc, nameIndexBuild, nameIndexGen, nameIndexCount, nameIndexUncached
+local recipesGen = 0
+if type(ns.InvalidateProducers) == "function" then
+  local origInvalidate = ns.InvalidateProducers
+  ns.InvalidateProducers = function(...)
+    recipesGen = recipesGen + 1
+    nameIndex = nil
+    return origInvalidate(...)
+  end
+end
+
+function Trainer.InvalidateNameIndex()
+  nameIndex = nil
+end
+
+local function CountRecipes(src)
+  local n = 0
+  if type(src) == "table" then
+    for _ in pairs(src) do n = n + 1 end
+  end
+  return n
+end
+
+local function EnsureNameIndex()
+  local src = ns.Recipes
+  local build = ns.RecipesBuild
+  local count = CountRecipes(src)
+  if nameIndex and nameIndexSrc == src and nameIndexBuild == build
+    and nameIndexGen == recipesGen and nameIndexCount == count then
+    return
+  end
+  nameIndex = {}
+  nameIndexSrc, nameIndexBuild, nameIndexGen, nameIndexCount = src, build, recipesGen, count
+  nameIndexUncached = false
+  for spell in pairs(src or {}) do
+    local n = ns.SpellName and ns.SpellName(spell)
+    if n and not n:find("^spell:") then
+      nameIndex[n] = nameIndex[n] or {}
+      nameIndex[n][#nameIndex[n] + 1] = spell
+    else
+      nameIndexUncached = true
     end
   end
+end
+
+local function SpellsByName(name)
+  if not nameIndex then EnsureNameIndex() end
   return nameIndex[name]
 end
 
@@ -49,6 +84,7 @@ function Trainer.Highlights()
     end
   end
 
+  EnsureNameIndex()
   local chars = ns.AllChars()
   local seen = {}
   for i = 1, GetNumTrainerServices() do
@@ -129,6 +165,23 @@ end
 -- Panel docked to the right of ClassTrainerFrame ------------------------------------------
 
 local panel, rows, dismissed = nil, nil, false
+local updatePending, updateGen = false, 0
+
+local function ScheduleUpdate(delay)
+  if not isOpen then return end
+  if not (C_Timer and C_Timer.After) then
+    Trainer.UpdatePanel()
+    return
+  end
+  if updatePending then return end
+  updatePending = true
+  local gen = updateGen
+  C_Timer.After(delay or 0.08, function()
+    if gen ~= updateGen then return end
+    updatePending = false
+    if isOpen then Trainer.UpdatePanel() end
+  end)
+end
 
 local function RowIcon(item, spell)
   if item and item ~= 0 then
@@ -172,7 +225,7 @@ local function CreateRow(parent)
     if self.serviceIdx and BuyTrainerService then
       local i = Trainer.ResolveService(self.serviceIdx, self.serviceName, self.serviceCost)
       if i then BuyTrainerService(i) end
-      if C_Timer then C_Timer.After(0.3, Trainer.UpdatePanel) else Trainer.UpdatePanel() end
+      ScheduleUpdate(0.15)
     end
   end)
   return b
@@ -207,8 +260,13 @@ local function CreatePanel()
 end
 
 function Trainer.UpdatePanel()
+  updatePending, updateGen = false, updateGen + 1
+  if dismissed or not isOpen or (ns.PanelEnabled and not ns.PanelEnabled("trainer")) then
+    if panel then panel:Hide() end
+    return
+  end
+  if not panel then CreatePanel() end
   if not panel then return end
-  if dismissed or not isOpen or (ns.PanelEnabled and not ns.PanelEnabled("trainer")) then panel:Hide() return end
   local items = Trainer.Highlights()
   if #items == 0 then panel:Hide() return end
   local y, count = -34, math.min(#items, MAX_ROWS) -- rows stay shown across redraws (no flicker)
@@ -236,11 +294,14 @@ end
 
 ns.On("TRAINER_SHOW", function()
   isOpen, dismissed = true, false
+  if nameIndexUncached then nameIndex = nil end
   CreatePanel()
-  if C_Timer then C_Timer.After(0.1, Trainer.UpdatePanel) else Trainer.UpdatePanel() end
+  ScheduleUpdate(0.1)
 end)
-ns.On("TRAINER_UPDATE", function() if isOpen then Trainer.UpdatePanel() end end)
+ns.On("TRAINER_UPDATE", function()
+  if isOpen then ScheduleUpdate(0.08) end
+end)
 ns.On("TRAINER_CLOSED", function()
-  isOpen = false
+  isOpen, updatePending, updateGen = false, false, updateGen + 1
   if panel then panel:Hide() end
 end)

@@ -96,17 +96,34 @@ local SEEN_TTL = 30 * 86400 -- ahSeen entries not refreshed for 30 days are drop
 local recorded = {} -- items already fed into ahSeen this AH visit (re-sorts re-send the same rows)
 
 local function RecordSeenPrice(itemID, price)
-  if not (ComradeCraftDB and itemID and itemID > 0 and price and price > 0) or recorded[itemID]
+  if not (ComradeCraftDB and itemID and itemID > 0 and price and price > 0)
     or ns.IsNeutralAH() then return end
-  recorded[itemID] = true
   ComradeCraftDB.ahSeen = ComradeCraftDB.ahSeen or {}
   local cur = ComradeCraftDB.ahSeen[itemID]
-  if type(cur) ~= "table" then
-    ComradeCraftDB.ahSeen[itemID] = { avg = price, n = 1, t = time() }
-  else
-    local n = math.min(20, (cur.n or 1) + 1)
-    cur.avg = math.floor(((cur.avg or price) * (n - 1) + price) / n + 0.5)
-    cur.n, cur.t = n, time()
+  local rec = recorded[itemID]
+  if not rec then
+    if type(cur) ~= "table" then
+      recorded[itemID] = { price = price, baseAvg = price, baseN = 0 }
+      ComradeCraftDB.ahSeen[itemID] = { avg = price, n = 1, t = time() }
+    else
+      local baseAvg = cur.avg or price
+      local baseN = cur.n or 1
+      recorded[itemID] = { price = price, baseAvg = baseAvg, baseN = baseN }
+      local n = math.min(20, baseN + 1)
+      cur.avg = math.floor((baseAvg * (n - 1) + price) / n + 0.5)
+      cur.n, cur.t = n, time()
+    end
+  elseif price < rec.price then
+    rec.price = price
+    if rec.baseN == 0 then
+      ComradeCraftDB.ahSeen[itemID] = { avg = price, n = 1, t = time() }
+    else
+      local n = math.min(20, rec.baseN + 1)
+      cur = type(cur) == "table" and cur or { avg = rec.baseAvg, n = n, t = time() }
+      cur.avg = math.floor((rec.baseAvg * (n - 1) + price) / n + 0.5)
+      cur.n, cur.t = n, time()
+      ComradeCraftDB.ahSeen[itemID] = cur
+    end
   end
 end
 
@@ -141,9 +158,27 @@ function AH.ObserveListing(itemID, unitPrice)
   end
 end
 
+local drawPending, drawGen = false, 0
+local function ScheduleDraw()
+  if not isOpen then return end
+  if not (C_Timer and C_Timer.After) then
+    Draw()
+    return
+  end
+  if drawPending then return end
+  drawPending = true
+  local gen = drawGen
+  C_Timer.After(0.08, function()
+    if gen ~= drawGen then return end
+    drawPending = false
+    if isOpen then Draw() end
+  end)
+end
+
 -- Pure: group-needed materials & unlearned BoE BiS patterns spotted at >= 20% below market.
 -- `patterns`: optional AH.BoEPatterns() result already built for this redraw.
 function AH.Bargains(patterns)
+  if not next(liveSeen) then return {} end
   local want = {}
   if ns.GroupPlan then
     for _, row in ipairs(ns.GroupPlan()) do
@@ -171,26 +206,42 @@ end
 -- `added`: AUCTION_HOUSE_BROWSE_RESULTS_ADDED payload, so pages aren't re-counted in ahSeen.
 local function ScanBrowseResults(added)
   if not isOpen then return end
-  local changed = false
+  local bestByItem = {}
   if C_AuctionHouse and C_AuctionHouse.GetBrowseResults then
     local ok, list = true, added
     if type(added) ~= "table" then ok, list = pcall(C_AuctionHouse.GetBrowseResults) end
+    local now = time()
+    local ahPrices = ComradeCraftDB and ComradeCraftDB.ahPrices
     for _, r in ipairs(ok and type(list) == "table" and list or {}) do
       local id = r.itemKey and r.itemKey.itemID
-      local price = r.minPrice
-      if id and price and price > 0 then AH.ObserveListing(id, price) changed = true end
+      local hasBuyout = r.buyoutAmount and r.buyoutAmount > 0
+      local price = hasBuyout and r.buyoutAmount or r.minPrice
+      if id and price and price > 0 then
+        local ap = ahPrices and ahPrices[id]
+        local skipBid = not hasBuyout and ap and ap.exact and (now - (ap.t or 0)) <= 60 and price < (ap.price or 0)
+        if not skipBid and (not bestByItem[id] or price < bestByItem[id]) then
+          bestByItem[id] = price
+        end
+      end
     end
   elseif GetNumAuctionItems and GetAuctionItemInfo then
     local n = GetNumAuctionItems("list") or 0
-    for i = 1, math.min(n, 50) do
-      local _, _, count, _, _, _, _, _, _, buyout, _, _, _, _, _, _, itemID = GetAuctionItemInfo("list", i)
-      if itemID and buyout and buyout > 0 then
-        AH.ObserveListing(itemID, math.floor(buyout / math.max(1, count or 1)))
-        changed = true
+    for i = 1, math.min(n, 200) do
+      local _, _, count, _, _, _, _, _, _, buyout, _, _, _, _, _, saleStatus, itemID = GetAuctionItemInfo("list", i)
+      if itemID and saleStatus ~= 1 and buyout and buyout > 0 then
+        local unit = math.floor(buyout / math.max(1, count or 1))
+        if unit > 0 and (not bestByItem[itemID] or unit < bestByItem[itemID]) then
+          bestByItem[itemID] = unit
+        end
       end
     end
   end
-  if changed then Draw() end
+  local changed = false
+  for id, price in pairs(bestByItem) do
+    AH.ObserveListing(id, price)
+    changed = true
+  end
+  if changed then ScheduleDraw() end
 end
 
 -- Searches `itemID` directly in the open Auction House (Blizzard Buy tab, Auctionator Shopping,
@@ -277,15 +328,41 @@ function AH.PriceNext()
   return true
 end
 
--- Search result (after Scan.lua recorded it): redraw; queue empty -> refresh the plans once.
-local function OnSearchResult()
+-- Search result (after Scan.lua recorded it): feed exact buyouts, redraw; queue empty -> refresh once.
+local function OnSearchResult(arg1)
   if not isOpen then return end
+  if type(arg1) == "number" and C_AuctionHouse and C_AuctionHouse.GetCommoditySearchResultInfo then
+    local ok, r = pcall(C_AuctionHouse.GetCommoditySearchResultInfo, arg1, 1)
+    if ok and type(r) == "table" and type(r.unitPrice) == "number" and r.unitPrice > 0 then
+      AH.ObserveListing(arg1, r.unitPrice)
+    end
+  elseif type(arg1) == "table" and arg1.itemID and C_AuctionHouse
+    and C_AuctionHouse.GetNumItemSearchResults and C_AuctionHouse.GetItemSearchResultInfo then
+    local okN, n = pcall(C_AuctionHouse.GetNumItemSearchResults, arg1)
+    local best
+    for i = 1, (okN and type(n) == "number") and math.min(n, 200) or 0 do
+      local ok, r = pcall(C_AuctionHouse.GetItemSearchResultInfo, arg1, i)
+      local b = ok and type(r) == "table" and r.buyoutAmount
+      if type(b) == "number" and b > 0 then
+        local unit = math.floor(b / math.max(1, r.quantity or 1))
+        if unit > 0 and (not best or unit < best) then best = unit end
+      end
+    end
+    if best then
+      if liveSeen[arg1.itemID] and best > liveSeen[arg1.itemID].price then
+        liveSeen[arg1.itemID] = nil
+      end
+      AH.ObserveListing(arg1.itemID, best)
+    else
+      liveSeen[arg1.itemID] = nil
+    end
+  end
   if priceStepping and #AH.PriceQueue() == 0 then
     priceStepping = false
     ns.DetectPriceSource()
     ns.RequestRefresh()
   end
-  Draw()
+  ScheduleDraw()
 end
 
 local panel, rows, dismissed = nil, nil, false
@@ -332,7 +409,8 @@ local function CreateRow(parent)
     if not self.itemID then return end
     if IsShiftKeyDown and IsShiftKeyDown() then
       local get = (C_Item and C_Item.GetItemInfo) or GetItemInfo
-      local name, link = get and get(self.itemID)
+      local name, link
+      if get then name, link = get(self.itemID) end
       if link and HandleModifiedItemClick and HandleModifiedItemClick(link) then return end
       if link and ChatEdit_InsertLink and ChatEdit_InsertLink(link) then return end
       if name then
@@ -407,8 +485,13 @@ end
 local panelItems = {} -- items on the panel rows: only their info loads trigger a redraw
 local patIds -- PatternIds() cache: bag/browse redraws reuse it, AH.UpdatePanel (Core refresh) drops it
 function Draw()
+  drawPending, drawGen = false, drawGen + 1
+  if dismissed or not isOpen or (ns.PanelEnabled and not ns.PanelEnabled("ah")) then
+    if panel then panel:Hide() end
+    return
+  end
+  if not panel then CreatePanel() end
   if not panel then return end
-  if dismissed or not isOpen or (ns.PanelEnabled and not ns.PanelEnabled("ah")) then panel:Hide() return end
   local items, total = AH.Items()
   patIds = patIds or PatternIds()
   local patterns = AH.BoEPatterns(patIds)
@@ -505,9 +588,14 @@ ns.On("AUCTION_HOUSE_SHOW", function()
   PruneSeen()
   CreatePanel()
   AH.UpdatePanel()
+  if not panel and C_Timer and C_Timer.After then
+    C_Timer.After(0.1, function()
+      if isOpen and not panel then Draw() end
+    end)
+  end
 end)
 ns.On("AUCTION_HOUSE_CLOSED", function()
-  isOpen = false
+  isOpen, drawPending, drawGen = false, false, drawGen + 1
   liveSeen, priceTried, priceStepping, recorded, patIds = {}, {}, false, {}, nil
   if panel then panel:Hide() end
 end)
@@ -516,7 +604,7 @@ ns.On("ITEM_SEARCH_RESULTS_UPDATED", OnSearchResult)
 ns.On("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", ScanBrowseResults)
 ns.On("AUCTION_HOUSE_BROWSE_RESULTS_ADDED", ScanBrowseResults)
 ns.On("AUCTION_ITEM_LIST_UPDATE", ScanBrowseResults)
-ns.On("BAG_UPDATE_DELAYED", function() if isOpen then Draw() end end)
+ns.On("BAG_UPDATE_DELAYED", function() if isOpen then ScheduleDraw() end end)
 local infoRefreshPending = false
 ns.On("GET_ITEM_INFO_RECEIVED", function(itemID)
   if not isOpen or infoRefreshPending or not panelItems[itemID] then return end
@@ -524,10 +612,10 @@ ns.On("GET_ITEM_INFO_RECEIVED", function(itemID)
   if C_Timer and C_Timer.After then
     C_Timer.After(0.15, function()
       infoRefreshPending = false
-      if isOpen then AH.UpdatePanel() end
+      if isOpen then Draw() end
     end)
   else
     infoRefreshPending = false
-    AH.UpdatePanel()
+    Draw()
   end
 end)

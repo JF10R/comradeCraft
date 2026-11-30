@@ -9,9 +9,10 @@ ns.Trade = Trade
 
 local PANEL_W, MAX_ROWS, MAX_SLOTS = 248, 6, 6
 local isOpen, dismissed, partnerKey = false, false, nil
-local tradeSnap, bothAccepted, castDuringTrade = nil, false, {}
-local pendingCredit, completeSeen = nil, false -- credit sent items only once the trade completed
+local tradeSnap, bothAccepted, wasBothAccepted, castDuringTrade = nil, false, false, {}
+local pendingCredit, completeSeen, cancelSeen = nil, false, false -- credit sent items only once the trade completed
 local STEP_DELAY = 0.25 -- seconds between placements, so the bag slot locks
+local allocatedSlots = {} -- trade slots clicked in-flight before TRADE_PLAYER_ITEM_CHANGED confirms
 
 local function NotifyBags()
   if ns.Bags and ns.Bags.Refresh then ns.Bags.Refresh() end
@@ -22,7 +23,8 @@ function Trade.CurrentRecipient() return isOpen and partnerKey or nil end
 
 local function ItemInfo(id)
   local get = (C_Item and C_Item.GetItemInfo) or GetItemInfo
-  local name, link = get and get(id)
+  local name, link
+  if get then name, link = get(id) end
   if not name and ns.ItemName then name = ns.ItemName(id) end
   local icon = (C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(id))
     or (GetItemIcon and GetItemIcon(id)) or 134400
@@ -57,9 +59,30 @@ function Trade.EnchantRequestsFor(toKey)
   return out
 end
 
+local function HasLockedInBags(item)
+  if not (C_Container and C_Container.GetContainerItemInfo) then return false end
+  local lastBag = (NUM_BAG_SLOTS or 4) + ((NUM_REAGENTBAG_SLOTS and NUM_REAGENTBAG_SLOTS > 0) and 1 or 0)
+  for bag = 0, lastBag do
+    for slot = 1, C_Container.GetContainerNumSlots(bag) or 0 do
+      local info = C_Container.GetContainerItemInfo(bag, slot)
+      if info and info.itemID == item and info.isLocked then return true end
+    end
+  end
+  return false
+end
+
+local function SlotOccupiedAPI(i)
+  if GetTradePlayerItemLink and GetTradePlayerItemLink(i) then return true end
+  if GetTradePlayerItemInfo then
+    local name, tex, count = GetTradePlayerItemInfo(i)
+    if name or tex or (count and count > 0) then return true end
+  end
+  return false
+end
+
 local function FreeTradeSlot()
   for i = 1, MAX_SLOTS do
-    if not (GetTradePlayerItemInfo and GetTradePlayerItemInfo(i)) then return i end
+    if not allocatedSlots[i] and not SlotOccupiedAPI(i) then return i end
   end
 end
 
@@ -75,6 +98,7 @@ local function Step()
     ns.Print(L["Trade window is full (%d slots)."]:format(MAX_SLOTS))
     return ResetQueue()
   end
+  if CursorHasItem and CursorHasItem() then return ResetQueue() end
   local bag, slot, stack = FindInBags(job.item)
   if bag then
     local take = math.min(job.n, stack)
@@ -84,19 +108,53 @@ local function Step()
       C_Container.PickupContainerItem(bag, slot)
     end
     if ClickTradeButton then ClickTradeButton(slotIdx) end
-    if CursorHasItem and CursorHasItem() and ClearCursor then ClearCursor() end
-    job.n = job.n - take
+    if CursorHasItem and CursorHasItem() then
+      if ClearCursor then ClearCursor() end
+      table.remove(queue, 1)
+    else
+      allocatedSlots[slotIdx] = { seen = SlotOccupiedAPI(slotIdx) }
+      job.n = job.n - take
+      job.retries = nil
+    end
+  elseif HasLockedInBags(job.item) and (job.retries or 0) < 5 then
+    job.retries = (job.retries or 0) + 1
+    if C_Timer and C_Timer.After then
+      C_Timer.After(STEP_DELAY, Step)
+      return
+    else
+      table.remove(queue, 1)
+    end
+  else
+    table.remove(queue, 1)
   end
-  if not bag or job.n <= 0 then table.remove(queue, 1) end
+  if bag and job.n <= 0 then table.remove(queue, 1) end
   if #queue == 0 then return ResetQueue() end
   if C_Timer and C_Timer.After then C_Timer.After(STEP_DELAY, Step) else ResetQueue() end
 end
 
+local function EnqueueItem(item, n)
+  if not isOpen or (InCombatLockdown and InCombatLockdown()) or not (n and n > 0) then return false end
+  if not FreeTradeSlot() then
+    ns.Print(L["Trade window is full (%d slots)."]:format(MAX_SLOTS))
+    return false
+  end
+  for _, job in ipairs(queue) do
+    if job.item == item then
+      local want = job.want or job.n
+      if n > want then
+        job.n = job.n + (n - want)
+        job.want = n
+      end
+      return true
+    end
+  end
+  queue[#queue + 1] = { item = item, n = n, want = n }
+  return true
+end
+
 -- Queues `n` of `item` (several bag stacks if needed) for the trade window. Never accepts trade.
 function Trade.PlaceItem(item, n)
-  if not isOpen or (InCombatLockdown and InCombatLockdown()) or not (n and n > 0) then return false end
-  for _, job in ipairs(queue) do if job.item == item then return true end end -- already queued
-  queue[#queue + 1] = { item = item, n = n }
+  if not EnqueueItem(item, n) then return false end
   if not running then
     running = true
     Step()
@@ -106,8 +164,24 @@ end
 
 function Trade.PlaceAll()
   if not (isOpen and partnerKey and ns.Mail) then return end
+  local totals, order = {}, {}
   for _, it in ipairs(ns.Mail.ItemsFor(partnerKey)) do
-    if (it.inBags or 0) > 0 then Trade.PlaceItem(it.item, it.inBags) end
+    local n = it.inBags or 0
+    if n > 0 then
+      if not totals[it.item] then
+        totals[it.item] = 0
+        order[#order + 1] = it.item
+      end
+      totals[it.item] = totals[it.item] + n
+    end
+  end
+  local added = false
+  for _, item in ipairs(order) do
+    if EnqueueItem(item, totals[item]) then added = true end
+  end
+  if added and not running then
+    running = true
+    Step()
   end
 end
 
@@ -306,16 +380,32 @@ local function SnapshotTradeItems()
     local link = GetTradePlayerItemLink and GetTradePlayerItemLink(i)
     local id = link and tonumber(link:match("item:(%d+)"))
     if id then
-      local _, _, count = GetTradePlayerItemInfo and GetTradePlayerItemInfo(i)
+      local count
+      if GetTradePlayerItemInfo then
+        local _, _, c = GetTradePlayerItemInfo(i)
+        count = c
+      end
       items[id] = (items[id] or 0) + (count or 1)
     end
   end
   tradeSnap = next(items) and items or nil
 end
 
+local function Accepted(v)
+  return v == 1 or v == true
+end
+
+local function AnyTradeSlotNonEmpty()
+  for i = 1, MAX_SLOTS do
+    if SlotOccupiedAPI(i) then return true end
+  end
+  return false
+end
+
 ns.On("TRADE_SHOW", function()
-  isOpen, dismissed, tradeSnap, bothAccepted, castDuringTrade = true, false, nil, false, {}
-  pendingCredit, completeSeen = nil, false
+  isOpen, dismissed, tradeSnap, bothAccepted, wasBothAccepted, castDuringTrade = true, false, nil, false, false, {}
+  pendingCredit, completeSeen, cancelSeen = nil, false, false
+  allocatedSlots = {}
   ResetQueue()
   local name = ns.UnitFullName and ns.UnitFullName("NPC") or (UnitName and UnitName("NPC"))
   if name and (issecretvalue and issecretvalue(name)) then name = nil end
@@ -327,12 +417,43 @@ end)
 ns.On("UNIT_SPELLCAST_SUCCEEDED", function(unit, _, spellID)
   if isOpen and unit == "player" and spellID then castDuringTrade[spellID] = true end
 end)
-ns.On("TRADE_PLAYER_ITEM_CHANGED", function() if isOpen then SnapshotTradeItems() end end)
+ns.On("TRADE_PLAYER_ITEM_CHANGED", function(slot)
+  if not isOpen then return end
+  if type(slot) == "number" then
+    if allocatedSlots[slot] then
+      if SlotOccupiedAPI(slot) then allocatedSlots[slot].seen = true
+      elseif allocatedSlots[slot].seen then allocatedSlots[slot] = nil end
+    end
+  else
+    for i = 1, MAX_SLOTS do
+      if allocatedSlots[i] then
+        if SlotOccupiedAPI(i) then allocatedSlots[i].seen = true
+        elseif allocatedSlots[i].seen then allocatedSlots[i] = nil end
+      end
+    end
+  end
+  local slotCleared = (type(slot) == "number" and not SlotOccupiedAPI(slot)) or not AnyTradeSlotNonEmpty()
+  if not ((completeSeen or wasBothAccepted) and slotCleared) then
+    SnapshotTradeItems()
+    wasBothAccepted = false
+  end
+end)
+ns.On("TRADE_TARGET_ITEM_CHANGED", function()
+  if isOpen and not completeSeen then wasBothAccepted = false end
+end)
 ns.On("TRADE_ACCEPT_UPDATE", function(playerAccepted, targetAccepted)
   if isOpen then
-    SnapshotTradeItems()
-    bothAccepted = (playerAccepted == 1 and targetAccepted == 1)
+    if Accepted(playerAccepted) or Accepted(targetAccepted) or AnyTradeSlotNonEmpty() then
+      SnapshotTradeItems()
+    end
+    bothAccepted = Accepted(playerAccepted) and Accepted(targetAccepted)
+    if bothAccepted then wasBothAccepted = true end
   end
+end)
+ns.On("TRADE_REQUEST_CANCEL", function()
+  cancelSeen = true
+  pendingCredit = nil
+  completeSeen = false
 end)
 local function Credit(rec)
   if rec.snap and ns.Requests.OnItemSent then
@@ -349,24 +470,38 @@ end
 -- Both accepting is not completion (full bags, Escape): wait for ERR_TRADE_COMPLETE, which may
 -- arrive before or after TRADE_CLOSED. Without that global string, credit on close as before.
 ns.On("TRADE_CLOSED", function()
-  if partnerKey and ns.Requests then
+  if partnerKey and ns.Requests and not cancelSeen then
     local rec = { partner = partnerKey, snap = tradeSnap, casts = castDuringTrade }
-    if completeSeen or (bothAccepted and not ERR_TRADE_COMPLETE) then Credit(rec)
-    elseif bothAccepted then pendingCredit = rec end
+    if completeSeen or ((bothAccepted or wasBothAccepted) and not ERR_TRADE_COMPLETE and not LE_GAME_ERR_TRADE_COMPLETE) then
+      Credit(rec)
+    elseif (ERR_TRADE_COMPLETE or LE_GAME_ERR_TRADE_COMPLETE) and (rec.snap or next(rec.casts)) then
+      pendingCredit = rec
+    end
   end
-  isOpen, partnerKey, tradeSnap, bothAccepted, castDuringTrade = false, nil, nil, false, {}
-  completeSeen = false
+  isOpen, partnerKey, tradeSnap, bothAccepted, wasBothAccepted, castDuringTrade = false, nil, nil, false, false, {}
+  completeSeen, cancelSeen = false, false
+  allocatedSlots = {}
   ResetQueue()
   if panel then panel:Hide() end
   NotifyBags()
 end)
 ns.On("UI_INFO_MESSAGE", function(a, b)
-  if not ERR_TRADE_COMPLETE or (a ~= ERR_TRADE_COMPLETE and b ~= ERR_TRADE_COMPLETE) then return end
+  local isCancel = (ERR_TRADE_CANCELLED and (a == ERR_TRADE_CANCELLED or b == ERR_TRADE_CANCELLED))
+    or (LE_GAME_ERR_TRADE_CANCELLED and a == LE_GAME_ERR_TRADE_CANCELLED)
+  if isCancel then
+    cancelSeen = true
+    pendingCredit = nil
+    completeSeen = false
+    return
+  end
+  local isComplete = (LE_GAME_ERR_TRADE_COMPLETE and a == LE_GAME_ERR_TRADE_COMPLETE)
+    or (ERR_TRADE_COMPLETE and (a == ERR_TRADE_COMPLETE or b == ERR_TRADE_COMPLETE))
+  if not isComplete then return end
   if pendingCredit then
     local rec = pendingCredit
     pendingCredit = nil
     Credit(rec)
-  elseif isOpen then
+  elseif isOpen and not cancelSeen then
     completeSeen = true
   end
 end)

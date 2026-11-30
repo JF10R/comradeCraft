@@ -36,6 +36,9 @@ function Bank.Items()
   local c = ComradeCraftDB.chars[me]
   if not (c and c.bank) then return out end
   local bank, bags = c.bank, c.bags or {}
+  local remBank, remBags = {}, {}
+  for k, v in pairs(bank) do if v and v > 0 then remBank[k] = v end end
+  for k, v in pairs(bags) do if v and v > 0 then remBags[k] = v end end
   local byItem = {}
   local function Add(item, qty, reason, prio, to)
     local avail = bank[item] or 0
@@ -51,98 +54,124 @@ function Bank.Items()
     e.n = math.min(avail, e.n + qty)
   end
 
+  local function TakeFromStock(item, want, reason, prio, to, recordAdd)
+    if not item or not want or want <= 0 then return 0 end
+    local claimed = 0
+    local bTake = math.min(remBags[item] or 0, want)
+    if bTake > 0 then
+      remBags[item] = remBags[item] - bTake
+      want = want - bTake
+      claimed = claimed + bTake
+    end
+    local t = ns.ITEM_TRANSFORMS and ns.ITEM_TRANSFORMS[item]
+    if want > 0 and t and (remBags[t.other] or 0) > 0 then
+      local pBags = remBags[t.other]
+      local convAvail = t.isSmall and (pBags * t.ratio) or math.floor(pBags / t.ratio)
+      local convTake = math.min(want, convAvail)
+      if convTake > 0 then
+        local pUsed = t.isSmall and math.ceil(convTake / t.ratio) or (convTake * t.ratio)
+        remBags[t.other] = math.max(0, pBags - pUsed)
+        want = want - convTake
+        claimed = claimed + convTake
+      end
+    end
+    if want > 0 and (remBank[item] or 0) > 0 then
+      local take = math.min(remBank[item], want)
+      remBank[item] = remBank[item] - take
+      want = want - take
+      claimed = claimed + take
+      if recordAdd ~= false then Add(item, take, reason, prio, to) end
+    end
+    if want > 0 and t and (remBank[t.other] or 0) > 0 then
+      local pBank = remBank[t.other]
+      local convAvail = t.isSmall and (pBank * t.ratio) or math.floor(pBank / t.ratio)
+      local convTake = math.min(want, convAvail)
+      if convTake > 0 then
+        local wantP = t.isSmall and math.ceil(convTake / t.ratio) or (convTake * t.ratio)
+        remBank[t.other] = math.max(0, pBank - wantP)
+        claimed = claimed + convTake
+        if recordAdd ~= false then Add(t.other, wantP, reason, prio, to) end
+      end
+    end
+    return claimed
+  end
+
   -- 1. Own Wishlist (line 0) and active step-1 profession needs not yet in bags.
-  for line, need in pairs(c.needs or {}) do
-    for item, gross in pairs(need.gross or {}) do
+  local needLines = {}
+  for line in pairs(c.needs or {}) do needLines[#needLines + 1] = line end
+  table.sort(needLines, function(a, b)
+    if (a == 0) ~= (b == 0) then return a == 0 end
+    return tostring(a) < tostring(b)
+  end)
+  for _, line in ipairs(needLines) do
+    local need = c.needs[line]
+    local itemIds = {}
+    for item in pairs(need.gross or {}) do itemIds[#itemIds + 1] = item end
+    table.sort(itemIds)
+    for _, item in ipairs(itemIds) do
+      local gross = need.gross[item]
       local urgent = line == 0 or (need.when and need.when[item] == 1)
       if urgent and gross > 0 then
-        local inBags = bags[item] or 0
-        local t = ns.ITEM_TRANSFORMS and ns.ITEM_TRANSFORMS[item]
-        if t then
-          local pBags = bags[t.other] or 0
-          inBags = inBags + (t.isSmall and (pBags * t.ratio) or math.floor(pBags / t.ratio))
-        end
-        local miss = gross - inBags
-        if miss > 0 then
-          local reason = line == 0 and L["Wishlist"] or L["For your plan"]
-          if (bank[item] or 0) > 0 then
-            local take = math.min(bank[item], miss)
-            Add(item, take, reason, line == 0 and 1 or 2)
-            miss = miss - take
-          end
-          if miss > 0 and t and (bank[t.other] or 0) > 0 then
-            local wantP = t.isSmall and math.ceil(miss / t.ratio) or (miss * t.ratio)
-            Add(t.other, wantP, reason, line == 0 and 1 or 2)
-          end
-        end
+        local reason = line == 0 and L["Wishlist"] or L["For your plan"]
+        TakeFromStock(item, gross, reason, line == 0 and 1 or 2, nil, true)
       end
     end
   end
 
-  -- 2. Group sends currently stored in bank (mirrors GiveList bank-only / split items).
-  for _, g in ipairs(ns.GiveList and ns.GiveList(me) or {}) do
-    if (g.inBank or 0) > 0 then
-      local who = ns.DisplayName(g.to)
-      Add(g.item, g.inBank, L["To send to %s"]:format(who), 3, g.to)
-    end
-  end
-
-  -- 3. Accepted/crafting incoming requests: finished output OR crafting reagents stored in bank.
-  for _, r in pairs(ComradeCraftDB.requests or {}) do
+  -- 2. Accepted/crafting incoming requests: finished output OR crafting reagents stored in bank.
+  local reqIds = {}
+  for id in pairs(ComradeCraftDB.requests or {}) do reqIds[#reqIds + 1] = id end
+  table.sort(reqIds, function(a, b) return tostring(a) < tostring(b) end)
+  for _, id in ipairs(reqIds) do
+    local r = ComradeCraftDB.requests[id]
     if (r.status == "accepted" or r.status == "crafting") and r.to == me and ns.Requests and ns.Requests.Role(r) == "crafter" then
       local dest = ns.Requests.Recipient and ns.Requests.Recipient(r) or r.from
       local who = ns.DisplayName(dest)
-      if r.item and r.item ~= 0 and (bank[r.item] or 0) > 0 then
-        local mult = (r.spell and r.spell > 0 and ns.Recipes[r.spell] and ns.Recipes[r.spell][6]) or 1
-        local need = r.qty * math.max(1, mult)
-        local miss = math.max(0, need - (bags[r.item] or 0))
-        if miss > 0 then
-          Add(r.item, miss, L["To send to %s"]:format(who), 1, dest)
-        end
+      local mult = math.max(1, (r.spell and r.spell > 0 and ns.Recipes and ns.Recipes[r.spell] and ns.Recipes[r.spell][6]) or 1)
+      local claimedOut = 0
+      if r.item and r.item ~= 0 then
+        local need = math.max(0, (r.qty or 1) * mult - (r.sentQty or 0))
+        claimedOut = TakeFromStock(r.item, need, L["To send to %s"]:format(who), 1, dest, true)
       end
       -- Also withdraw missing crafting reagents for this request if stored in our bank.
       if r.spell and r.spell > 0 and ns.Recipes and ns.Recipes[r.spell] then
-        local mult = math.max(1, ns.Recipes[r.spell][6] or 1)
-        local alreadyCrafted = r.item and r.item ~= 0 and ((bags[r.item] or 0) + (bank[r.item] or 0)) or 0
+        local alreadyCrafted = (r.sentQty or 0) + claimedOut
         local remCrafts = math.max(0, (r.qty or 1) - math.floor(alreadyCrafted / mult))
         if remCrafts > 0 then
           local reag = ns.Recipes[r.spell][7] or {}
           local reason = L["Craft request (%s)"]:format(who)
           for i = 1, #reag, 2 do
             local item, req = reag[i], reag[i + 1] * remCrafts
-            local inBags = bags[item] or 0
-            local t = ns.ITEM_TRANSFORMS and ns.ITEM_TRANSFORMS[item]
-            if t then
-              local pBags = bags[t.other] or 0
-              inBags = inBags + (t.isSmall and (pBags * t.ratio) or math.floor(pBags / t.ratio))
-            end
-            local miss = req - inBags
-            if miss > 0 then
-              if (bank[item] or 0) > 0 then
-                local take = math.min(bank[item], miss)
-                Add(item, take, reason, 1, dest)
-                miss = miss - take
-              end
-              if miss > 0 and t and (bank[t.other] or 0) > 0 then
-                local wantP = t.isSmall and math.ceil(miss / t.ratio) or (miss * t.ratio)
-                Add(t.other, wantP, reason, 1, dest)
-              end
-            end
+            TakeFromStock(item, req, reason, 1, dest, true)
           end
         end
       end
     end
   end
 
-  -- 4. Manually reserved items ("for Mirandaa") currently stored in bank.
-  for item, rv in pairs(c.reserved or {}) do
+  -- 3. Manually reserved items ("for Mirandaa") currently stored in bank.
+  local resItems = {}
+  for item in pairs(c.reserved or {}) do resItems[#resItems + 1] = item end
+  table.sort(resItems)
+  for _, item in ipairs(resItems) do
+    local rv = c.reserved[item]
     local totalBank = bank[item] or 0
     if totalBank > 0 and rv and rv.to then
-      local want = math.max(0, (rv.qty or totalBank) - (bags[item] or 0))
+      local want = rv.qty or ((remBags[item] or 0) + (remBank[item] or 0))
       if want > 0 then
         local who = ns.DisplayName(rv.to)
-        Add(item, want, "|cffc080ff" .. L["Reserved for %s"]:format(who) .. "|r", 1, rv.to)
+        TakeFromStock(item, want, "|cffc080ff" .. L["Reserved for %s"]:format(who) .. "|r", 1, rv.to, true)
       end
+    end
+  end
+
+  -- 4. Group sends currently stored in bank (mirrors GiveList bank-only / split items).
+  for _, g in ipairs(ns.GiveList and ns.GiveList(me) or {}) do
+    local take = math.min(remBank[g.item] or 0, g.inBank or 0)
+    if take > 0 then
+      remBank[g.item] = remBank[g.item] - take
+      local who = ns.DisplayName(g.to)
+      Add(g.item, take, L["To send to %s"]:format(who), 3, g.to)
     end
   end
 
@@ -229,28 +258,67 @@ local function FindFreeBagSlot()
   end
 end
 
--- Withdraws up to `qty` of `item` from bank into player bags. Returns withdrawn count.
+local function HasBagSpaceFor(item, qty)
+  if FindFreeBagSlot() then return true end
+  if not (C_Container and C_Container.GetContainerNumFreeSlots) then return true end
+  local hasFreeAPI = false
+  local maxStack = (C_Item and C_Item.GetItemMaxStackByID and C_Item.GetItemMaxStackByID(item))
+    or (GetItemInfo and select(8, GetItemInfo(item)))
+    or (C_Item and C_Item.GetItemInfo and select(8, C_Item.GetItemInfo(item)))
+    or 1
+  local room = 0
+  for _, bag in ipairs(PlayerBagIndexes()) do
+    local free, family = C_Container.GetContainerNumFreeSlots(bag)
+    if free ~= nil then hasFreeAPI = true end
+    if (family or 0) == 0 and bag <= (NUM_BAG_SLOTS or 4) and maxStack > 1 and C_Container.GetContainerItemInfo then
+      local slots = C_Container.GetContainerNumSlots and C_Container.GetContainerNumSlots(bag) or 0
+      for slot = 1, slots do
+        local info = C_Container.GetContainerItemInfo(bag, slot)
+        if info and info.itemID == item and (info.stackCount or 0) < maxStack then
+          room = room + (maxStack - (info.stackCount or 0))
+          if room >= (qty or 1) then return true end
+        end
+      end
+    end
+  end
+  if not hasFreeAPI then return true end
+  return false
+end
+
+-- Withdraws up to `qty` of `item` from bank into player bags. Returns withdrawn count, bagsFull.
 function Bank.WithdrawItem(item, qty)
-  if not isOpen or (InCombatLockdown and InCombatLockdown()) then return 0 end
+  if not isOpen or (InCombatLockdown and InCombatLockdown()) or (qty and qty <= 0) then return 0, false end
+  if CursorHasItem and CursorHasItem() then return 0, false end
   local bag, slot, stack = FindInBank(item)
-  if not bag then return 0 end
+  if not bag then return 0, false end
   local take = math.min(qty or stack, stack)
   if take >= stack and C_Container.UseContainerItem then
+    if not HasBagSpaceFor(item, stack) then
+      ns.Print(L["Your bags are full."])
+      return 0, true
+    end
     C_Container.UseContainerItem(bag, slot)
-    return stack
+    if CursorHasItem and CursorHasItem() then
+      if ClearCursor then ClearCursor() end
+      return 0, false
+    end
+    return stack, false
   end
   local dbag, dslot = FindFreeBagSlot()
   if not dbag then
     ns.Print(L["Your bags are full."])
-    return 0
+    return 0, true
   end
   if C_Container.SplitContainerItem and C_Container.PickupContainerItem then
     C_Container.SplitContainerItem(bag, slot, take)
     C_Container.PickupContainerItem(dbag, dslot)
-    if CursorHasItem and CursorHasItem() and ClearCursor then ClearCursor() end
-    return take
+    if CursorHasItem and CursorHasItem() then
+      if ClearCursor then ClearCursor() end
+      return 0, false
+    end
+    return take, false
   end
-  return 0
+  return 0, false
 end
 
 local queue, running = {}, false
@@ -260,7 +328,12 @@ local function Step()
     queue, running = {}, false
     return
   end
-  local moved = Bank.WithdrawItem(job.item, job.n)
+  local moved, bagsFull = Bank.WithdrawItem(job.item, job.n)
+  if bagsFull then
+    queue, running = {}, false
+    if Bank.UpdatePanel then Bank.UpdatePanel() end
+    return
+  end
   if moved <= 0 then
     table.remove(queue, 1)
   else
@@ -275,11 +348,26 @@ local function Step()
   end
 end
 
+local function Enqueue(item, qty)
+  if not (item and qty and qty > 0) then return false end
+  for _, job in ipairs(queue) do
+    if job.item == item then
+      local want = job.want or job.n
+      if qty > want then
+        job.n = job.n + (qty - want)
+        job.want = qty
+      end
+      return true
+    end
+  end
+  queue[#queue + 1] = { item = item, n = qty, want = qty }
+  return true
+end
+
 -- Queues `qty` of `item` (several bank stacks if needed) for the paced withdraw loop.
 function Bank.Withdraw(item, qty)
   if not isOpen or (InCombatLockdown and InCombatLockdown()) then return end
-  for _, job in ipairs(queue) do if job.item == item then return end end -- already queued
-  queue[#queue + 1] = { item = item, n = qty }
+  if not Enqueue(item, qty) then return end
   if not running then
     running = true
     Step()
@@ -287,8 +375,12 @@ function Bank.Withdraw(item, qty)
 end
 
 function Bank.WithdrawAll()
-  if not isOpen then return end
-  for _, it in ipairs(Bank.Items()) do Bank.Withdraw(it.item, it.n) end
+  if not isOpen or (InCombatLockdown and InCombatLockdown()) then return end
+  for _, it in ipairs(Bank.Items()) do Enqueue(it.item, it.n) end
+  if not running and #queue > 0 then
+    running = true
+    Step()
+  end
 end
 
 -- Free slots in generic bank space (bank + family-0 bank bags): caps how many stacks we deposit.

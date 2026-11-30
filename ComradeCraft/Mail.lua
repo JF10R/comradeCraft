@@ -96,7 +96,7 @@ end
 function Mail.ItemsFor(to)
   local out = {}
   local me = ns.CharKey()
-  local already = {}
+  local already, alreadyBank = {}, {}
   for _, g in ipairs(ns.GiveList(me)) do
     if g.to == to then
       local inBags = g.inBags ~= nil and g.inBags or g.n
@@ -104,25 +104,35 @@ function Mail.ItemsFor(to)
       out[#out + 1] = { item = g.item, n = g.n, inBags = inBags, inBank = inBank,
         prof = g.prof, spell = g.spell, step = g.step, convertsTo = g.convertsTo }
       already[g.item] = (already[g.item] or 0) + inBags
+      alreadyBank[g.item] = (alreadyBank[g.item] or 0) + inBank
     end
   end
-  local bags = ns.CharData().bags or {}
+  local meData = ns.CharData()
+  local bags = meData and meData.bags or {}
+  local bank = meData and meData.bank or {}
   local targetChar = ns.AllChars()[to]
-  local targetBags = targetChar and targetChar.bags or {}
-  for _, r in pairs(ComradeCraftDB.requests or {}) do
+  local remTargetBags = {}
+  for k, v in pairs(targetChar and targetChar.bags or {}) do remTargetBags[k] = v end
+  local reqIds = {}
+  for id in pairs(ComradeCraftDB.requests or {}) do reqIds[#reqIds + 1] = id end
+  table.sort(reqIds, function(a, b) return tostring(a) < tostring(b) end)
+  for _, id in ipairs(reqIds) do
+    local r = ComradeCraftDB.requests[id]
     local dest = ns.Requests and ns.Requests.Recipient and ns.Requests.Recipient(r) or r.from
     -- 1. Crafted items or shared bank items of accepted/crafting requests destined for `to`.
     if dest == to and (r.status == "accepted" or r.status == "crafting")
       and ns.Requests and ns.Requests.Role(r) == "crafter" and r.item and r.item ~= 0 then
       local mult = (r.spell and r.spell > 0 and ns.Recipes[r.spell] and ns.Recipes[r.spell][6]) or 1
-      local want = math.max(1, r.qty * math.max(1, mult) - (r.sentQty or 0))
-      local inBags = math.min(bags[r.item] or 0, want)
-      local bankStock = (ns.CharData().bank or {})[r.item] or 0
-      local inBank = math.min(bankStock, math.max(0, want - inBags))
+      local want = math.max(0, (r.qty or 1) * math.max(1, mult) - (r.sentQty or 0))
+      local availBags = math.max(0, (bags[r.item] or 0) - (already[r.item] or 0))
+      local inBags = math.min(availBags, want)
+      local availBank = math.max(0, (bank[r.item] or 0) - (alreadyBank[r.item] or 0))
+      local inBank = math.min(availBank, math.max(0, want - inBags))
       if (inBags + inBank) > 0 then
         out[#out + 1] = { item = r.item, n = inBags + inBank, inBags = inBags, inBank = inBank,
           spell = r.spell, request = true }
         already[r.item] = (already[r.item] or 0) + inBags
+        alreadyBank[r.item] = (alreadyBank[r.item] or 0) + inBank
       end
     -- 2. Reagents in our bags for our own pending/accepted outgoing requests TO `to`.
     elseif r.to == to and r.from == me and (r.status == "pending" or r.status == "accepted")
@@ -132,12 +142,20 @@ function Mail.ItemsFor(to)
       for i = 1, #(reag or {}), 2 do
         local item, need = reag[i], reag[i + 1] * (r.qty or 1)
         local t = ns.ITEM_TRANSFORMS and ns.ITEM_TRANSFORMS[item]
-        local tHave = targetBags[item] or 0
-        if t then
-          local pHave = targetBags[t.other] or 0
-          tHave = tHave + (t.isSmall and (pHave * t.ratio) or math.floor(pHave / t.ratio))
+        local tHave = remTargetBags[item] or 0
+        local usedDirect = math.min(need, tHave)
+        remTargetBags[item] = tHave - usedDirect
+        local miss = math.max(0, need - usedDirect)
+        if miss > 0 and t then
+          local pHave = remTargetBags[t.other] or 0
+          local convAvail = t.isSmall and (pHave * t.ratio) or math.floor(pHave / t.ratio)
+          local usedConv = math.min(miss, convAvail)
+          if usedConv > 0 then
+            local pUsed = t.isSmall and math.ceil(usedConv / t.ratio) or (usedConv * t.ratio)
+            remTargetBags[t.other] = math.max(0, pHave - pUsed)
+            miss = miss - usedConv
+          end
         end
-        local miss = math.max(0, need - tHave)
         local spare = (bags[item] or 0) - (already[item] or 0)
         if spare > 0 and miss > 0 and not (ns.IsBoP and ns.IsBoP(item)) then
           local sendN = math.min(spare, miss)
@@ -159,15 +177,15 @@ function Mail.ItemsFor(to)
     end
   end
   -- 3. Unknown non-BoP recipe items (Patterns/Plans/Formulas) in our bags that `to` does not know.
-  local bound = ns.CharData().bound or {}
+  local bound = meData and meData.bound or {}
   if ns.Loot and ns.Loot.RecipeStatus then
     for item, count in pairs(bags) do
-      if count > 0 and not already[item] and not bound[item] and not (ns.IsBoP and ns.IsBoP(item)) then
+      if (count - (already[item] or 0)) > 0 and not bound[item] and not (ns.IsBoP and ns.IsBoP(item)) then
         local st = ns.Loot.RecipeStatus(item)
         if st and st.unknown then
           for _, u in ipairs(st.unknown) do
             if u.key == to then
-              already[item] = 1
+              already[item] = (already[item] or 0) + 1
               out[#out + 1] = { item = item, n = 1, inBags = 1, inBank = 0,
                 prof = u.prof, spell = st.spell, recipe = true }
               break
@@ -180,9 +198,14 @@ function Mail.ItemsFor(to)
   -- 4. Items manually reserved ("for Mirandaa") by the current character.
   if ns.Reserve and ns.Reserve.ForTarget then
     for _, rv in ipairs(ns.Reserve.ForTarget(to)) do
-      if not already[rv.item] then
-        already[rv.item] = rv.inBags
-        out[#out + 1] = { item = rv.item, n = rv.n, inBags = rv.inBags, inBank = rv.inBank,
+      local availBags = math.max(0, (bags[rv.item] or 0) - (already[rv.item] or 0))
+      local availBank = math.max(0, (bank[rv.item] or 0) - (alreadyBank[rv.item] or 0))
+      local inBags = math.min(availBags, rv.inBags or 0)
+      local inBank = math.min(availBank, rv.inBank or 0)
+      if (inBags + inBank) > 0 then
+        already[rv.item] = (already[rv.item] or 0) + inBags
+        alreadyBank[rv.item] = (alreadyBank[rv.item] or 0) + inBank
+        out[#out + 1] = { item = rv.item, n = inBags + inBank, inBags = inBags, inBank = inBank,
           step = 1, reserved = true }
       end
     end
@@ -389,13 +412,18 @@ local function EnsureSendForm(to, selecting)
   if ns.TwoPartNames and ns.TwoPartNames() and not short:find(" ", 1, true) then
     local cur = CurrentToText()
     if cur:match("%S+%s+%S+") and Mail.KeyForName(cur) == to then
-      if ns.RememberFullName then ns.RememberFullName(cur) end
+      local clean = (cur:match("^[^-]+") or cur):gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s+", " ")
+      local first = clean:match("^%S+")
+      local existing = first and ComradeCraftDB and ComradeCraftDB.fullNames and ComradeCraftDB.fullNames[first:lower()]
+      if not selecting and not existing and (manualTo == to or short:find(" ", 1, true)) and ns.RememberFullName then
+        ns.RememberFullName(cur)
+      end
       writeName = nil -- keep the full two-part name already typed in the mailbox!
     else
       -- Same full name as shown everywhere (their sender's name first), else a wider lookup.
       local resolved = ns.DisplayName(to)
-      if not resolved:find(" ", 1, true) then resolved = ns.ResolveFullName and ns.ResolveFullName(short) end
-      if resolved then
+      if not (resolved and resolved:find(" ", 1, true)) then resolved = ns.ResolveFullName and ns.ResolveFullName(short) end
+      if resolved and resolved:find(" ", 1, true) then
         writeName = resolved
       else
         needManualName = true
@@ -416,19 +444,19 @@ local function EnsureSendForm(to, selecting)
       if pbSend.ToBox.SetCursorPosition then pbSend.ToBox:SetCursorPosition(#writeName) end
       if needManualName and pbSend.ToBox.SetFocus then pbSend.ToBox:SetFocus() end
     end
-    if pbSend and pbSend.SubjectBox and (pbSend.SubjectBox:GetText() or "") == "" then
+    if not needManualName and pbSend and pbSend.SubjectBox and (pbSend.SubjectBox:GetText() or "") == "" then
       pbSend.SubjectBox:SetText("ComradeCraft")
     end
-    return true
+    return not needManualName
   end
   if writeName ~= nil and SendMailNameEditBox then
     SendMailNameEditBox:SetText(writeName)
     if needManualName and SendMailNameEditBox.SetFocus then SendMailNameEditBox:SetFocus() end
   end
-  if SendMailSubjectEditBox and SendMailSubjectEditBox:GetText() == "" then
+  if not needManualName and SendMailSubjectEditBox and SendMailSubjectEditBox:GetText() == "" then
     SendMailSubjectEditBox:SetText("ComradeCraft")
   end
-  return true
+  return not needManualName
 end
 
 -- Selects a group member in the Send Mail box (highlights their needed items in bags).
@@ -455,7 +483,10 @@ function Mail.Prepare(to)
     return
   end
   if running and queueTo == to then return end -- double click: already attaching these
-  if not EnsureSendForm(to) then return end
+  if not EnsureSendForm(to) then
+    if running then ResetQueue() end
+    return
+  end
   if queueTo ~= to then ResetQueue() end
   queueTo, queueBox = to, Mail.CurrentRecipient() or to
   for _, it in ipairs(ready) do queue[#queue + 1] = { item = it.item, n = it.inBags } end
@@ -472,7 +503,10 @@ function Mail.PrepareItem(to, item, n)
     ns.Print(L["Open a mailbox first."])
     return
   end
-  if not EnsureSendForm(to) then return end
+  if not EnsureSendForm(to) then
+    if running then ResetQueue() end
+    return
+  end
   if queueTo ~= to then ResetQueue() end
   queueTo, queueBox = to, Mail.CurrentRecipient() or to
   for _, job in ipairs(queue) do if job.item == item then return end end -- already queued
@@ -517,7 +551,8 @@ end
 
 local function ItemInfo(id)
   local get = (C_Item and C_Item.GetItemInfo) or GetItemInfo
-  local name, link = get and get(id)
+  local name, link
+  if get then name, link = get(id) end
   if not name and ns.ItemName then name = ns.ItemName(id) end
   local icon = (C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(id))
     or (GetItemIcon and GetItemIcon(id)) or 134400
@@ -761,10 +796,6 @@ end
 Mail.UpdatePanel = UpdatePanel
 
 local function OnMailChanged()
-  local cur = CurrentToText()
-  if cur:match("%S+%s+%S+") and Mail.KeyForName(cur) and ns.RememberFullName then
-    ns.RememberFullName(cur)
-  end
   UpdatePanel()
   NotifyBags()
 end
@@ -893,15 +924,33 @@ local function HookSendMail()
   if sendMailHooked or not (hooksecurefunc and SendMail) then return end
   sendMailHooked = true
   hooksecurefunc("SendMail", function(target)
-    if ns.RememberFullName then ns.RememberFullName(target) end
     local toKey = Mail.KeyForName(target)
     if not toKey then pendingSend = nil return end
+    if ns.RememberFullName and type(target) == "string" then
+      local clean = (target:match("^[^-]+") or target):gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s+", " ")
+      local first = clean:match("^%S+")
+      local existing = first and ComradeCraftDB and ComradeCraftDB.fullNames and ComradeCraftDB.fullNames[first:lower()]
+      if clean:find(" ", 1, true) and not existing then
+        local keyBase = toKey:match("^[^-]+") or toKey
+        local verified = keyBase:find(" ", 1, true)
+          or manualTo == toKey
+          or queueTo == toKey
+          or (ns.ResolveFullName and ns.ResolveFullName(keyBase) == clean)
+        if verified then
+          ns.RememberFullName(target)
+        end
+      end
+    end
     local items = {}
     for i = 1, MaxAttachments() do
       local link = GetSendMailItemLink and GetSendMailItemLink(i)
       local id = link and tonumber(link:match("item:(%d+)"))
       if id then
-        local _, _, _, count = GetSendMailItem and GetSendMailItem(i)
+        local count
+        if GetSendMailItem then
+          local _, _, _, c = GetSendMailItem(i)
+          count = c
+        end
         items[id] = (items[id] or 0) + (count or 1)
       end
     end
