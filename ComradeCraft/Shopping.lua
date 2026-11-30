@@ -60,13 +60,26 @@ function ns.ExportShopping(key, line)
   local rank
   for _, p in pairs(c.professions or {}) do if p.skillLine == line then rank = p.rank end end
   local label = ns.ShoppingListLabel(need, rank, api.DeleteShoppingList ~= nil)
-  local listName = "ComradeCraft: " .. label
   ComradeCraftDB.shopLists = ComradeCraftDB.shopLists or {}
   local slot = key .. ":" .. line
+  local listName = "ComradeCraft: " .. label
+  -- Avoid colliding with another character's list of the same profession/label.
+  for otherSlot, otherName in pairs(ComradeCraftDB.shopLists) do
+    if otherSlot ~= slot and otherName == listName then
+      listName = "ComradeCraft: " .. ns.DisplayName(key) .. " - " .. label
+      break
+    end
+  end
   local prev = ComradeCraftDB.shopLists[slot]
   if prev and prev ~= listName and api.DeleteShoppingList then
-    local okD, errD = pcall(api.DeleteShoppingList, CALLER, prev)
-    if not okD then ns.Log(("shopping: delete %s failed: %s"):format(prev, tostring(errD))) end
+    local sharedPrev = false
+    for otherSlot, otherName in pairs(ComradeCraftDB.shopLists) do
+      if otherSlot ~= slot and otherName == prev then sharedPrev = true break end
+    end
+    if not sharedPrev then
+      local okD, errD = pcall(api.DeleteShoppingList, CALLER, prev)
+      if not okD then ns.Log(("shopping: delete %s failed: %s"):format(prev, tostring(errD))) end
+    end
   end
   local ok, err = pcall(api.CreateShoppingList, CALLER, listName, strings)
   if ok then ComradeCraftDB.shopLists[slot] = listName end
@@ -158,10 +171,17 @@ local function ReadTSMGroups()
 end
 
 local function CharNeeds(char, prof, item)
+  local charLow = type(char) == "string" and char:lower() or ""
   for key, c in pairs(ns.AllChars()) do
-    if (key:match("^[^-]+") or key) == char then
+    local short = (key:match("^[^-]+") or key)
+    local disp = ns.DisplayName and ns.DisplayName(key) or short
+    local match = short == char or disp == char
+      or (not charLow:find(" ", 1, true) and (short:match("^%S+") or ""):lower() == charLow)
+    if match then
       for _, need in pairs(c.needs or {}) do
-        if need.name == prof and (need.items[item] or 0) > 0 then return true end
+        if type(need) == "table" and need.name == prof and type(need.items) == "table" and (need.items[item] or 0) > 0 then
+          return true
+        end
       end
     end
   end
@@ -277,8 +297,10 @@ function ns.ShoppingAction(key, line)
       ns.Print(L["Nothing to buy."])
     else
       local first = need.plan and need.plan[1]
-      local path = ns.TSMGroupPath(key:match("^[^-]+") or key, need.name,
-        first and first.from or need.reached, need.reached)
+      local fromSkill = (first and first.from) or need.reached or 0
+      local toSkill = need.reached or 0
+      local path = ns.TSMGroupPath(ns.DisplayName and ns.DisplayName(key) or (key:match("^[^-]+") or key),
+        need.name or "?", fromSkill, toSkill)
       ShowCopy(text, ns.TSMGroupString(path, items), ns.StaleTSMGroupsText())
     end
   end

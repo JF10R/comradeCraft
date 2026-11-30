@@ -765,10 +765,12 @@ function U.RenderGold(key, c, filter, y)
     return filter == "" or name:find(filter, 1, true)
   end
   local have = {}
+  for _, p in pairs(c.professions or {}) do
+    if p.skillLine and not ns.GATHERING[p.skillLine] then have[p.skillLine] = true end
+  end
   for pname, p in pairs(c.professions or {}) do
     local line = p.skillLine
     if line and not ns.GATHERING[line] and LineVisible(line) then
-      have[line] = true
       local prof = ns.ProfName(line, pname)
       local shuffles = ns.VendorShuffles(c, line)
       if #shuffles > 0 then
@@ -798,8 +800,10 @@ function U.RenderGold(key, c, filter, y)
         for _, e in ipairs(cds) do
           if Match(e) then
             local readyAt = c.cooldowns and c.cooldowns[e.spell]
-            local left = readyAt and readyAt - time() or 0
-            local state = left > 60 and ("|cffff8040" .. L["ready in %s"]:format(U.FormatDuration(left)) .. "|r")
+            local nowS = (GetServerTime and GetServerTime()) or time()
+            local left = readyAt and readyAt - nowS or 0
+            local dur = left > 60 and U.FormatDuration(left):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") or nil
+            local state = dur and ("|cffff8040" .. L["ready in %s"]:format(dur) .. "|r")
               or ("|cff40ff40" .. L["ready"] .. "|r")
             Row(e, ("|cffffffff%s|r  %s"):format(ItemInfo(e.item) or ns.SpellName(e.spell), state),
               "|cffc8d8ff" .. GoldDetail(e) .. "|r")
@@ -834,7 +838,7 @@ function U.RenderGold(key, c, filter, y)
         ComradeCraftDB.ui = ComradeCraftDB.ui or {}
         ComradeCraftDB.ui.goldWhatIf = ComradeCraftDB.ui.goldWhatIf ~= l and l or nil
         ns.RefreshWindow()
-      end)
+      end, true)
       b:SetWidth(96)
       x = x + 100
       if x > LIST_W - 96 then x, y = 124, y - 26 end

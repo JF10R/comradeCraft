@@ -117,10 +117,16 @@ function U.RenderGroup(filter)
         end
         if peerKey and ns.Requests and ns.Requests.ShowDialog then
           local pk, sp = peerKey, f.e.spell
-          Action(LIST_W - 88, y - 4, L["Request"], function() ns.Requests.ShowDialog(pk, sp) end):SetWidth(84)
+          if row.cost then row.cost:SetText("") end
+          local btn = Action(LIST_W - 88, y - 4, L["Request"], function() ns.Requests.ShowDialog(pk, sp) end)
+          btn:SetWidth(84)
+          if btn.SetFrameLevel and row.GetFrameLevel then btn:SetFrameLevel(row:GetFrameLevel() + 2) end
         elseif ownKey and ns.Wishlist and ns.Wishlist.ShowDialog then
           local ok_, sp = ownKey, f.e.spell
-          Action(LIST_W - 88, y - 4, L["Pin"], function() ns.Wishlist.ShowDialog(sp, ok_) end):SetWidth(84)
+          if row.cost then row.cost:SetText("") end
+          local btn = Action(LIST_W - 88, y - 4, L["Pin"], function() ns.Wishlist.ShowDialog(sp, ok_) end)
+          btn:SetWidth(84)
+          if btn.SetFrameLevel and row.GetFrameLevel then btn:SetFrameLevel(row:GetFrameLevel() + 2) end
         end
         y = y - RECIPE_H
       end
@@ -542,8 +548,8 @@ end
 
   -- Zone & Dungeon Radar: rare drops, vendors, BiS patterns & mats useful to your group right here.
   if ns.ZoneRadar and ns.ZoneRadar.Scan then
-    local zHits, zName = ns.ZoneRadar.Scan()
-    if #zHits > 0 then
+    local okZ, zHits, zName = pcall(ns.ZoneRadar.Scan)
+    if okZ and type(zHits) == "table" and #zHits > 0 then
       y = y - SectionBar(0, y, LIST_W, "|cff66e89a" .. L["In your zone: %s"]:format(zName or "?") .. "|r",
         L["Rare drops, vendors, patterns and materials useful to your group right here."]) - 6
       for i = 1, math.min(#zHits, 6) do

@@ -47,8 +47,9 @@ local function AddNeeds(tooltip, itemID)
   local myBags = (ComradeCraftDB.chars[me] or {}).bags or {}
   if (myBags[itemID] or 0) > 0 then
     for _, g in ipairs(ns.GiveList(me)) do
-      if g.item == itemID then
-        local e = { to = g.to, n = g.n, prof = g.prof, spell = g.spell, step = g.step, convertsTo = g.convertsTo }
+      local inBags = g.inBags ~= nil and g.inBags or g.n
+      if g.item == itemID and inBags > 0 then
+        local e = { to = g.to, n = inBags, prof = g.prof, spell = g.spell, step = g.step, convertsTo = g.convertsTo }
         sends[#sends + 1] = e
         if mailTarget and g.to == mailTarget and not targetSend then targetSend = e end
       end
@@ -259,7 +260,8 @@ end
 
 -- "16 Bolt of Woolen Cloth, 8 Fine Thread (vendor)" for `mult` crafts of a recipe.
 function ns.ReagentText(spell, mult)
-  local s, list = ns.Recipes[spell], {}
+  local s, list = ns.Recipes and ns.Recipes[spell], {}
+  if not (s and s[7]) then return "" end
   for i = 1, #s[7], 2 do
     local item, n = s[7][i], Up(s[7][i + 1] * (mult or 1))
     list[#list + 1] = ns.IsVendorItem(item) and ns.L["%d %s (vendor)"]:format(n, ItemName(item))
@@ -272,7 +274,8 @@ end
 -- whether every mat had a price. Without a price source, returns nil.
 function ns.RecipeCost(spell, mult, skip)
   if not ns.PriceSource then return nil end
-  local s, sum, complete = ns.Recipes[spell], 0, true
+  local s, sum, complete = ns.Recipes and ns.Recipes[spell], 0, true
+  if not (s and s[7]) then return 0, false end
   for i = 1, #s[7], 2 do
     local item = s[7][i]
     if not (skip and skip[item]) then
@@ -586,7 +589,8 @@ function ns.DescribeNeed(p, c, full)
       local price, seenPrice = ns.RecipeBuyPrice(spell)
       local ptxt = price and ((seenPrice and "" or "~") .. ns.Money(price)) or ns.L["price unknown until you visit the vendor"]
       local rq = (guessed and "~" or "") .. tostring(req or "?")
-      return { kind = "learn", buy = true, spell = spell, item = ns.Recipes[spell][5], copper = price,
+      local recItem = ns.Recipes and ns.Recipes[spell] and ns.Recipes[spell][5] or 0
+      return { kind = "learn", buy = true, spell = spell, item = recItem, copper = price,
         text = ns.L["Buy %s from %s (skill %s, %s)"]:format(SpellName(spell), where, rq, ptxt),
         label = SpellName(spell), detail = ns.L["Vendor: %s - skill %s - %s"]:format(where, rq, ptxt) }
     end
@@ -605,12 +609,14 @@ function ns.DescribeNeed(p, c, full)
         text, detail = text .. " - " .. alt, detail .. " - " .. alt
       end
       local lib = LibStub and LibStub("LibProfessionDB-1.0", true)
-      return { kind = "learn", buy = true, ah = true, spell = spell, item = ns.Recipes[spell][5], copper = ahPrice,
+      local recItem = ns.Recipes and ns.Recipes[spell] and ns.Recipes[spell][5] or 0
+      return { kind = "learn", buy = true, ah = true, spell = spell, item = recItem, copper = ahPrice,
         recipeItem = lib and lib.GetRecipeItem and lib:GetRecipeItem(spell),
         text = text, label = SpellName(spell), detail = detail }
     end
     local cost = seen and seen.cost and ns.Money(seen.cost) or ns.L["cost unknown until you visit the trainer"]
-    return { kind = "learn", spell = spell, item = ns.Recipes[spell][5], copper = seen and seen.cost,
+    local recItem = ns.Recipes and ns.Recipes[spell] and ns.Recipes[spell][5] or 0
+    return { kind = "learn", spell = spell, item = recItem, copper = seen and seen.cost,
       text = ns.L["Learn %s at the trainer (skill %s, %s)"]:format(SpellName(spell),
         (guessed and "~" or "") .. tostring(req or "?"), cost),
       label = SpellName(spell),
@@ -693,36 +699,40 @@ function ns.DescribeNeed(p, c, full)
     end
     lastFocus = focusNow
     for _, sub in ipairs(subSpells) do
-      local s = ns.Recipes[sub]
-      local item, qty = s[5], math.max(1, s[6])
-      -- Scaled to the rounded-up main craft count, so "37x Gloves (148 Bolts)" matches.
-      local scale = step.crafts > 0 and Up(step.crafts) / step.crafts or 1
-      local wanted = Up(step.subs[sub] * scale * qty)
-      local fromStock = math.min(stock[item] or 0, wanted)
-      stock[item] = (stock[item] or 0) - fromStock
-      local toMake = wanted - fromStock
-      local text, detail
-      made[item] = true
-      if toMake > 0 then
-        detail = ReagentList(sub, toMake / qty)
-        text = ns.L["Craft %d %s (%s)"]:format(toMake, ItemName(item), detail)
-        if fromStock > 0 then
-          text = text .. ns.L[" + %d from stock"]:format(fromStock)
-          detail = detail .. ns.L[" + %d from stock"]:format(fromStock)
+      local s = ns.Recipes and ns.Recipes[sub]
+      if s then
+        local item, qty = s[5], math.max(1, s[6])
+        -- Scaled to the rounded-up main craft count, so "37x Gloves (148 Bolts)" matches.
+        local scale = step.crafts > 0 and Up(step.crafts) / step.crafts or 1
+        local wanted = Up(step.subs[sub] * scale * qty)
+        local fromStock = math.min(stock[item] or 0, wanted)
+        stock[item] = (stock[item] or 0) - fromStock
+        local toMake = wanted - fromStock
+        local craftsToMake = toMake > 0 and Up(toMake / qty) or 0
+        local text, detail
+        made[item] = true
+        if toMake > 0 then
+          detail = ReagentList(sub, craftsToMake)
+          text = ns.L["Craft %d %s (%s)"]:format(toMake, ItemName(item), detail)
+          if fromStock > 0 then
+            text = text .. ns.L[" + %d from stock"]:format(fromStock)
+            detail = detail .. ns.L[" + %d from stock"]:format(fromStock)
+          end
+          local v, ok = MatsCost(sub, craftsToMake)
+          stepCost, stepComplete = stepCost + v, stepComplete and ok
+        else
+          text = ns.L["%d %s from stock"]:format(fromStock, ItemName(item))
+          detail = ns.L["already in your bags"]
         end
-        local v, ok = MatsCost(sub, toMake / qty)
-        stepCost, stepComplete = stepCost + v, stepComplete and ok
-      else
-        text = ns.L["%d %s from stock"]:format(fromStock, ItemName(item))
-        detail = ns.L["already in your bags"]
+        entries[#entries + 1] = { kind = "craft", spell = sub, item = item, text = text, stock = toMake == 0,
+          n = toMake > 0 and toMake or fromStock, crafts = craftsToMake, label = ItemName(item), detail = detail }
       end
-      entries[#entries + 1] = { kind = "craft", spell = sub, item = item, text = text, stock = toMake == 0,
-        n = toMake > 0 and toMake or fromStock, label = ItemName(item), detail = detail }
     end
-    entries[#entries + 1] = { kind = "craft", spell = step.spell, item = ns.Recipes[step.spell][5],
+    local mainRec = ns.Recipes and ns.Recipes[step.spell]
+    entries[#entries + 1] = { kind = "craft", spell = step.spell, item = mainRec and mainRec[5] or 0,
       text = ns.L["Craft %dx %s (%s)"]:format(Up(step.crafts), SpellName(step.spell),
         ReagentList(step.spell, Up(step.crafts))),
-      n = Up(step.crafts), label = SpellName(step.spell), detail = ReagentList(step.spell, Up(step.crafts)) }
+      n = Up(step.crafts), crafts = Up(step.crafts), label = SpellName(step.spell), detail = ReagentList(step.spell, Up(step.crafts)) }
     local v, ok = MatsCost(step.spell, Up(step.crafts), made)
     stepCost, stepComplete = stepCost + v, stepComplete and ok
     local range = ("%d-%d"):format(step.from, step.to)
@@ -743,8 +753,8 @@ function ns.DescribeNeed(p, c, full)
     capIdx = capIdx + 1
   end
   local k = need.knownOnly
-  if k and k.reached < need.reached then
-    out.knownOnly = ns.L["With only your current recipes, you would be stuck at %d."]:format(k.reached)
+  if k and (k.reached or 0) < (need.reached or 0) then
+    out.knownOnly = ns.L["With only your current recipes, you would be stuck at %d."]:format(k.reached or 0)
   end
   -- Enchanting: dust other characters will disenchant for you (off the shopping list).
   if need.incoming then
@@ -796,9 +806,9 @@ function ns.DescribeNeed(p, c, full)
     end
     local t = out.totals.routes[1]
     out.cost = ns.L["Total %d to %d: gross %s, to buy %s, resale %s, trainer %s, net %s (%s prices)."]:format(
-      p.rank, need.reached, ns.TotalMoney(t.brut, t.brutOk), ns.TotalMoney(t.buy, t.buyOk),
+      p.rank or 0, need.reached or 0, ns.TotalMoney(t.brut, t.brutOk), ns.TotalMoney(t.buy, t.buyOk),
       ns.Money(math.floor(t.resale)), ns.TotalMoney(trainer, trainerOk), ns.TotalMoney(t.net, t.netOk),
-      ns.PriceSourceName)
+      ns.PriceSourceName or "?")
   end
 
   -- Quest-reward recipes that would make the route cheaper (never in the route itself).
@@ -944,7 +954,7 @@ function ns.MilestoneRows(need)
     end
     rows[#rows + 1] = row
   end
-  local header = ns.PriceSource and ns.L["Cost by milestone (%s prices)"]:format(ns.PriceSourceName)
+  local header = ns.PriceSource and ns.L["Cost by milestone (%s prices)"]:format(ns.PriceSourceName or "?")
     or ns.L["Cost by milestone (merchant prices; TSM or Auctionator give AH prices)"]
   return { header = header, rows = rows }
 end

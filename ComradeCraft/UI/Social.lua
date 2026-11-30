@@ -194,7 +194,7 @@ function U.RenderManage()
   end
   for _, e in ipairs(inGroup) do
     Label(0, y - 4, "|cff80ff80" .. e.peer.name .. "|r  |cff9d9d9d" .. ns.Plural(CharCount(e.peer), "%d character", "%d characters")
-      .. " - " .. L["seen %s"]:format(Ago(e.peer.seen)) .. "|r", "GameFontHighlight", LIST_W - 110)
+      .. " - " .. L["seen %s"]:format(Ago(e.peer.seen)) .. "|r", "GameFontHighlight", LIST_W - 224)
     Action(LIST_W - 100, y, L["Remove"], function() Sync.Exclude(e.id) end)
     Action(LIST_W - 214, y, L["Forget"], function() Sync.ForgetPeer(e.id) end):SetWidth(110)
     y = y - 28
@@ -313,6 +313,7 @@ function U.RenderManage()
     { "cooldown", L["A profession cooldown is ready on one of your characters."] },
     { "requests", L["A craft request arrives or changes."] },
     { "keep", L["At a merchant or the auction house: items in your bags that your group needs."] },
+    { "zone", L["Rare drops, vendors, patterns and materials useful to your group right here."] },
     { "upgrade", L["A group member can craft an upgrade for you (off by default)."] } }) do
     Check(0, y + 2, ns.Alerts.On(a[1]), function(on) ns.Alerts.Set(a[1], on) end)
     local _, ah = Label(30, y - 4, a[2], nil, LIST_W - 30)
@@ -497,7 +498,7 @@ local function RequestRow(y, r, incoming)
   if r.note then details[#details + 1] = "\"" .. r.note .. "\"" end
   if r.acked ~= r.updated then details[#details + 1] = L["waiting to reach the other player"] end
   if incoming and (r.status == "pending" or r.status == "accepted" or r.status == "crafting") then
-    if r.spell and r.spell > 0 then
+    if r.spell and r.spell > 0 and ns.Recipes and ns.Recipes[r.spell] then
       details[#details + 1] = L["Mats: %s"]:format(ns.ReagentText(r.spell, r.qty))
       if r.to == ns.CharKey() then
         details[#details + 1] = L["your bags allow %d"]:format(ns.CraftableNow(r.spell, ns.CharData().bags or {}))

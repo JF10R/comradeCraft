@@ -115,23 +115,29 @@ function ns.CraftQueue(c, p, extent, d)
   d = d or ns.DescribeNeed(p, c)
   local out, bySpell = {}, {}
   local stop = (math.floor((p.rank or 0) / ns.MILESTONE) + 1) * ns.MILESTONE
-  for i, step in ipairs(d.steps or {}) do
-    if (extent == "milestone" and step.from >= stop) or (extent ~= "milestone" and i > 1) then break end
-    for _, e in ipairs(step.entries) do
-      if e.kind == "learn" then
-        out[#out + 1] = { learn = true, spell = e.spell, item = e.item, label = e.label, entry = e }
-        return out, stop
-      end
-      if e.kind == "craft" and not e.stock then
-        local q = bySpell[e.spell]
-        if not q then
-          q = { spell = e.spell, item = e.item, label = e.label, n = 0, entry = e,
-            enchant = ns.EnchantSlots and ns.EnchantSlots[e.spell] ~= nil,
-            other = ns.Recipes[e.spell] and ns.Recipes[e.spell][1] ~= p.skillLine or nil }
-          bySpell[e.spell] = q
-          out[#out + 1] = q
+  local craftStepSeen = false
+  for _, step in ipairs(d.steps or {}) do
+    if step.rankCap then
+      -- Skip rank-cap advisory rows so "step" mode still finds the first craftable step.
+    else
+      if (extent == "milestone" and step.from >= stop) or (extent ~= "milestone" and craftStepSeen) then break end
+      craftStepSeen = true
+      for _, e in ipairs(step.entries) do
+        if e.kind == "learn" then
+          out[#out + 1] = { learn = true, spell = e.spell, item = e.item, label = e.label, entry = e }
+          return out, stop
         end
-        q.n = q.n + (e.n or 0)
+        if e.kind == "craft" and not e.stock then
+          local q = bySpell[e.spell]
+          if not q then
+            q = { spell = e.spell, item = e.item, label = e.label, n = 0, entry = e,
+              enchant = ns.EnchantSlots and ns.EnchantSlots[e.spell] ~= nil,
+              other = ns.Recipes[e.spell] and ns.Recipes[e.spell][1] ~= p.skillLine or nil }
+            bySpell[e.spell] = q
+            out[#out + 1] = q
+          end
+          q.n = q.n + (e.crafts or e.n or 0)
+        end
       end
     end
   end
@@ -149,6 +155,8 @@ function ns.OrdersQueue(c, line)
   local me = ns.CharKey and ns.CharKey() or nil
   local bags = c.bags or {}
   local bank = c.bank or {}
+  local remBags = {} -- mutable working stock so multiple orders don't double-count the same items
+  for id, n in pairs(bags) do remBags[id] = n end
   local combined = {}
   for id, n in pairs(bags) do combined[id] = n end
   for id, n in pairs(bank) do combined[id] = (combined[id] or 0) + n end
@@ -160,11 +168,12 @@ function ns.OrdersQueue(c, line)
   local function Push(spell, qty, tag)
     local r = ns.Recipes and ns.Recipes[spell]
     if not r or r[1] ~= line or qty <= 0 then return end
-    -- Queue missing same-profession intermediates first (depth 1).
+    -- Queue missing same-profession intermediates first (depth 1), deducting claimed bag stock.
     local reag = r[7] or {}
     for i = 1, #reag, 2 do
       local item, need = reag[i], reag[i + 1] * qty
-      local have = bags[item] or 0
+      local have = math.min(remBags[item] or 0, need)
+      remBags[item] = (remBags[item] or 0) - have
       local sub = producers[item]
       if sub and sub ~= spell and have < need then
         local subYield = math.max(1, (ns.Recipes[sub] and ns.Recipes[sub][6]) or 1)
@@ -199,8 +208,11 @@ function ns.OrdersQueue(c, line)
       local rec = ns.Recipes and ns.Recipes[r.spell]
       if rec and rec[1] == line then
         local mult = math.max(1, rec[6] or 1)
-        local haveOut = rec[5] and rec[5] ~= 0 and (bags[rec[5]] or 0) or 0
-        local rem = math.max(0, (r.qty or 1) - math.floor(((r.sentQty or 0) + haveOut) / mult))
+        local outItem = rec[5]
+        local needUnits = math.max(0, (r.qty or 1) * mult - (r.sentQty or 0))
+        local haveOut = (outItem and outItem ~= 0) and math.min(remBags[outItem] or 0, needUnits) or 0
+        if outItem and outItem ~= 0 and haveOut > 0 then remBags[outItem] = (remBags[outItem] or 0) - haveOut end
+        local rem = math.ceil(math.max(0, needUnits - haveOut) / mult)
         if rem > 0 then
           local dest = (ns.Requests.Recipient and ns.Requests.Recipient(r)) or r.from or ""
           Push(r.spell, rem, ns.DisplayName(dest))
@@ -379,7 +391,10 @@ function ns.RefreshTracker()
     else
       local d = ns.DescribeNeed(p, c)
       local step = need and need.plan and need.plan[1]
-      local first = d.steps and d.steps[1]
+      local first
+      for _, st in ipairs(d.steps or {}) do
+        if not st.rankCap then first = st break end
+      end
       local info = {}
       if d.status then info[#info + 1] = "|cff9d9d9d" .. d.status .. "|r" end
       if d.rank and not (step and first) then
@@ -387,7 +402,7 @@ function ns.RefreshTracker()
         for _, e in ipairs(d.rank.entries) do info[#info + 1] = "|cff66ccff" .. e.text .. "|r |cff9d9d9d" .. e.detail .. "|r" end
         for _, n in ipairs(d.rank.notes) do info[#info + 1] = "|cff9d9d9d" .. n .. "|r" end
       end
-      if step and first then
+      if step and first and first.range then
         local color = ns.RecipeColor(step.spell, p.rank) or "grey"
         local chance = math.floor(ns.SkillUpChance(step.spell, p.rank) * 100 + 0.5)
         info[#info + 1] = ("|cffffd100%s|r  |cff%s%s|r"):format(first.range, COLOR[color], L["%d%% chance per craft (%s)"]

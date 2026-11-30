@@ -66,8 +66,11 @@ local function EnsureCached(id)
 end
 
 local auditCache, auditCacheSig
+local patternsCache, patternsCacheSig = {}, nil
 function Audit.Invalidate()
   auditCache, auditCacheSig = nil, nil
+  patternsCache, patternsCacheSig = {}, nil
+  if ns.ZoneRadar and ns.ZoneRadar.Invalidate then ns.ZoneRadar.Invalidate() end
 end
 
 local function AuditSignature(chars)
@@ -103,19 +106,34 @@ local function ItemInfo(id, allowPrecache)
   return name, ilvl, equipLoc, icon, classID, subClassID, reqLevel
 end
 
--- Total group-held inventory (bags + bank + mail across all chars in AllChars) for mats feasibility.
+-- Total tradable group-held inventory (bags + bank + mail across all chars in AllChars),
+-- excluding BoP / soulbound stacks so non-crafters' BoP mats never falsely show "Mats ready!".
 local function GroupInventory(chars)
   local stock = {}
   for _, c in pairs(chars) do
-    for _, src in ipairs({ c.bags or {}, c.bank or {}, c.mail or {} }) do
-      for item, n in pairs(src) do stock[item] = (stock[item] or 0) + n end
+    local bagB, bankB = c.bound or {}, c.bankBound or {}
+    for item, n in pairs(c.bags or {}) do
+      if not bagB[item] and (not ns.IsBoP or ns.IsBoP(item) == false) then
+        stock[item] = (stock[item] or 0) + n
+      end
+    end
+    for item, n in pairs(c.bank or {}) do
+      if not bankB[item] and (not ns.IsBoP or ns.IsBoP(item) == false) then
+        stock[item] = (stock[item] or 0) + n
+      end
+    end
+    for item, n in pairs(c.mail or {}) do
+      if not ns.IsBoP or ns.IsBoP(item) == false then
+        stock[item] = (stock[item] or 0) + n
+      end
     end
   end
   return stock
 end
 
 -- Evaluates reagent availability across the group + estimated missing buy cost for `qty` crafts.
-function Audit.MatsStatus(spell, qty, inv)
+-- When `crafterChar` is provided, also counts that crafter's own BoP/bound reagents.
+function Audit.MatsStatus(spell, qty, inv, crafterChar)
   local r = ns.Recipes and ns.Recipes[spell]
   local reag = r and r[7]
   if not (reag and #reag > 0) then return nil end
@@ -128,6 +146,13 @@ function Audit.MatsStatus(spell, qty, inv)
     reqByItem[item] = (reqByItem[item] or 0) + need
   end
   local haveByItem = {}
+  local function StockOf(item)
+    local n = inv[item] or 0
+    if crafterChar and ns.IsBoP and ns.IsBoP(item) ~= false then
+      n = ((crafterChar.bags or {})[item] or 0) + ((crafterChar.bank or {})[item] or 0) + ((crafterChar.mail or {})[item] or 0)
+    end
+    return n
+  end
   local handled = {}
   for _, item in ipairs(order) do
     if not handled[item] then
@@ -136,10 +161,10 @@ function Audit.MatsStatus(spell, qty, inv)
         local small = t.isSmall and item or t.other
         local big = t.isSmall and t.other or item
         handled[small], handled[big] = true, true
-        local hS, _, _, hB = ns.PairBalance(inv[small] or 0, inv[big] or 0, reqByItem[small] or 0, reqByItem[big] or 0, t.ratio)
+        local hS, _, _, hB = ns.PairBalance(StockOf(small), StockOf(big), reqByItem[small] or 0, reqByItem[big] or 0, t.ratio)
         haveByItem[small], haveByItem[big] = hS, hB
       else
-        haveByItem[item] = inv[item] or 0
+        haveByItem[item] = StockOf(item)
       end
     end
   end
@@ -337,29 +362,32 @@ local function FindUnlearnedPatterns(tc, tkey, chars, knownSet, bestKnownBySlot,
   local lib = LibStub and LibStub("LibProfessionDB-1.0", true)
   if not (lib and lib.GetRecipes and ns.UpgradeFor) then return {} end
   -- Highest rank per crafting profession in the group.
-  local profBest = {}
+  local profBest, selfProfs = {}, {}
   for ckey, c in pairs(chars) do
     for pname, p in pairs(c.professions or {}) do
       local line = p.skillLine
       if line and not ns.GATHERING[line] and line ~= ns.ENCHANTING then
+        local entry = { key = ckey, class = c.class, prof = pname, rank = p.rank or 0, own = not c.peer }
         local cur = profBest[line]
-        if not cur or (p.rank or 0) > cur.rank then
-          profBest[line] = { key = ckey, class = c.class, prof = pname, rank = p.rank or 0, own = not c.peer }
-        end
+        if not cur or entry.rank > cur.rank then profBest[line] = entry end
+        if ckey == tkey then selfProfs[line] = entry end
       end
     end
   end
   local bestBySlot = {}
   for line, pb in pairs(profBest) do
+    local spb = selfProfs[line]
+    local maxCheckRank = math.max(pb.rank, spb and spb.rank or 0)
     for spell, e in pairs(lib:GetRecipes(line) or {}) do
       local r = ns.Recipes[spell]
       local item = r and r[5]
       local req = type(e) == "table" and e.requiredSkill or 0
       if item and item ~= 0 and not knownSet[spell] and not BAG_SLOTS[item] and IsEquipInstant(item)
         and not (lib.IsHiddenRecipe and lib:IsHiddenRecipe(spell))
-        and req <= pb.rank + 25 then
+        and req <= maxCheckRank + 25 then
         local bop = ItemInfo(item, false) and ns.IsBoP and ns.IsBoP(item) -- cached only: no mass requests
-        if not bop or pb.key == tkey then
+        local crafter = bop and spb or pb
+        if crafter and req <= crafter.rank + 25 and (not bop or crafter.key == tkey) then
           -- Fast path: only score cached items with a known source kind (O(1)); defer heavy
           -- Questie/HereBeDragons RecipeSources lookup to the final top-3 winners only!
           local name, _, eqLoc, _, _, subClassID = ItemInfo(item, false)
@@ -374,9 +402,9 @@ local function FindUnlearnedPatterns(tc, tkey, chars, knownSet, bestKnownBySlot,
                   kind = "pattern", spell = spell, item = item, recipeItem = RecipeItemOf(lib, spell, e),
                   gain = gain, how = how, slot = sk,
                   isShield = (eqLoc == "INVTYPE_SHIELD" or subClassID == 6),
-                  crafter = pb.key, crafterClass = pb.class, ownCrafter = pb.own,
-                  req = req, rank = pb.rank,
-                  mats = Audit.MatsStatus(spell, 1, inv),
+                  crafter = crafter.key, crafterClass = crafter.class, ownCrafter = crafter.own,
+                  req = req, rank = crafter.rank,
+                  mats = Audit.MatsStatus(spell, 1, inv, chars[crafter.key]),
                 }
               end
             end
@@ -515,43 +543,53 @@ function Audit.Run()
     end
 
     -- 3. Top 5 craftable BiS gear upgrades (now) + Top 3 upcoming (+1..+4 levels).
-    local bestBySlot, soonBySlot = {}, {}
+    -- Deduplicate spells across crafters first (picking lowest prio / self crafter per spell)
+    -- so UpgradeFor runs once per unique spell per target instead of K times across guild crafters.
+    local bestCrafterForSpell = {}
     for _, cr in ipairs(crafters) do
       local isSelf = cr.key == tkey
       for spell in pairs(cr.spells) do
-        local r = ns.Recipes[spell]
-        local item = r and r[5]
-        if item and item ~= 0 and not BAG_SLOTS[item] and not (GS and GS.CONSUMABLES and GS.CONSUMABLES[spell])
-          and IsEquipInstant(item) then
-          local bop = ns.IsBoP and ns.IsBoP(item)
-          if not bop or isSelf then
-            local name, _, eqLoc, _, _, subClassID, reqLvl = ItemInfo(item, true)
-            if name then
-              local up, gain, how, slotID = ns.UpgradeFor(item, tc)
-              if up and gain and gain > 0 then
-                local sk = slotID or 0
-                local prev = bestBySlot[sk]
-                if not prev or gain > prev.gain + 1e-6
-                  or (math.abs(gain - prev.gain) <= 1e-6 and cr.prio < prev.prio) then
-                  bestBySlot[sk] = {
-                    spell = spell, item = item, gain = gain, how = how, slot = sk,
+        local prev = bestCrafterForSpell[spell]
+        if not prev or (isSelf and prev.key ~= tkey) or (isSelf == (prev.key == tkey) and cr.prio < prev.prio) then
+          bestCrafterForSpell[spell] = cr
+        end
+      end
+    end
+    local bestBySlot, soonBySlot = {}, {}
+    for spell, cr in pairs(bestCrafterForSpell) do
+      local isSelf = cr.key == tkey
+      local r = ns.Recipes[spell]
+      local item = r and r[5]
+      if item and item ~= 0 and not BAG_SLOTS[item] and not (GS and GS.CONSUMABLES and GS.CONSUMABLES[spell])
+        and IsEquipInstant(item) then
+        local bop = ns.IsBoP and ns.IsBoP(item)
+        if not bop or isSelf then
+          local name, _, eqLoc, _, _, subClassID, reqLvl = ItemInfo(item, true)
+          if name then
+            local up, gain, how, slotID = ns.UpgradeFor(item, tc)
+            if up and gain and gain > 0 then
+              local sk = slotID or 0
+              local prev = bestBySlot[sk]
+              if not prev or gain > prev.gain + 1e-6
+                or (math.abs(gain - prev.gain) <= 1e-6 and cr.prio < prev.prio) then
+                bestBySlot[sk] = {
+                  spell = spell, item = item, gain = gain, how = how, slot = sk,
+                  isShield = (eqLoc == "INVTYPE_SHIELD" or subClassID == 6),
+                  crafter = cr.key, class = cr.class, own = cr.own, guild = cr.guild, prio = cr.prio,
+                }
+              end
+            elseif GS and tc.level and reqLvl and reqLvl > tc.level and reqLvl <= tc.level + SOON_LOOKAHEAD then
+              local sup, sgain, show, sslot = GS.UpgradeFor(item, tc, ns.ItemScore, SOON_LOOKAHEAD)
+              if sup and sgain and sgain > 0 then
+                local sk = sslot or 0
+                local prev = soonBySlot[sk]
+                if not prev or sgain > prev.gain + 1e-6
+                  or (math.abs(sgain - prev.gain) <= 1e-6 and cr.prio < prev.prio) then
+                  soonBySlot[sk] = {
+                    spell = spell, item = item, gain = sgain, how = show, slot = sk, reqLevel = reqLvl,
                     isShield = (eqLoc == "INVTYPE_SHIELD" or subClassID == 6),
                     crafter = cr.key, class = cr.class, own = cr.own, guild = cr.guild, prio = cr.prio,
                   }
-                end
-              elseif GS and tc.level and reqLvl and reqLvl > tc.level and reqLvl <= tc.level + SOON_LOOKAHEAD then
-                local sup, sgain, show, sslot = GS.UpgradeFor(item, tc, ns.ItemScore, SOON_LOOKAHEAD)
-                if sup and sgain and sgain > 0 then
-                  local sk = sslot or 0
-                  local prev = soonBySlot[sk]
-                  if not prev or sgain > prev.gain + 1e-6
-                    or (math.abs(sgain - prev.gain) <= 1e-6 and cr.prio < prev.prio) then
-                    soonBySlot[sk] = {
-                      spell = spell, item = item, gain = sgain, how = show, slot = sk, reqLevel = reqLvl,
-                      isShield = (eqLoc == "INVTYPE_SHIELD" or subClassID == 6),
-                      crafter = cr.key, class = cr.class, own = cr.own, guild = cr.guild, prio = cr.prio,
-                    }
-                  end
                 end
               end
             end
@@ -665,19 +703,22 @@ function Audit.PatternsForCrafter(crafterKey)
   local cr = chars[crafterKey]
   local lib = LibStub and LibStub("LibProfessionDB-1.0", true)
   if not (cr and lib and lib.GetRecipes) then return {} end
+  local sig = auditCacheSig or AuditSignature(chars)
+  if patternsCacheSig == sig and patternsCache[crafterKey] then return patternsCache[crafterKey] end
+  if patternsCacheSig ~= sig then patternsCache, patternsCacheSig = {}, sig end
   local GS = ns.GearScore
   local meKey = ns.CharKey()
   local knownAll = {}
   for _, set in pairs(cr.known or {}) do
     for sp in pairs(set) do knownAll[sp] = true end
   end
-  -- Build each group member's min bag size once for fast bag-pattern checks.
+  -- Build each group member's min bag size once for fast bag-pattern checks (0 = empty bag slot).
   local minBagOf = {}
   for tkey, tc in pairs(chars) do
     local mb
     for i = 1, 4 do -- special bags (quiver, soul bag) are nil holes
       local sz = (tc.bagSizes or {})[i]
-      if type(sz) == "number" and sz > 0 and (not mb or sz < mb) then mb = sz end
+      if type(sz) == "number" and sz >= 0 and (not mb or sz < mb) then mb = sz end
     end
     minBagOf[tkey] = mb
   end
@@ -779,5 +820,6 @@ function Audit.PatternsForCrafter(crafterKey)
       out[#out + 1] = p
     end
   end
+  patternsCache[crafterKey] = out
   return out
 end

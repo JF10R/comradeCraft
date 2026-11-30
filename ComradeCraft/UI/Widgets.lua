@@ -558,8 +558,9 @@ local function CreateRow()
   r.bBox:SetMaxLetters(6)
   r.bBox:SetJustifyH("CENTER")
   r.bBox:SetScript("OnEnterPressed", function(self)
+    local v = tonumber(self:GetText())
     self:ClearFocus()
-    if self.key then ns.SetBudget(self.key, tonumber(self:GetText())) end
+    if self.key then ns.SetBudget(self.key, v) end
   end)
   r.bBox:SetScript("OnEscapePressed", function(self) self:SetText(self.value or "") self:ClearFocus() end)
   r.bBox:SetScript("OnEditFocusLost", function(self) self:SetText(self.value or "") end)
@@ -753,17 +754,17 @@ local function CreateToggle()
   b.under:SetPoint("BOTTOMRIGHT", -1, 0)
   b.under:SetColorTexture(0.95, 0.78, 0.20, 1)
   b:SetHighlightTexture("Interface\\Buttons\\UI-Listbox-Highlight2", "ADD")
-  b:SetScript("OnClick", function(self) if self.fn and not self.active then self.fn() end end)
+  b:SetScript("OnClick", function(self) if self.fn and (not self.active or self.toggleOff) then self.fn() end end)
   return b
 end
 
-local function Toggle(x, y, text, active, enabled, fn)
+local function Toggle(x, y, text, active, enabled, fn, allowToggleOff)
   local b = Acquire(toggles, CreateToggle)
   b:ClearAllPoints()
   b:SetPoint("TOPLEFT", U.content, "TOPLEFT", x, y)
   b:SetWidth(110) -- pooled: a caller may have widened it
   b.label:SetText(text)
-  b.active, b.fn = active, enabled and fn or nil
+  b.active, b.fn, b.toggleOff = active, enabled and fn or nil, allowToggleOff and true or nil
   if active then
     b.bg:SetColorTexture(0.15, 0.15, 0.19, 0.96)
     SetBorderColor(b, 0.78, 0.64, 0.24, 0.9)

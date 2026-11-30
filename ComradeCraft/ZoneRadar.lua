@@ -52,12 +52,27 @@ local function FriendlyNpc(npcID)
   return f == "AH" or (f == "A" and mine == "Alliance") or (f == "H" and mine == "Horde")
 end
 
+local radarCache, radarCacheKey, radarGen = nil, nil, 0
+function Radar.Invalidate()
+  radarGen = radarGen + 1
+  radarCache, radarCacheKey = nil, nil
+end
+if ns.On then
+  ns.On("ZONE_CHANGED_NEW_AREA", Radar.Invalidate)
+end
+
 -- Pure: scans `uiMap` (defaults to current player map) for everything useful to the group:
 --   kind = "rare" | "vendor" | "pattern" | "mat"
 -- Returns list sorted by priority (rare -> vendor -> pattern -> mat), and zone name.
 function Radar.Scan(uiMap)
   uiMap = uiMap or (C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player"))
   if not uiMap then return {}, nil end
+  local now = time and time() or 0
+  local ckey = tostring(uiMap) .. "|" .. tostring(radarGen) .. "|" .. tostring(ComradeCraftDB)
+    .. "|" .. tostring(LibQuestieDB) .. "|" .. tostring(UnitFactionGroup and UnitFactionGroup("player"))
+  if radarCache and radarCacheKey == ckey and (now - radarCache.t) <= 3 then
+    return radarCache.out, radarCache.zoneName
+  end
   local zoneName = MapName(uiMap)
   local out, seen = {}, {}
   local chars = ns.AllChars and ns.AllChars() or {}
@@ -146,7 +161,7 @@ function Radar.Scan(uiMap)
     if src then
       local who = {}
       for i = 1, math.min(3, #(p.forList or {})) do
-        who[#who + 1] = p.forList[i].key:match("^[^-]+") or p.forList[i].key
+        who[#who + 1] = ns.DisplayName(p.forList[i].key)
       end
       local whoTxt = table.concat(who, ", ")
       local patLabel = (p.item and p.item ~= 0 and ns.ItemName and ns.ItemName(p.item)) or ns.SpellName(spell)
@@ -219,7 +234,7 @@ function Radar.Scan(uiMap)
           if best then
             local who = {}
             for i = 1, math.min(2, #(row.by or {})) do
-              who[#who + 1] = row.by[i].key:match("^[^-]+") or row.by[i].key
+              who[#who + 1] = ns.DisplayName(row.by[i].key)
             end
             Push("mat:" .. row.item, {
               kind = best.sp.rare and "rare" or "mat", prio = best.sp.rare and 1 or 4,
@@ -239,6 +254,7 @@ function Radar.Scan(uiMap)
     if a.prio ~= b.prio then return a.prio < b.prio end
     return (a.label or "") < (b.label or "")
   end)
+  radarCache, radarCacheKey = { out = out, zoneName = zoneName, t = now }, ckey
   return out, zoneName
 end
 

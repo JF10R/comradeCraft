@@ -90,7 +90,18 @@ local function RenderSide(sel)
   Add("groupplan", L["Group plan"], planSub)
   local wList = ns.Wishlist and ns.Wishlist.List() or {}
   local wReady = 0
-  for _, e in ipairs(wList) do if ns.Wishlist.Progress(e).bagReady then wReady = wReady + 1 end end
+  if #wList > 0 and ns.Wishlist and ns.Wishlist.ProgressAll then
+    local byChar = {}
+    for _, e in ipairs(wList) do
+      byChar[e.char] = byChar[e.char] or {}
+      byChar[e.char][#byChar[e.char] + 1] = e
+    end
+    for ck, list in pairs(byChar) do
+      for _, prog in ipairs(ns.Wishlist.ProgressAll(list, chars[ck] or {}, ck)) do
+        if prog.bagReady then wReady = wReady + 1 end
+      end
+    end
+  end
   local wSub = wReady > 0 and ("|cff40ff40" .. L["%d ready"]:format(wReady) .. "|r")
     or (#wList > 0 and ("|cff9d9d9d" .. ns.Plural(#wList, "%d tracked", "%d tracked") .. "|r")
     or ("|cff9d9d9d" .. L["none pinned"] .. "|r"))
@@ -139,6 +150,7 @@ local function RenderSide(sel)
   for _, key in ipairs(charKeys) do
     local c = chars[key]
     local matchFilter = sideFilter == "" or key:lower():find(sideFilter, 1, true)
+      or (ns.DisplayName and ns.DisplayName(key):lower():find(sideFilter, 1, true))
       or (c.peer and (PeerName(c) or ""):lower():find(sideFilter, 1, true))
     if matchFilter or sel == key then
       local shown = 0
@@ -834,7 +846,7 @@ function ns.MinimapSummary(tt)
     for i = 1, math.min(#give, 5) do
       local g = give[i]
       tt:AddDoubleLine(((ItemInfo(g.item)) or ("item:" .. g.item)) .. " x" .. g.n,
-        "-> " .. (g.to:match("^[^-]+") or g.to) .. " " .. ns.UrgencyText(g.step), 1, 1, 1, 1, 1, 1)
+        "-> " .. ns.DisplayName(g.to) .. " " .. ns.UrgencyText(g.step), 1, 1, 1, 1, 1, 1)
     end
   end
 end
@@ -850,8 +862,19 @@ function ns.UpdateLDB()
     return
   end
   local ready = 0
-  for _, e in ipairs(ns.Wishlist and ns.Wishlist.List() or {}) do
-    if ns.Wishlist.Progress(e).bagReady then ready = ready + 1 end
+  local wList = ns.Wishlist and ns.Wishlist.List() or {}
+  if #wList > 0 and ns.Wishlist and ns.Wishlist.ProgressAll then
+    local chars = ns.AllChars()
+    local byChar = {}
+    for _, e in ipairs(wList) do
+      byChar[e.char] = byChar[e.char] or {}
+      byChar[e.char][#byChar[e.char] + 1] = e
+    end
+    for ck, list in pairs(byChar) do
+      for _, prog in ipairs(ns.Wishlist.ProgressAll(list, chars[ck] or {}, ck)) do
+        if prog.bagReady then ready = ready + 1 end
+      end
+    end
   end
   if ready > 0 then
     ldbObj.text = "|cff40ff40" .. L["%d ready"]:format(ready) .. "|r"

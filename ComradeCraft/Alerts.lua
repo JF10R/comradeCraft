@@ -185,17 +185,18 @@ function Alerts.ScanCooldowns()
   local c = ns.CharData()
   c.cooldowns = c.cooldowns or {}
   local long, shared = {}, {}
+  local nowS, nowG = Now(), GetTime and GetTime() or 0 -- snapshot once so shared locks never split across a second boundary
   for _, set in pairs(c.known or {}) do
     for spell in pairs(set) do
       local start, duration = Cooldown(spell)
       if not duration then
         -- unknown now (secret value): keep what we had
       elseif duration > LONG_CD then
-        c.cooldowns[spell] = math.floor(Now() + (start + duration - (GetTime and GetTime() or 0)))
+        c.cooldowns[spell] = math.floor(nowS + (start + duration - nowG))
         local k = start .. ":" .. duration
         long[spell], shared[k] = { start, duration, k }, (shared[k] or 0) + 1
-      elseif duration == 0 and c.cooldowns[spell] and c.cooldowns[spell] > Now() + 60 then
-        c.cooldowns[spell] = Now() -- reset early (a game change): ready
+      elseif duration == 0 and c.cooldowns[spell] and c.cooldowns[spell] > nowS + 60 then
+        c.cooldowns[spell] = nowS -- reset early (a game change): ready
       end
     end
   end
@@ -255,7 +256,7 @@ end
 -- upgrade, not shown before. Returns { { key, spell, item, gain, how } }.
 function Alerts.FindUpgrades()
   local me = ns.CharData()
-  local st, out = State(), {}
+  local st, out, bestBySpell = State(), {}, {}
   for key, c in pairs(ns.AllChars()) do
     if c.peer then
       for _, set in pairs(c.known or {}) do
@@ -265,38 +266,47 @@ function Alerts.FindUpgrades()
           local seenKey = ns.CharKey() .. "|" .. spell
           if item and item ~= 0 and not st.upgradeSeen[seenKey] and not (ns.IsBoP and ns.IsBoP(item)) then
             local up, gain, how = ns.UpgradeFor(item, me)
-            if up and gain then out[#out + 1] = { key = key, spell = spell, item = item, gain = gain, how = how } end
+            if up and gain then
+              local prev = bestBySpell[spell]
+              if not prev or gain > prev.gain or (gain == prev.gain and key < prev.key) then
+                bestBySpell[spell] = { key = key, spell = spell, item = item, gain = gain, how = how }
+              end
+            end
           end
         end
       end
     end
   end
-  table.sort(out, function(a, b) return a.gain > b.gain end)
+  for _, u in pairs(bestBySpell) do out[#out + 1] = u end
+  table.sort(out, function(a, b) return a.gain > b.gain or (a.gain == b.gain and a.spell < b.spell) end)
   return out
 end
 
 function Alerts.CheckUpgrades()
   if not (ComradeCraftDB and ComradeCraftDB.chars and Alerts.On("upgrade")) then return end
-  local st = State()
-  for i, u in ipairs(Alerts.FindUpgrades()) do
-    if i > 3 then break end -- a few at a time; the rest come next check
+  local st, shown = State(), 0
+  for _, u in ipairs(Alerts.FindUpgrades()) do
+    if shown >= 3 then break end -- a few at a time; the rest come next check
     local seenKey = ns.CharKey() .. "|" .. u.spell
-    st.upgradeSeen[seenKey] = true
-    local get = (C_Item and C_Item.GetItemInfo) or GetItemInfo
-    local name, _, _, _, _, _, _, _, _, icon = get(u.item)
-    local detail = u.how == "pawn" and L["+%d with Pawn"]:format(math.floor(u.gain + 0.5))
-      or u.how == "stats" and (L["+%d score"]:format(math.floor(u.gain + 0.5)) .. (function()
-        local s = StatSummary(u.item)
-        return s ~= "" and (" (" .. s .. ")") or ""
-      end)())
-      or (L["+%d item levels"]:format(math.floor(u.gain + 0.5)) .. (function()
-        local s = StatSummary(u.item)
-        return s ~= "" and (" (" .. s .. ")") or ""
-      end)())
-    Alerts.Notify({ title = L["%s can craft an upgrade for you"]:format(ns.DisplayName(u.key)),
-      text = (name or ns.SpellName(u.spell)) .. ": " .. detail, icon = icon, item = u.item, sticky = true,
-      buttons = { { L["Ask for it"], function() ns.Requests.ShowDialog(u.key, u.spell) end },
-        { L["Not interested"], function() end } } })
+    if not st.upgradeSeen[seenKey] then
+      st.upgradeSeen[seenKey] = true
+      shown = shown + 1
+      local get = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+      local name, _, _, _, _, _, _, _, _, icon = get(u.item)
+      local detail = u.how == "pawn" and L["+%d with Pawn"]:format(math.floor(u.gain + 0.5))
+        or u.how == "stats" and (L["+%d score"]:format(math.floor(u.gain + 0.5)) .. (function()
+          local s = StatSummary(u.item)
+          return s ~= "" and (" (" .. s .. ")") or ""
+        end)())
+        or (L["+%d item levels"]:format(math.floor(u.gain + 0.5)) .. (function()
+          local s = StatSummary(u.item)
+          return s ~= "" and (" (" .. s .. ")") or ""
+        end)())
+      Alerts.Notify({ title = L["%s can craft an upgrade for you"]:format(ns.DisplayName(u.key)),
+        text = (name or ns.SpellName(u.spell)) .. ": " .. detail, icon = icon, item = u.item, sticky = true,
+        buttons = { { L["Ask for it"], function() ns.Requests.ShowDialog(u.key, u.spell) end },
+          { L["Not interested"], function() end } } })
+    end
   end
 end
 
@@ -369,7 +379,7 @@ function Alerts.CheckKeep()
 end
 
 -- After a sale: an item the group needs in the merchant's buyback list gets a Buy back button.
-local buybackSeen = {}
+local buybackCounts = {} -- [link] = count of stacks seen at last check
 local function BuybackItems()
   local out = {}
   for i = 1, (GetNumBuybackItems and GetNumBuybackItems() or 0) do
@@ -382,13 +392,16 @@ end
 
 function Alerts.CheckBuyback(prime)
   if not (ComradeCraftDB and ComradeCraftDB.chars) then return end
+  local curCounts, idOfLink = {}, {}
   for _, b in ipairs(BuybackItems()) do
-
-    if not buybackSeen[b.link] then
-      buybackSeen[b.link] = true
-      local text = not prime and Alerts.On("keep") and WantedText(b.id)
+    curCounts[b.link] = (curCounts[b.link] or 0) + 1
+    idOfLink[b.link] = b.id
+  end
+  for link, cnt in pairs(curCounts) do
+    if cnt > (buybackCounts[link] or 0) then
+      local id = idOfLink[link]
+      local text = not prime and Alerts.On("keep") and WantedText(id)
       if text then
-        local id = b.id
         Alerts.Notify({ title = L["You sold %s"]:format(ItemName(id)), text = text, item = id, sticky = true,
           buttons = { { L["Buy back"], function()
             for _, x in ipairs(BuybackItems()) do
@@ -398,10 +411,11 @@ function Alerts.CheckBuyback(prime)
       end
     end
   end
+  buybackCounts = curCounts
 end
 
 ns.On("MERCHANT_SHOW", function()
-  buybackSeen = {}
+  buybackCounts = {}
   Alerts.CheckBuyback(true) -- earlier sales: no notice
   Alerts.CheckKeep()
 end)
