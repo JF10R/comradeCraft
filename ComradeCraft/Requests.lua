@@ -15,7 +15,7 @@ local TOMB_DAYS = 35       -- removed ids stay blocked longer than a mail lives 
 local STATUS = { pending = true, accepted = true, crafting = true, shipped = true, declined = true, done = true, cancelled = true }
 local BY_CRAFTER = { accepted = true, crafting = true, shipped = true, declined = true, done = true }
 -- Precedence: a higher rank always wins (a cancel beats a later accept); equal ranks go by time.
-local RANK = { pending = 1, accepted = 1, crafting = 1, cancelled = 2, declined = 2, shipped = 3, done = 4 }
+local RANK = { pending = 1, accepted = 2, crafting = 3, cancelled = 4, declined = 4, shipped = 5, done = 6 }
 
 local function Now() return (GetServerTime and GetServerTime()) or time() end
 local function DB()
@@ -32,9 +32,24 @@ local function Forget(rid)
   Tombs()[rid] = Now()
 end
 
+local function LocalCharKey(key)
+  local chars = ComradeCraftDB and ComradeCraftDB.chars
+  if not (chars and key) then return nil end
+  if chars[key] then return key end
+  if ns.IsSameChar then
+    for k in pairs(chars) do
+      if ns.IsSameChar(key, k) then return k end
+    end
+  end
+  return nil
+end
+
 -- Role of this account in a request: "crafter" (it is for one of our characters) or "requester".
 function Requests.Role(r)
-  return ComradeCraftDB.chars and ComradeCraftDB.chars[r.to] and not r.toPeer and "crafter" or "requester"
+  if not r then return "requester" end
+  if r.fromPeer and not r.toPeer then return "crafter" end
+  if r.toPeer and not r.fromPeer then return "requester" end
+  return LocalCharKey(r.to) and not r.toPeer and "crafter" or "requester"
 end
 
 -- The other side's account id.
@@ -133,18 +148,36 @@ local function KnownChar(key)
   return false
 end
 
+local function CleanNote(s)
+  if type(s) ~= "string" then return nil end
+  s = s:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("[%c|]", " ")
+  s = s:gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s+", " ")
+  if s == "" then return nil end
+  if #s > 120 then
+    s = s:sub(1, 120)
+    -- Avoid splitting a trailing multi-byte UTF-8 sequence.
+    while #s > 0 and s:byte(#s) >= 0x80 and s:byte(#s) <= 0xBF do
+      s = s:sub(1, #s - 1)
+    end
+    if #s > 0 and s:byte(#s) >= 0xC0 then s = s:sub(1, #s - 1) end
+    s = s:gsub("%s+$", "")
+  end
+  return s ~= "" and s or nil
+end
+
 -- A request (new or changed) from peer `id`, whispered by `sender`. Acknowledged either way.
 function Requests.OnRemote(id, q, sender)
   local clean = Requests.Clean(q)
   if not clean then return end
   local db = DB()
   local mine = db[clean.id]
+  local toKey = LocalCharKey(clean.to)
   local function Ack()
     ns.Sync.Send({ t = "A", v = ns.Sync.PROTO, id = ComradeCraftDB.accountId, rid = clean.id, u = clean.updated },
       "WHISPER", sender)
   end
   if not mine and Tombs()[clean.id] then Ack() return end -- removed here: stays removed
-  if not mine and clean.status == "pending" and ComradeCraftDB.chars[clean.to] and not PeerOwns(id, clean.from, sender) then
+  if not mine and clean.status == "pending" and toKey and not PeerOwns(id, clean.from, sender) then
     return -- not acked: resent once their character list (HELLO) has reached us
   end
   if not mine then
@@ -153,7 +186,7 @@ function Requests.OnRemote(id, q, sender)
     end
     -- New: only kept when it is for one of our characters and still open. Always acknowledged
     -- (or it would be re-sent forever); one for a character we do not have is declined.
-    if not (ComradeCraftDB.chars[clean.to] and clean.status == "pending") then
+    if not (toKey and clean.status == "pending") then
       Ack()
       if clean.status == "pending" then
         local back = Wire(clean)
@@ -162,6 +195,7 @@ function Requests.OnRemote(id, q, sender)
       end
       return
     end
+    clean.to = toKey
     clean.fromPeer, clean.acked = id, clean.updated
     db[clean.id] = clean
     if ns.Alerts and ns.Alerts.On("requests") then
@@ -179,7 +213,9 @@ function Requests.OnRemote(id, q, sender)
     end
   elseif OtherPeer(mine) == id
     and ((RANK[clean.status] or 0) > (RANK[mine.status] or 0)
-      or (RANK[clean.status] == RANK[mine.status] and clean.updated > (mine.updated or 0)))
+      or (RANK[clean.status] == RANK[mine.status]
+        and (clean.updated > (mine.updated or 0)
+          or (clean.updated == (mine.updated or 0) and (clean.sentQty or 0) > (mine.sentQty or 0)))))
     -- Each side may only make its own moves: the requester cancels, the crafter answers.
     and ((Requests.Role(mine) == "crafter" and clean.status == "cancelled")
       or (Requests.Role(mine) == "requester" and BY_CRAFTER[clean.status])) then
@@ -194,11 +230,15 @@ function Requests.OnRemote(id, q, sender)
   end
   Ack()
   if ns.RefreshWindow then ns.RefreshWindow() end
+  if ns.UpdateLDB then ns.UpdateLDB() end
 end
 
 function Requests.OnAck(id, rid, u)
   local r = type(rid) == "string" and DB()[rid]
-  if r and OtherPeer(r) == id and r.updated == u then r.acked = u end
+  if r and OtherPeer(r) == id and r.updated == u and r.acked ~= u then
+    r.acked = u
+    if ns.RefreshWindow then ns.RefreshWindow() end
+  end
 end
 
 -- New request from one of our characters to a group member's character (key from AllChars).
@@ -209,7 +249,7 @@ function Requests.Create(to, spell, qty, note, meta)
   local now = Now()
   local r = { id = ("%s-%d-%d"):format(ComradeCraftDB.accountId or "x", now, math.random(1000, 9999)),
     from = ns.CharKey(), to = to, toPeer = target.peer, spell = spell, item = ns.Recipes[spell][5],
-    qty = math.max(1, math.min(1000, math.floor(qty or 1))), note = note ~= "" and note or nil,
+    qty = math.max(1, math.min(1000, math.floor(qty or 1))), note = CleanNote(note),
     deliverTo = meta and meta.deliverTo or nil, chainId = meta and meta.chainId or nil,
     chainStep = meta and meta.chainStep or nil, chainTotal = meta and meta.chainTotal or nil,
     blockedBy = meta and meta.blockedBy or nil,
@@ -219,6 +259,7 @@ function Requests.Create(to, spell, qty, note, meta)
   ns.Log(("request: %s -> %s spell %d x%d"):format(r.from, r.to, spell, r.qty))
   ns.Print(L["Request sent to %s. It is delivered as soon as you are both online."]:format(ns.DisplayName(to)))
   if ns.RefreshWindow then ns.RefreshWindow() end
+  if ns.UpdateLDB then ns.UpdateLDB() end
   return r
 end
 
@@ -229,13 +270,14 @@ function Requests.CreateItem(to, itemID, qty, note)
   local now = Now()
   local r = { id = ("%s-%d-%d"):format(ComradeCraftDB.accountId or "x", now, math.random(1000, 9999)),
     from = ns.CharKey(), to = to, toPeer = target.peer, spell = 0, item = itemID,
-    qty = math.max(1, math.min(1000, math.floor(qty or 1))), note = note ~= "" and note or nil,
+    qty = math.max(1, math.min(1000, math.floor(qty or 1))), note = CleanNote(note),
     status = "pending", created = now, updated = now }
   DB()[r.id] = r
   Send(r)
   ns.Log(("bank request: %s -> %s item %d x%d"):format(r.from, r.to, itemID, r.qty))
   ns.Print(L["Request sent to %s. It is delivered as soon as you are both online."]:format(ns.DisplayName(to)))
   if ns.RefreshWindow then ns.RefreshWindow() end
+  if ns.UpdateLDB then ns.UpdateLDB() end
   return r
 end
 
@@ -246,12 +288,14 @@ function Requests.Set(rid, status)
   r.status, r.updated = status, Now()
   Send(r)
   if ns.RefreshWindow then ns.RefreshWindow() end
+  if ns.UpdateLDB then ns.UpdateLDB() end
 end
 
 -- Forgets a finished request on this side only.
 function Requests.Remove(rid)
   Forget(rid)
   if ns.RefreshWindow then ns.RefreshWindow() end
+  if ns.UpdateLDB then ns.UpdateLDB() end
 end
 
 -- Sorted lists for the window: incoming (for our characters) and outgoing.
@@ -348,7 +392,10 @@ function Requests.OnItemSent(toKey, itemID, qty)
       changed = changed + 1
     end
   end
-  if changed > 0 and ns.RefreshWindow then ns.RefreshWindow() end
+  if changed > 0 then
+    if ns.RefreshWindow then ns.RefreshWindow() end
+    if ns.UpdateLDB then ns.UpdateLDB() end
+  end
   return changed
 end
 
@@ -357,25 +404,36 @@ ns.On("UNIT_SPELLCAST_SUCCEEDED", function(unit, _, spellID)
   local me = ns.CharKey()
   local changed = false
   for _, r in pairs(DB()) do
-    if Requests.Role(r) == "crafter" and r.to == me and r.status == "accepted" and r.spell == spellID then
+    if Requests.Role(r) == "crafter" and (r.to == me or (ns.IsSameChar and ns.IsSameChar(r.to, me)))
+      and r.status == "accepted" and r.spell == spellID then
       r.status, r.updated = "crafting", Now()
       Send(r)
       changed = true
     end
   end
-  if changed and ns.RefreshWindow then ns.RefreshWindow() end
+  if changed then
+    if ns.RefreshWindow then ns.RefreshWindow() end
+    if ns.UpdateLDB then ns.UpdateLDB() end
+  end
 end)
 
 -- Login prune: finished requests after KEEP_DAYS, open ones after OPEN_DAYS without change.
 function Requests.Prune()
-  local now = Now()
+  local now, changed = Now(), false
   for rid, r in pairs(DB()) do
     local finished = r.status == "done" or r.status == "shipped" or r.status == "declined" or r.status == "cancelled"
     local age = now - math.max(r.updated or 0, r.created or 0) -- mail requests start at updated = 0
-    if age > (finished and KEEP_DAYS or OPEN_DAYS) * 86400 then Forget(rid) end
+    if age > (finished and KEEP_DAYS or OPEN_DAYS) * 86400 then
+      Forget(rid)
+      changed = true
+    end
   end
   for rid, t in pairs(Tombs()) do
     if now - t > TOMB_DAYS * 86400 then Tombs()[rid] = nil end
+  end
+  if changed then
+    if ns.RefreshWindow then ns.RefreshWindow() end
+    if ns.UpdateLDB then ns.UpdateLDB() end
   end
 end
 
@@ -388,23 +446,89 @@ end)
 -- its inbox headers and adds it. Answers still travel by the sync.
 function Requests.MailOn() return ComradeCraftDB.settings and ComradeCraftDB.settings.mailRequests == true end
 
--- Pure: subject "[CC:<spell>:<qty>:<rid>] <name>" (64 chars max) and its parser.
+-- Pure: subject "[CC:<spell>:<qty>:<rid>] <name>" or "[CC:0:<qty>:<rid>:<item>] <name>" (64 chars max) and its parser.
 function Requests.MailSubject(r)
+  if r.spell == 0 and r.item and r.item > 0 then
+    return (("[CC:0:%d:%s:%d] %s"):format(r.qty, r.id, r.item, Requests.Label(r))):sub(1, 64)
+  end
   return (("[CC:%d:%d:%s] %s"):format(r.spell, r.qty, r.id, ns.SpellName(r.spell))):sub(1, 64)
 end
 function Requests.ParseSubject(subject)
-  local spell, qty, rid = (subject or ""):match("^%[CC:(%d+):(%d+):([%w%-]+)%]")
+  local spell, qty, rid, item = (subject or ""):match("^%[CC:(%d+):(%d+):([%w%-]+):(%d+)%]")
+  if spell then return tonumber(spell), tonumber(qty), rid, tonumber(item) end
+  spell, qty, rid = (subject or ""):match("^%[CC:(%d+):(%d+):([%w%-]+)%]")
   if not spell then return nil end
   return tonumber(spell), tonumber(qty), rid
 end
 
+local function NormRealm(r)
+  if ns.NormRealm then return ns.NormRealm(r) end
+  return type(r) == "string" and r:gsub("[%s%-']", ""):lower() or ""
+end
+
+local function SplitSenderKey(k)
+  if type(k) ~= "string" then return nil end
+  local b, r = k:match("^([^-]+)-(.*)$")
+  b = (b or k):gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s+", " "):lower()
+  if b == "" then return nil end
+  return b, b:match("^%S+"), b:find(" ", 1, true) ~= nil, NormRealm(r)
+end
+
 -- Group member's character key for a mail sender name, and its account id.
 local function SenderKey(sender)
-  local short = (sender or ""):match("^[^-]+")
-  if not short then return nil end
-  for key, c in pairs(ns.AllChars()) do
-    if c.peer and (key:match("^[^-]+") or key) == short then return key, c.peer end
+  if type(sender) ~= "string" or sender == "" then return nil end
+  local chars = ns.AllChars and ns.AllChars() or {}
+  local peers = ComradeCraftDB and ComradeCraftDB.peers or {}
+  for key, c in pairs(chars) do
+    if c.peer and ns.IsSameChar and ns.IsSameChar(sender, key) then return key, c.peer end
   end
+  for pid, p in pairs(peers) do
+    if type(p) == "table" and p.included then
+      if p.name and ns.IsSameChar and ns.IsSameChar(sender, p.name) then return p.name, pid end
+      for k in pairs(p.names or {}) do
+        if ns.IsSameChar and ns.IsSameChar(sender, k) then return k, pid end
+      end
+    end
+  end
+  local _, first, hasSp, sRealm = SplitSenderKey(sender)
+  if not first then return nil end
+  local function LooseMatch(k)
+    local _, kf, kSp, kRealm = SplitSenderKey(k)
+    return kf == first and hasSp ~= kSp and (sRealm == "" or kRealm == "" or sRealm == kRealm)
+  end
+  local matchKey, matchPeer, ambig
+  for key, c in pairs(chars) do
+    if c.peer and LooseMatch(key) then
+      if matchKey then ambig = true break end
+      matchKey, matchPeer = key, c.peer
+    end
+  end
+  if ambig then return nil end
+  if matchKey then return matchKey, matchPeer end
+  for pid, p in pairs(peers) do
+    if type(p) == "table" and p.included then
+      local function ConsiderPeerKey(k)
+        if not LooseMatch(k) then return end
+        if not matchKey then
+          matchKey, matchPeer = k, pid
+        elseif matchPeer ~= pid or (k ~= matchKey and not (ns.IsSameChar and ns.IsSameChar(k, matchKey))) then
+          ambig = true
+        elseif not matchKey:find("-", 1, true) and k:find("-", 1, true) then
+          matchKey = k
+        end
+      end
+      if p.name then ConsiderPeerKey(p.name) end
+      if not ambig then
+        for k in pairs(p.names or {}) do
+          ConsiderPeerKey(k)
+          if ambig then break end
+        end
+      end
+      if ambig then break end
+    end
+  end
+  if ambig then return nil end
+  return matchKey, matchPeer
 end
 
 -- Inbox headers -> new incoming requests for the character reading the mail.
@@ -413,22 +537,27 @@ function Requests.ScanInbox()
   local db, added = DB(), 0
   for i = 1, GetInboxNumItems() do
     local _, _, sender, subject = GetInboxHeaderInfo(i)
-    local spell, qty, rid = Requests.ParseSubject(subject)
+    local spell, qty, rid, item = Requests.ParseSubject(subject)
     local from, peer = SenderKey(sender)
     local p = peer and ComradeCraftDB.peers and ComradeCraftDB.peers[peer]
-    if spell and ns.Recipes[spell] and from and p and p.included and not db[rid] and not Tombs()[rid] then
+    local valid = spell and ((spell > 0 and ns.Recipes[spell]) or (spell == 0 and item and item > 0))
+    if valid and from and p and p.included and not db[rid] and not Tombs()[rid] then
       local now = Now()
-      db[rid] = { id = rid, from = from, to = ns.CharKey(), fromPeer = peer, spell = spell,
-        item = ns.Recipes[spell][5], qty = math.max(1, math.min(1000, qty)), status = "pending",
+      local req = { id = rid, from = from, to = ns.CharKey(), fromPeer = peer, spell = spell,
+        item = spell == 0 and item or ns.Recipes[spell][5],
+        qty = math.max(1, math.min(1000, qty)), status = "pending",
         created = now, updated = 0, acked = 0, byMail = true }
+      db[rid] = req
       added = added + 1
-      ns.Print(L["%s asks %s to craft %dx %s."]:format(ns.DisplayName(from),
-        ns.DisplayName(ns.CharKey()), qty, ns.SpellName(spell)) .. " " .. L["(by mail)"])
+      local msgFmt = spell == 0 and L["%s asks %s for %dx %s."] or L["%s asks %s to craft %dx %s."]
+      ns.Print(msgFmt:format(ns.DisplayName(from),
+        ns.DisplayName(ns.CharKey()), qty, Requests.Label(req)) .. " " .. L["(by mail)"])
     end
   end
   if added > 0 then
     ns.Log(("requests: %d from the inbox"):format(added))
     if ns.RefreshWindow then ns.RefreshWindow() end
+    if ns.UpdateLDB then ns.UpdateLDB() end
   end
 end
 ns.On("MAIL_INBOX_UPDATE", function() Requests.ScanInbox() end)
@@ -516,7 +645,7 @@ function Requests.SendChain(steps, note)
   local chars = ns.AllChars and ns.AllChars() or {}
   for idx, st in ipairs(steps) do
     local tag = ("[Chain %d/%d -> %s]"):format(idx, #steps, finalName)
-    local fullNote = (type(note) == "string" and note ~= "") and (tag .. " " .. note) or tag
+    local fullNote = CleanNote((type(note) == "string" and note ~= "") and (tag .. " " .. note) or tag)
     local c = chars[st.to]
     if c and c.peer then
       local req = Requests.Create(st.to, st.spell, st.qty, fullNote, {
@@ -531,7 +660,8 @@ function Requests.SendChain(steps, note)
         sent = sent + 1
       end
     elseif ns.Wishlist and ns.Wishlist.Add then
-      local destShort = (st.deliverTo or final.to):match("^[^-]+") or (st.deliverTo or final.to)
+      local destKey = st.deliverTo or final.to
+      local destShort = ns.DisplayName and ns.DisplayName(destKey) or (destKey:match("^[^-]+") or destKey)
       ns.Wishlist.Add(st.spell, st.qty, destShort, fullNote, true, st.to)
       sent = sent + 1
     end

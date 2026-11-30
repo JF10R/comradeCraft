@@ -176,6 +176,7 @@ end
 local function NormRealm(r)
   return type(r) == "string" and r:gsub("[%s%-']", ""):lower() or ""
 end
+ns.NormRealm = NormRealm
 
 local function NameSeparator()
   local c = type(Constants) == "table" and Constants.CharacterNameSeparatorConsts or nil
@@ -239,15 +240,133 @@ local function IsBogusSurnameRealm(r, fullName)
   return surname ~= nil and NormRealm(r) == NormRealm(surname)
 end
 
--- Remembers a seen two-part Forever name ("First Last") so legacy 1-word peer keys auto-resolve.
-function ns.RememberFullName(full)
-  if type(full) ~= "string" or not ComradeCraftDB then return end
+local function CleanFullName(full)
+  if type(full) ~= "string" or full:find("[%c|]") then return nil end
   local clean = (full:match("^[^-]+") or full):gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s+", " ")
-  if not clean:find(" ", 1, true) then return end
+  if not clean:find(" ", 1, true) then return nil end
   local first = clean:match("^%S+")
-  if not (first and #first >= 2) then return end
+  if not (first and #first >= 2) then return nil end
+  return clean, first:lower()
+end
+
+local negFullNameCache, negCacheDB = {}, nil
+function ns.InvalidateFullNameCache()
+  negFullNameCache = {}
+end
+
+local function ScanFullNameSources(target, includeMailAndPostbox)
+  local byFirst, byFirstClass, fullClass = {}, {}, {}
+  local hasClassless = {}
+  local function Consider(full, cls)
+    local clean, low = CleanFullName(full)
+    if not clean or (target and low ~= target) then return end
+    local lc = clean:lower()
+    if type(cls) == "string" and cls ~= "" then
+      fullClass[lc] = cls
+      local fc = low .. "|" .. cls
+      if byFirstClass[fc] == nil then byFirstClass[fc] = clean
+      elseif byFirstClass[fc] and byFirstClass[fc]:lower() ~= lc then byFirstClass[fc] = false end
+    else
+      hasClassless[low] = hasClassless[low] or {}
+      hasClassless[low][lc] = true
+    end
+    if byFirst[low] == nil then byFirst[low] = clean
+    elseif byFirst[low] and byFirst[low]:lower() ~= lc then byFirst[low] = false end
+  end
+  local playerCls = UnitClass and select(2, UnitClass("player"))
+  Consider(ns.UnitFullName("player"), playerCls)
+  local db = ComradeCraftDB
+  if db then
+    for k, ch in pairs(db.chars or {}) do
+      Consider(k, type(ch) == "table" and ch.class or nil)
+    end
+    for k, rec in pairs(db.remote or {}) do
+      Consider(k, type(rec) == "table" and rec.class or nil)
+    end
+    for _, p in pairs(db.peers or {}) do
+      if type(p) == "table" then
+        if p.name then Consider(p.name) end
+        for n in pairs(p.names or {}) do Consider(n) end
+        for ck, cs in pairs(p.chars or {}) do
+          Consider(ck, type(cs) == "table" and cs.cl or nil)
+        end
+      end
+    end
+    for k, e in pairs(db.directory or {}) do
+      if type(e) == "table" then
+        Consider(k, e.cl)
+        if e.name then Consider(e.name) end
+      end
+    end
+    for _, nk in pairs(db.renamed or {}) do Consider(nk) end
+  end
+  if IsInGuild and IsInGuild() and GetNumGuildMembers and GetGuildRosterInfo then
+    for i = 1, (GetNumGuildMembers() or 0) do
+      local gname, _, _, _, _, _, _, _, _, _, gcls = GetGuildRosterInfo(i)
+      if gname then Consider(gname, gcls) end
+    end
+  end
+  if C_FriendList and C_FriendList.GetNumFriends and C_FriendList.GetFriendInfoByIndex then
+    for i = 1, (C_FriendList.GetNumFriends() or 0) do
+      local info = C_FriendList.GetFriendInfoByIndex(i)
+      if info and info.name then Consider(info.name) end
+    end
+  end
+  if IsInGroup and IsInGroup() then
+    local n = (GetNumGroupMembers and GetNumGroupMembers()) or 0
+    local prefix = (IsInRaid and IsInRaid()) and "raid" or "party"
+    for i = 1, math.min(n, 40) do
+      local u = prefix .. i
+      local ucls = UnitClass and select(2, UnitClass(u))
+      Consider(ns.UnitFullName(u), ucls)
+    end
+  end
+  if includeMailAndPostbox then
+    if GetInboxNumItems and GetInboxHeaderInfo then
+      for i = 1, math.min(GetInboxNumItems() or 0, 50) do
+        local _, _, sender = GetInboxHeaderInfo(i)
+        if sender then Consider(sender) end
+      end
+    end
+    if type(_G.PostboxDB) == "table" then
+      local function ScanHist(tbl)
+        if type(tbl) ~= "table" then return end
+        if type(tbl.recipientHistory) == "table" then
+          for _, n in ipairs(tbl.recipientHistory) do Consider(n) end
+        end
+      end
+      ScanHist(_G.PostboxDB)
+      for _, v in pairs(_G.PostboxDB) do
+        if type(v) == "table" then
+          ScanHist(v)
+          for _, v2 in pairs(v) do ScanHist(v2) end
+        end
+      end
+    end
+  end
+  return byFirst, byFirstClass, fullClass, hasClassless
+end
+
+-- Remembers a seen two-part Forever name ("First Last") so legacy 1-word peer keys auto-resolve.
+-- Never overwrites an existing entry or stores an ambiguous first name.
+function ns.RememberFullName(full)
+  if not ComradeCraftDB then return end
+  local clean, low = CleanFullName(full)
+  if not clean then return end
   ComradeCraftDB.fullNames = ComradeCraftDB.fullNames or {}
-  ComradeCraftDB.fullNames[first:lower()] = clean
+  local prev = ComradeCraftDB.fullNames[low]
+  local prevClean, prevLow = CleanFullName(prev)
+  if prevClean and prevLow == low then
+    if prevClean:lower() == clean:lower() then return end
+    return
+  end
+  local byFirst = ScanFullNameSources(low, false)
+  local known = byFirst[low]
+  if known == false or (type(known) == "string" and known:lower() ~= clean:lower()) then return end
+  ComradeCraftDB.fullNames[low] = clean
+  for ck in pairs(negFullNameCache) do
+    if ck == low or ck:sub(1, #low + 1) == low .. "|" then negFullNameCache[ck] = nil end
+  end
 end
 
 -- Name shown for a character key: "First Last" when the key has it, else the full name known for
@@ -263,77 +382,67 @@ function ns.DisplayName(key)
   local pn = type(peer) == "table" and type(peer.name) == "string" and (peer.name:match("^[^-]+") or peer.name)
   if pn and pn:find(" ", 1, true) and (pn:match("^%S+") or ""):lower() == low then return pn end
   local full = db.fullNames and db.fullNames[low]
-  if type(full) == "string" and full:find(" ", 1, true) then return full end
+  local fClean, fLow = CleanFullName(full)
+  if fClean and fLow == low then return fClean end
   return name
 end
 
--- Resolves a unique "First Surname" for a bare first name across remembered names, peers,
--- guild roster, friends list, party/raid, inbox, and Postbox recipient history.
-function ns.ResolveFullName(firstName)
+-- Resolves a unique "First Surname" for a bare first name across live sources (checked first for
+-- ambiguity) and remembered names, with a negative cache invalidated on roster/char updates.
+function ns.ResolveFullName(firstName, class)
   if type(firstName) ~= "string" or firstName == "" then return nil end
   if firstName:find(" ", 1, true) then return firstName end
   local target = firstName:lower()
-  local saved = ComradeCraftDB and ComradeCraftDB.fullNames and ComradeCraftDB.fullNames[target]
-  if type(saved) == "string" and saved:find(" ", 1, true) then return saved end
+  if negCacheDB ~= ComradeCraftDB then negFullNameCache, negCacheDB = {}, ComradeCraftDB end
+  local hasClass = type(class) == "string" and class ~= ""
+  local cacheKey = hasClass and (target .. "|" .. class) or target
+  if negFullNameCache[cacheKey] then return nil end
+  local byFirst, byFirstClass, fullClass, hasClassless = ScanFullNameSources(target, true)
   local match
-  local function Consider(full)
-    if type(full) ~= "string" then return end
-    local clean = (full:match("^[^-]+") or full):gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s+", " ")
-    if not clean:find(" ", 1, true) then return end
-    local first = clean:match("^%S+")
-    if first and first:lower() == target then
-      if match == nil then match = clean
-      elseif match and match:lower() ~= clean:lower() then match = false end
-    end
-  end
-  Consider(ns.UnitFullName("player"))
-  if ComradeCraftDB then
-    for k in pairs(ComradeCraftDB.chars or {}) do Consider(k) end
-    for k in pairs(ComradeCraftDB.remote or {}) do Consider(k) end
-    for _, p in pairs(ComradeCraftDB.peers or {}) do
-      if p and p.name then Consider(p.name) end
-    end
-  end
-  if IsInGuild and IsInGuild() and GetNumGuildMembers and GetGuildRosterInfo then
-    for i = 1, (GetNumGuildMembers() or 0) do
-      local gname = GetGuildRosterInfo(i)
-      if gname then Consider(gname) end
-    end
-  end
-  if C_FriendList and C_FriendList.GetNumFriends and C_FriendList.GetFriendInfoByIndex then
-    for i = 1, (C_FriendList.GetNumFriends() or 0) do
-      local info = C_FriendList.GetFriendInfoByIndex(i)
-      if info and info.name then Consider(info.name) end
-    end
-  end
-  if IsInGroup and IsInGroup() then
-    local n = (GetNumGroupMembers and GetNumGroupMembers()) or 0
-    local prefix = (IsInRaid and IsInRaid()) and "raid" or "party"
-    for i = 1, math.min(n, 40) do Consider(ns.UnitFullName(prefix .. i)) end
-  end
-  if GetInboxNumItems and GetInboxHeaderInfo then
-    for i = 1, math.min(GetInboxNumItems() or 0, 50) do
-      local _, _, sender = GetInboxHeaderInfo(i)
-      if sender then Consider(sender) end
-    end
-  end
-  if type(_G.PostboxDB) == "table" then
-    local function ScanHist(tbl)
-      if type(tbl) ~= "table" then return end
-      if type(tbl.recipientHistory) == "table" then
-        for _, n in ipairs(tbl.recipientHistory) do Consider(n) end
+  if hasClass then
+    local fc = byFirstClass[target .. "|" .. class]
+    local clSet = hasClassless[target]
+    local classlessConflict = false
+    if type(fc) == "string" and clSet then
+      local fcl = fc:lower()
+      for k in pairs(clSet) do
+        if k ~= fcl and not fullClass[k] then classlessConflict = true break end
       end
     end
-    ScanHist(_G.PostboxDB)
-    for _, v in pairs(_G.PostboxDB) do
-      if type(v) == "table" then
-        ScanHist(v)
-        for _, v2 in pairs(v) do ScanHist(v2) end
+    if type(fc) == "string" and not classlessConflict then
+      match = fc
+    elseif type(byFirst[target]) == "string" then
+      local cand = byFirst[target]
+      local cc = fullClass[cand:lower()]
+      if not cc or cc == class then
+        match = cand
+      else
+        negFullNameCache[cacheKey] = true
+        return nil
       end
+    elseif byFirst[target] == false or fc == false or classlessConflict then
+      negFullNameCache[cacheKey] = true
+      return nil
     end
+  else
+    if byFirst[target] == false then
+      negFullNameCache[cacheKey] = true
+      return nil
+    end
+    if type(byFirst[target]) == "string" then match = byFirst[target] end
   end
-  if match then ns.RememberFullName(match) end
-  return match or nil
+  if type(match) == "string" then
+    ns.RememberFullName(match)
+    return match
+  end
+  local saved = ComradeCraftDB and ComradeCraftDB.fullNames and ComradeCraftDB.fullNames[target]
+  local sClean, sLow = CleanFullName(saved)
+  if sClean and sLow == target
+    and not (hasClass and fullClass[sClean:lower()] and fullClass[sClean:lower()] ~= class) then
+    return sClean
+  end
+  negFullNameCache[cacheKey] = true
+  return nil
 end
 
 local function RealmName()
@@ -406,20 +515,31 @@ end
 -- upgrades when optional character records confirm the same class).
 function ns.IsSameChar(k1, k2, c1, c2)
   if not (k1 and k2) then return false end
-  if k1 == k2 then return true end
   local b1, r1 = k1:match("^([^-]+)-(.*)$")
   local b2, r2 = k2:match("^([^-]+)-(.*)$")
   b1 = (b1 or k1):gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s+", " "):lower()
   b2 = (b2 or k2):gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s+", " "):lower()
   if b1 == "" or b2 == "" then return false end
+  local twoPart = ns.TwoPartNames()
+  if k1 == k2 then
+    if twoPart and not b1:find(" ", 1, true)
+      and c1 and c2 and c1.class and c2.class and c1.class ~= c2.class then
+      return false
+    end
+    return true
+  end
   local nr1, nr2 = NormRealm(r1), NormRealm(r2)
   local sameRealm = nr1 == nr2 or nr1 == "" or nr2 == ""
   if b1 == b2 then
+    if twoPart and not b1:find(" ", 1, true)
+      and c1 and c2 and c1.class and c2.class and c1.class ~= c2.class then
+      return false
+    end
     -- On WoW Forever, two-part names ("First Last") are regionally unique regardless of realm alias.
-    if sameRealm or (ns.TwoPartNames() and b1:find(" ", 1, true)) then return true end
+    if sameRealm or (twoPart and b1:find(" ", 1, true)) then return true end
     return false
   end
-  if ns.TwoPartNames() and sameRealm and c1 and c2 and c1.class and c2.class and c1.class == c2.class then
+  if twoPart and sameRealm and c1 and c2 and c1.class and c2.class and c1.class == c2.class then
     local f1, hasSp1 = b1:match("^%S+"), b1:find(" ", 1, true) ~= nil
     local f2, hasSp2 = b2:match("^%S+"), b2:find(" ", 1, true) ~= nil
     if f1 and f1 == f2 and hasSp1 ~= hasSp2 then return true end
@@ -427,18 +547,96 @@ function ns.IsSameChar(k1, k2, c1, c2)
   return false
 end
 
+local function MergeMissingMap(dst, field, srcMap)
+  if type(srcMap) ~= "table" or not next(srcMap) then return end
+  dst[field] = dst[field] or {}
+  for k, v in pairs(srcMap) do
+    if dst[field][k] == nil then dst[field][k] = v end
+  end
+end
+
 local function MergeCharRecords(dst, src)
   if not (dst and src) or dst == src then return dst end
   -- shared / listed / bankAlt stay as the survivor has them: a merge never turns sharing on.
+  if src.class and not dst.class then dst.class = src.class end
+  if src.guild and not dst.guild then dst.guild = src.guild end
+  if src.route and not dst.route then dst.route = src.route end
   if src.specOverride and not dst.specOverride then dst.specOverride = src.specOverride end
-  if src.bank and next(src.bank) and not (dst.bank and next(dst.bank)) then dst.bank = src.bank end
-  if src.mail and next(src.mail) and not (dst.mail and next(dst.mail)) then dst.mail = src.mail end
+  if src.spec and not dst.spec then
+    dst.spec, dst.specIcon, dst.specIdx = src.spec, src.specIcon, src.specIdx
+  elseif src.specIcon and not dst.specIcon then
+    dst.specIcon = src.specIcon
+  end
+  if src.level and (not dst.level or src.level > dst.level) then dst.level = src.level end
+  if src.bags and next(src.bags) and not (dst.bags and next(dst.bags)) then
+    dst.bags = src.bags
+    if src.bagBound and not dst.bagBound then dst.bagBound = src.bagBound end
+  end
+  if src.bank and next(src.bank) and not (dst.bank and next(dst.bank)) then
+    dst.bank = src.bank
+    if src.bankBound and not dst.bankBound then dst.bankBound = src.bankBound end
+  end
+  if src.mail and next(src.mail) and not (dst.mail and next(dst.mail)) then
+    dst.mail = src.mail
+    if src.mailLots and not dst.mailLots then dst.mailLots = src.mailLots end
+  elseif src.mailLots and next(src.mailLots) and not (dst.mailLots and next(dst.mailLots)) then
+    dst.mailLots = src.mailLots
+  end
   if src.professions and next(src.professions) and not (dst.professions and next(dst.professions)) then
     dst.professions = src.professions
   end
+  if src.equipped and next(src.equipped) and not (dst.equipped and next(dst.equipped)) then
+    dst.equipped = src.equipped
+    if src.equippedLinks and not dst.equippedLinks then dst.equippedLinks = src.equippedLinks end
+  end
+  if src.enchants and next(src.enchants) and not (dst.enchants and next(dst.enchants)) then dst.enchants = src.enchants end
+  if src.bagSizes and next(src.bagSizes) and not (dst.bagSizes and next(dst.bagSizes)) then dst.bagSizes = src.bagSizes end
+  MergeMissingMap(dst, "bagBound", src.bagBound)
+  MergeMissingMap(dst, "bankBound", src.bankBound)
+  MergeMissingMap(dst, "bound", src.bound)
+  MergeMissingMap(dst, "bound", dst.bagBound)
+  MergeMissingMap(dst, "bound", dst.bankBound)
+  MergeMissingMap(dst, "targets", src.targets)
+  MergeMissingMap(dst, "localTargets", src.localTargets)
+  MergeMissingMap(dst, "reps", src.reps)
+  MergeMissingMap(dst, "cooldowns", src.cooldowns)
+  MergeMissingMap(dst, "reserved", src.reserved)
+  if type(src.inTransit) == "table" and #src.inTransit > 0 then
+    dst.inTransit = dst.inTransit or {}
+    local seen = {}
+    for _, e in ipairs(dst.inTransit) do
+      if type(e) == "table" then
+        seen[tostring(e.to) .. "|" .. tostring(e.item) .. "|" .. tostring(e.arrives)] = true
+      end
+    end
+    for _, e in ipairs(src.inTransit) do
+      if type(e) == "table" then
+        local tk = tostring(e.to) .. "|" .. tostring(e.item) .. "|" .. tostring(e.arrives)
+        if not seen[tk] then
+          seen[tk] = true
+          dst.inTransit[#dst.inTransit + 1] = e
+        end
+      end
+    end
+  end
   dst.known = dst.known or {}
   for line, set in pairs(src.known or {}) do
-    if not dst.known[line] then dst.known[line] = set end
+    if type(set) == "table" then
+      local dset = dst.known[line]
+      local hadLine = dset ~= nil
+      if not dset then
+        dset = {}
+        dst.known[line] = dset
+      end
+      for spell in pairs(set) do dset[spell] = true end
+      local srcPart = src.knownPartial and src.knownPartial[line]
+      if not hadLine and srcPart then
+        dst.knownPartial = dst.knownPartial or {}
+        dst.knownPartial[line] = true
+      elseif not srcPart and dst.knownPartial then
+        dst.knownPartial[line] = nil
+      end
+    end
   end
   return dst
 end
@@ -454,13 +652,31 @@ function ns.RenamedKey(key)
   return key
 end
 
+local function RebindPrefixedAlerts(tbl, oldKey, newKey)
+  if type(tbl) ~= "table" then return end
+  local prefix = oldKey .. "|"
+  local moves = {}
+  for k, v in pairs(tbl) do
+    if type(k) == "string" and k:sub(1, #prefix) == prefix then
+      moves[k] = { newKey .. "|" .. k:sub(#prefix + 1), v }
+    end
+  end
+  for ok, m in pairs(moves) do
+    if tbl[m[1]] == nil then tbl[m[1]] = m[2] end
+    tbl[ok] = nil
+  end
+end
+
 -- Moves everything stored under a character key to its new key, and remembers the rename so
 -- data arriving later with the old key (requests, reservations, mail) lands on the new one.
 local function RebindKeyRefs(oldKey, newKey)
   if not (ComradeCraftDB and oldKey and newKey and oldKey ~= newKey) then return end
   ComradeCraftDB.renamed = ComradeCraftDB.renamed or {}
+  for k, v in pairs(ComradeCraftDB.renamed) do
+    if v == oldKey and k ~= newKey then ComradeCraftDB.renamed[k] = newKey end
+  end
   ComradeCraftDB.renamed[oldKey] = newKey
-  if ComradeCraftDB.renamed[newKey] == oldKey then ComradeCraftDB.renamed[newKey] = nil end
+  ComradeCraftDB.renamed[newKey] = nil
   for _, r in pairs(ComradeCraftDB.requests or {}) do
     if type(r) == "table" then
       if r.from == oldKey then r.from = newKey end
@@ -473,6 +689,19 @@ local function RebindKeyRefs(oldKey, newKey)
       if type(ch) == "table" then
         for _, rv in pairs(ch.reserved or {}) do if rv.to == oldKey then rv.to = newKey end end
         for _, e in ipairs(ch.inTransit or {}) do if e.to == oldKey then e.to = newKey end end
+        for _, need in pairs(ch.needs or {}) do
+          if type(need) == "table" then
+            for _, s in pairs(need.sales or {}) do
+              if type(s) == "table" and s.deBy == oldKey then s.deBy = newKey end
+            end
+            for _, inc in pairs(need.incoming or {}) do
+              if type(inc) == "table" and type(inc.by) == "table" and inc.by[oldKey] then
+                inc.by[newKey] = (inc.by[newKey] or 0) + inc.by[oldKey]
+                inc.by[oldKey] = nil
+              end
+            end
+          end
+        end
       end
     end
   end
@@ -498,6 +727,11 @@ local function RebindKeyRefs(oldKey, newKey)
   for _, a in pairs(ComradeCraftDB.farm or {}) do
     if a.char == oldKey then a.char = newKey end
   end
+  if type(ComradeCraftDB.alerts) == "table" then
+    RebindPrefixedAlerts(ComradeCraftDB.alerts.cdAlerted, oldKey, newKey)
+    RebindPrefixedAlerts(ComradeCraftDB.alerts.upgradeSeen, oldKey, newKey)
+  end
+  ns.InvalidateFullNameCache()
 end
 ns.RebindKeyRefs = RebindKeyRefs
 
@@ -581,79 +815,118 @@ local function CleanBrokenCharKeys()
     end
   end
   -- Forever migration: upgrade legacy first-name-only keys ("Mirandaa-<realm>", "Jhf-<realm>")
-  -- to full two-part names using current player, existing 2-word chars, guild roster & friends list.
-  -- Uses class disambiguation too so "Jhf" (MAGE) merges into "Jhf Mage" even when "Jhf Priest" exists!
+  -- to full two-part names using current player, existing 2-word chars, and same-realm guildmates
+  -- (never friends list or names belonging to known peers/remote/directory entries).
   if realm and twoPart then
-    local byFirst, byFirstClass, fullClass = {}, {}, {}
-    local function RegisterFull(full, cls)
-      if type(full) ~= "string" then return end
-      local clean = (full:match("^[^-]+") or full):gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s+", " ")
-      if not clean:find(" ", 1, true) then return end
-      if type(cls) == "string" and cls ~= "" then fullClass[clean:lower()] = cls end
-      local first = clean:match("^%S+")
-      local fl = first and first:lower()
-      if not fl then return end
+    local remoteNames = {}
+    local function AddRemoteName(full)
+      local clean = CleanFullName(full)
+      if clean then remoteNames[clean:lower()] = true end
+    end
+    for k in pairs(ComradeCraftDB.remote or {}) do AddRemoteName(k) end
+    for _, p in pairs(ComradeCraftDB.peers or {}) do
+      if type(p) == "table" then
+        AddRemoteName(p.name)
+        for n in pairs(p.names or {}) do AddRemoteName(n) end
+        for ck in pairs(p.chars or {}) do AddRemoteName(ck) end
+      end
+    end
+    for k, e in pairs(ComradeCraftDB.directory or {}) do
+      if type(e) == "table" and not e.own then
+        AddRemoteName(k)
+        AddRemoteName(e.name)
+      end
+    end
+    local function SameSourceRealm(full)
+      if type(full) ~= "string" then return false end
+      local _, sr = full:match("^([^-]+)-(.*)$")
+      return sr == nil or NormRealm(sr) == "" or aliases[NormRealm(sr)] or normCur == ""
+    end
+    local byFirst, byFirstClass, fullClass, extOnly = {}, {}, {}, {}
+    local function RegisterFull(full, cls, isExternal)
+      local clean, fl = CleanFullName(full)
+      if not clean then return end
+      local lc = clean:lower()
+      if isExternal then
+        if not SameSourceRealm(full) or remoteNames[lc] then return end
+      end
+      if not isExternal then extOnly[lc] = false
+      elseif extOnly[lc] == nil then extOnly[lc] = true end
+      if type(cls) == "string" and cls ~= "" then fullClass[lc] = cls end
       if byFirst[fl] == nil then byFirst[fl] = clean
-      elseif byFirst[fl] and byFirst[fl]:lower() ~= clean:lower() then byFirst[fl] = false end
+      elseif byFirst[fl] and byFirst[fl]:lower() ~= lc then byFirst[fl] = false end
       if type(cls) == "string" and cls ~= "" then
         local fc = fl .. "|" .. cls
         if byFirstClass[fc] == nil then byFirstClass[fc] = clean
-        elseif byFirstClass[fc] and byFirstClass[fc]:lower() ~= clean:lower() then byFirstClass[fc] = false end
+        elseif byFirstClass[fc] and byFirstClass[fc]:lower() ~= lc then byFirstClass[fc] = false end
       end
     end
     local playerCls = UnitClass and select(2, UnitClass("player")) -- the class token (2nd value)
-    RegisterFull(ns.UnitFullName("player"), playerCls)
+    RegisterFull(ns.UnitFullName("player"), playerCls, false)
     for k, ch in pairs(chars) do
-      if type(ch) == "table" then RegisterFull(k, ch.class) end
+      if type(ch) == "table" and SameSourceRealm(k) then RegisterFull(k, ch.class, false) end
     end
     if IsInGuild and IsInGuild() and GetNumGuildMembers and GetGuildRosterInfo then
       for i = 1, (GetNumGuildMembers() or 0) do
         local gname, _, _, _, _, _, _, _, _, _, gcls = GetGuildRosterInfo(i)
-        if gname then RegisterFull(gname, gcls) end
-      end
-    end
-    if C_FriendList and C_FriendList.GetNumFriends and C_FriendList.GetFriendInfoByIndex then
-      for i = 1, (C_FriendList.GetNumFriends() or 0) do
-        local info = C_FriendList.GetFriendInfoByIndex(i)
-        if info and info.name then RegisterFull(info.name) end
+        if gname then RegisterFull(gname, gcls, true) end
       end
     end
     local toMove = {}
     for key, ch in pairs(chars) do
       local bare, r = key:match("^([^-]+)-(.*)$")
-      if bare and not bare:find(" ", 1, true) then
+      local nr = NormRealm(r)
+      if bare and not bare:find(" ", 1, true) and r and r ~= ""
+        and (nr == "" or aliases[nr] or normCur == "") then
         local fl = bare:lower()
-        local full = (ch and ch.class and byFirstClass[fl .. "|" .. ch.class]) or byFirst[fl]
-        local fc = full and fullClass[full:lower()]
-        if fc and ch and ch.class and fc ~= ch.class then full = nil end -- Priest "Bob" never becomes Warrior "Bob Smith"
-        if full and r and r ~= "" then
+        local full
+        if ch and ch.class then
+          full = byFirstClass[fl .. "|" .. ch.class]
+          if not full and type(byFirst[fl]) == "string" then
+            local cand = byFirst[fl]
+            local fc = fullClass[cand:lower()]
+            if not fc or fc == ch.class then full = cand end
+          end
+        else
+          local cand = type(byFirst[fl]) == "string" and byFirst[fl] or nil
+          if cand and not extOnly[cand:lower()] and not fullClass[cand:lower()] then full = cand end
+        end
+        if full then
           toMove[#toMove + 1] = { oldKey = key, newKey = full .. "-" .. realm }
         end
       end
     end
     for _, m in ipairs(toMove) do
       local oldC, newC = chars[m.oldKey], chars[m.newKey]
-      if oldC and m.oldKey ~= m.newKey then
+      if oldC and m.oldKey ~= m.newKey and not (newC and oldC.class and newC.class and oldC.class ~= newC.class) then
+        local keep
         if not newC then
+          keep = oldC
           chars[m.newKey] = oldC
         else
-          local keep = ((newC.updated or 0) >= (oldC.updated or 0)) and newC or oldC
+          keep = ((newC.updated or 0) >= (oldC.updated or 0)) and newC or oldC
           local drop = keep == newC and oldC or newC
           MergeCharRecords(keep, drop)
           chars[m.newKey] = keep
         end
         chars[m.oldKey] = nil
         RebindKeyRefs(m.oldKey, m.newKey)
+        if ns.UpdateNeeds then ns.UpdateNeeds(keep) end
         moved = true
       end
     end
   end
   -- Purge any stale remote copies of our own local characters (e.g. relayed via Mesh Sync under a
   -- legacy 1-word key or realm alias) so you never appear twice in the group list.
+  -- Never purge a 2-word peer character just because an un-upgraded 1-word local alt shares its first name + class.
   if ComradeCraftDB.remote then
     for rKey, rRec in pairs(ComradeCraftDB.remote) do
+      local rBare = (rKey:match("^([^-]+)") or rKey):gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s+", " ")
+      local rTwo = rBare:find(" ", 1, true) ~= nil
       for lKey, lRec in pairs(chars) do
-        if ns.IsSameChar(rKey, lKey, rRec, lRec) then
+        local lBare = (lKey:match("^([^-]+)") or lKey):gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s+", " ")
+        local lTwo = lBare:find(" ", 1, true) ~= nil
+        if not (rTwo and not lTwo) and ns.IsSameChar(rKey, lKey, rRec, lRec) then
           ComradeCraftDB.remote[rKey] = nil
           moved = true
           break
@@ -679,10 +952,13 @@ function ns.CharData()
   -- 2-word entry for this first name + class instead of creating a duplicate 1-word entry.
   if ns.TwoPartNames() and not name:find(" ", 1, true) and class and ComradeCraftDB and ComradeCraftDB.chars then
     local fl = name:lower()
+    local curNR = NormRealm(realm)
     local matchKey
     for k, ch in pairs(ComradeCraftDB.chars) do
+      local kr = NormRealm(k:match("^[^-]+%-(.+)$"))
       local bare = (k:match("^[^-]+") or k):gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s+", " ")
-      if bare:find(" ", 1, true) and (bare:match("^%S+") or ""):lower() == fl and ch and ch.class == class then
+      if (kr == "" or kr == curNR) and bare:find(" ", 1, true)
+        and (bare:match("^%S+") or ""):lower() == fl and ch and ch.class == class then
         if matchKey == nil then matchKey = k else matchKey = false break end
       end
     end
@@ -706,7 +982,10 @@ end
 -- so a character — especially the active player — can never appear twice.
 -- Built once per frame (GetTime) and shared: callers must not modify the returned table.
 local allMemo, allMemoT, allMemoDB
-function ns.InvalidateAllChars() allMemo = nil end
+function ns.InvalidateAllChars()
+  allMemo = nil
+  ns.InvalidateFullNameCache()
+end
 function ns.AllChars()
   local now = GetTime and GetTime()
   local db = ComradeCraftDB
@@ -768,15 +1047,165 @@ function ns.AllChars()
   return all
 end
 
+local SCHEMA_VERSION = 2
+local GATHERING_LINES = { [356] = true, [182] = true, [393] = true, [186] = true }
+local needsUpgradeRefresh = false
+
+local function CleanPollutedFullNames(db)
+  if type(db.fullNames) ~= "table" then return end
+  local knownFirsts, knownFulls = {}, {}
+  local function MarkFirst(name)
+    if type(name) ~= "string" then return end
+    local bare = (name:match("^[^-]+") or name):gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s+", " ")
+    local first = bare:match("^%S+")
+    if first and #first >= 2 then knownFirsts[first:lower()] = true end
+  end
+  local function MarkFull(name)
+    local clean, low = CleanFullName(name)
+    if not clean then return end
+    knownFirsts[low] = true
+    local lc = clean:lower()
+    if knownFulls[low] == nil then knownFulls[low] = clean
+    elseif knownFulls[low] and knownFulls[low]:lower() ~= lc then knownFulls[low] = false end
+  end
+  local pName = ns.UnitFullName("player")
+  MarkFirst(pName)
+  MarkFull(pName)
+  for k in pairs(db.chars or {}) do MarkFirst(k) MarkFull(k) end
+  for k in pairs(db.remote or {}) do MarkFirst(k) MarkFull(k) end
+  for _, p in pairs(db.peers or {}) do
+    if type(p) == "table" then
+      MarkFirst(p.name) MarkFull(p.name)
+      for n in pairs(p.names or {}) do MarkFirst(n) MarkFull(n) end
+      for ck in pairs(p.chars or {}) do MarkFirst(ck) MarkFull(ck) end
+    end
+  end
+  for k, e in pairs(db.directory or {}) do
+    MarkFirst(k) MarkFull(k)
+    if type(e) == "table" then MarkFirst(e.name) MarkFull(e.name) end
+  end
+  for _, r in pairs(db.requests or {}) do
+    if type(r) == "table" then
+      MarkFirst(r.from) MarkFirst(r.to) MarkFirst(r.deliverTo)
+      MarkFull(r.from) MarkFull(r.to) MarkFull(r.deliverTo)
+    end
+  end
+  for _, nk in pairs(db.renamed or {}) do MarkFirst(nk) MarkFull(nk) end
+  for k, v in pairs(db.fullNames) do
+    local clean, low = CleanFullName(v)
+    local kf = type(k) == "string" and k:lower() or nil
+    local unique = clean and knownFulls[low]
+    if not (clean and kf == low and knownFirsts[low]
+      and unique ~= false and (unique == nil or unique:lower() == clean:lower())) then
+      db.fullNames[k] = nil
+    else
+      db.fullNames[k] = clean
+    end
+  end
+end
+
+local function SanitizeCharNeeds(c)
+  if type(c) ~= "table" then return end
+  if type(c.needs) ~= "table" then c.needs = nil return end
+  if c.bankAlt then c.needs = {} return end
+  local profRanks = {}
+  for _, p in pairs(type(c.professions) == "table" and c.professions or {}) do
+    if type(p) == "table" and p.skillLine and not GATHERING_LINES[p.skillLine]
+      and not (ns.GATHERING and ns.GATHERING[p.skillLine]) then
+      profRanks[p.skillLine] = type(p.rank) == "number" and p.rank or 0
+    end
+  end
+  for line, need in pairs(c.needs) do
+    if type(need) ~= "table" then
+      c.needs[line] = nil
+    else
+      need.alts = nil
+      local ok
+      if line == 0 then
+        ok = type(need.items) == "table" and type(need.gross) == "table"
+      else
+        local rk = profRanks[line]
+        ok = rk ~= nil and type(need.items) == "table" and type(need.gross) == "table"
+          and type(need.plan) == "table" and type(need.reached) == "number"
+          and type(need.target) == "number" and rk < need.target
+      end
+      if not ok then
+        c.needs[line] = nil
+      else
+        if type(need.sales) == "table" then
+          for _, s in pairs(need.sales) do
+            if type(s) == "table" and type(s.deBy) == "string" then
+              s.deBy = ns.RenamedKey(s.deBy)
+            end
+          end
+        end
+        if type(need.incoming) == "table" then
+          for _, inc in pairs(need.incoming) do
+            if type(inc) == "table" and type(inc.by) == "table" then
+              local moves = {}
+              for k, v in pairs(inc.by) do
+                local nk = type(k) == "string" and ns.RenamedKey(k) or k
+                if nk ~= k then moves[k] = { nk, v } end
+              end
+              for okKey, m in pairs(moves) do
+                inc.by[m[1]] = (inc.by[m[1]] or 0) + (tonumber(m[2]) or 0)
+                inc.by[okKey] = nil
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
+local function MigrateDB(db)
+  local ver = tonumber(db.version) or 0
+  if ver < 2 then
+    -- Reset corrupted skillups (cap crafts recorded gain=0 before v2).
+    db.skillups = { raw = {}, colors = {} }
+    -- Clean excluded peer caches and orphaned remote records.
+    if type(db.peers) == "table" then
+      for id, p in pairs(db.peers) do
+        if type(p) ~= "table" then
+          db.peers[id] = nil
+        elseif not p.included then
+          p.chars, p.skillups = {}, nil
+        end
+      end
+    end
+    if type(db.remote) == "table" then
+      for k, rec in pairs(db.remote) do
+        if type(rec) ~= "table" or not rec.peer
+          or not (db.peers and db.peers[rec.peer] and db.peers[rec.peer].included) then
+          db.remote[k] = nil
+        end
+      end
+    end
+  end
+  CleanBrokenCharKeys()
+  if ver < 2 then
+    CleanPollutedFullNames(db)
+    for _, c in pairs(db.chars or {}) do SanitizeCharNeeds(c) end
+    for _, c in pairs(db.remote or {}) do SanitizeCharNeeds(c) end
+    needsUpgradeRefresh = true
+    db.version = SCHEMA_VERSION
+  elseif ver > SCHEMA_VERSION then
+    -- Preserve newer schema version if downgraded.
+  else
+    db.version = ver
+  end
+  ns.InvalidateFullNameCache()
+end
+
 local handlers = {}
 ns.handlers = handlers
 
 function handlers.ADDON_LOADED(name)
   if name ~= ADDON then return end
   ComradeCraftDB = ComradeCraftDB or {}
-  ComradeCraftDB.version = 1
   ComradeCraftDB.chars = ComradeCraftDB.chars or {}
-  CleanBrokenCharKeys()
+  MigrateDB(ComradeCraftDB)
   frame:UnregisterEvent("ADDON_LOADED")
 end
 
@@ -820,12 +1249,28 @@ function ns.On(event, fn)
 end
 
 ns.On("PLAYER_LOGIN", function()
+  ns.InvalidateFullNameCache()
   CleanBrokenCharKeys()
+  if needsUpgradeRefresh and ComradeCraftDB then
+    needsUpgradeRefresh = false
+    if ns.UpdateNeeds then
+      for _, c in pairs(ComradeCraftDB.chars or {}) do
+        if type(c) == "table" then ns.UpdateNeeds(c) end
+      end
+      for _, rec in pairs(ComradeCraftDB.remote or {}) do
+        local peer = type(rec) == "table" and rec.peer and ComradeCraftDB.peers and ComradeCraftDB.peers[rec.peer]
+        if peer and peer.included then ns.UpdateNeeds(rec) end
+      end
+    end
+  end
   if IsInGuild and IsInGuild() and C_GuildInfo and C_GuildInfo.GuildRoster then
     pcall(C_GuildInfo.GuildRoster)
   end
 end)
-ns.On("PLAYER_ENTERING_WORLD", CleanBrokenCharKeys)
+ns.On("PLAYER_ENTERING_WORLD", function()
+  ns.InvalidateFullNameCache()
+  CleanBrokenCharKeys()
+end)
 -- Roster and friend list updates come in bursts: one key cleanup 2 s after the first of them.
 local cleanPending = false
 -- Characters still shown by their first name only: looks them up (guild, friends, group, mail)
@@ -845,14 +1290,21 @@ function ns.LearnFullNames()
   end
 end
 local function CleanSoon()
+  ns.InvalidateFullNameCache()
   if cleanPending then return end
   cleanPending = true
-  local function run() cleanPending = false CleanBrokenCharKeys() ns.LearnFullNames() end
+  local function run()
+    cleanPending = false
+    ns.InvalidateFullNameCache()
+    CleanBrokenCharKeys()
+    ns.LearnFullNames()
+  end
   if C_Timer and C_Timer.After then C_Timer.After(2, run) else run() end
 end
 ns.On("GUILD_ROSTER_UPDATE", CleanSoon)
 ns.On("FRIENDLIST_UPDATE", CleanSoon)
 ns.On("GROUP_ROSTER_UPDATE", CleanSoon)
+ns.On("MAIL_INBOX_UPDATE", ns.InvalidateFullNameCache)
 
 -- Favorite characters / preferred crafters (float to top of sidebar, directory, and Upgrades ties).
 function ns.IsFavorite(key)
@@ -873,8 +1325,9 @@ end
 -- Recomputes the current character's needs and redraws the window, coalesced: a burst
 -- of events (Create All, looting) triggers one recompute 0.3 s after the last one.
 -- Defers heavy recomputation while in combat so mid-fight looting/consumables cause zero spikes.
-local refreshPending, combatRefreshPending = false, false
-function ns.RequestRefresh()
+local refreshPending, combatRefreshPending, auditDirty = false, false, false
+function ns.RequestRefresh(keepAudit)
+  if not keepAudit then auditDirty = true end
   if InCombatLockdown and InCombatLockdown() then
     combatRefreshPending = true
     return
@@ -886,12 +1339,14 @@ function ns.RequestRefresh()
       combatRefreshPending = true
       return
     end
-    -- Kept on purpose: the audit also reads TSM/Auctionator prices, which no signature can see.
-    if ns.Audit and ns.Audit.Invalidate then ns.Audit.Invalidate() end
+    local invAudit = auditDirty
+    auditDirty = false
+    -- Kept on purpose when dirty: the audit also reads TSM/Auctionator prices, which no signature can see.
+    if invAudit and ns.Audit and ns.Audit.Invalidate then ns.Audit.Invalidate() end
     if ns.ClearGiveCache then ns.ClearGiveCache() end
     if ns.PruneInTransit then ns.PruneInTransit() end
     if ns.Reserve and ns.Reserve.Prune then ns.Reserve.Prune() end
-    if ComradeCraftDB and ComradeCraftDB.chars then ns.UpdateNeeds(ns.CharData()) end
+    if ns.UpdateNeeds and ComradeCraftDB and ComradeCraftDB.chars then ns.UpdateNeeds(ns.CharData()) end
     if ns.Alerts then ns.Alerts.CheckMats() end
     if ns.Wishlist then ns.Wishlist.CheckReady() ns.Wishlist.RefreshTracker() end
     if ns.RefreshFarm then ns.RefreshFarm() end -- farming tracker + completed assignments
@@ -917,7 +1372,7 @@ end
 ns.On("PLAYER_REGEN_ENABLED", function()
   if combatRefreshPending then
     combatRefreshPending = false
-    ns.RequestRefresh()
+    ns.RequestRefresh(not auditDirty)
   end
 end)
 

@@ -121,42 +121,93 @@ end
 local seenLootGUID, seenLootN = {}, 0
 function FDB.ObserveLoot()
   if not (ComradeCraftDB and GetNumLootItems and GetLootSlotLink) then return end
-  local srcGuid = GetLootSourceInfo and Safe(select(1, GetLootSourceInfo(1)))
-  local guid = srcGuid or Safe(UnitGUID and UnitGUID("target"))
-  if type(guid) ~= "string" or seenLootGUID[guid] then return end
-  local npcID = NpcIDFromGUID(guid)
-  if not npcID then return end
-  if seenLootN >= 500 then seenLootGUID, seenLootN = {}, 0 end
-  seenLootGUID[guid] = true
-  seenLootN = seenLootN + 1
-  local db = DB()
-  local map, x, y = PlayerPos()
-  local npcName = Safe(UnitName and UnitName("target"))
-  local cls = Safe(UnitClassification and UnitClassification("target"))
-  local isRare = (cls == "rare" or cls == "rareelite") and true or nil
-  local lib = RecipeItemSet()
-  -- Increment kill count for any tracked recipe item known to come from this NPC.
-  for itemID, d in pairs(db.foreverDrops) do
-    if d.npc == npcID then d.k = (d.k or 0) + 1 end
-  end
   local nSlots = Safe(GetNumLootItems()) or 0
-  for slot = 1, nSlots do
-    local link = Safe(GetLootSlotLink(slot))
-    local itemID = type(link) == "string" and tonumber(link:match("item:(%d+)"))
-    if itemID then
-      local isRec = FDB.RecipeSpellForItem(itemID) ~= nil
-      local qual = (C_Item and C_Item.GetItemQualityByID and C_Item.GetItemQualityByID(itemID)) or 0
-      if isRec or (isRare and qual >= 2) then
-        local d = db.foreverDrops[itemID]
-        if not d then
-          d = { d = 0, k = 0, npc = npcID, name = npcName, map = map, x = x, y = y, rare = isRare }
-          db.foreverDrops[itemID] = d
+  if nSlots <= 0 then return end
+  local targetGuid = Safe(UnitGUID and UnitGUID("target"))
+  local targetName = type(targetGuid) == "string" and Safe(UnitName and UnitName("target")) or nil
+  local cls = type(targetGuid) == "string" and Safe(UnitClassification and UnitClassification("target")) or nil
+  local targetIsRare = (cls == "rare" or cls == "rareelite") and true or nil
+
+  local hasAnySource = false
+  local slotNpc, slotGuids, slotHasUnseen, unseenGuids = {}, {}, {}, {}
+  local function ProcessSources(slot, ...)
+    local n = select("#", ...)
+    for i = 1, n, 2 do
+      local raw = select(i, ...)
+      local g = Safe(raw)
+      if type(g) == "string" and g ~= "" then
+        hasAnySource = true
+        local nid = NpcIDFromGUID(g)
+        if nid then
+          slotGuids[slot][g] = true
+          if slotNpc[slot] == nil then slotNpc[slot] = nid
+          elseif slotNpc[slot] ~= nid then slotNpc[slot] = false end
+          if not seenLootGUID[g] then
+            unseenGuids[g] = nid
+            slotHasUnseen[slot] = true
+          end
         end
-        d.d = (d.d or 0) + 1
-        d.k = math.max(d.d, (d.k or 0) + (d.npc == npcID and 0 or 1))
-        d.npc, d.name = npcID, npcName or d.name
-        if map and x and y then d.map, d.x, d.y = map, x, y end
-        if isRare then d.rare = true end
+      elseif raw ~= nil then
+        hasAnySource = true
+      end
+    end
+  end
+  for slot = 1, nSlots do
+    slotGuids[slot] = {}
+    if GetLootSourceInfo then
+      ProcessSources(slot, GetLootSourceInfo(slot))
+    end
+  end
+  if not hasAnySource and type(targetGuid) == "string" then
+    local nid = NpcIDFromGUID(targetGuid)
+    if nid then
+      local isNew = not seenLootGUID[targetGuid]
+      if isNew then unseenGuids[targetGuid] = nid end
+      for slot = 1, nSlots do
+        slotNpc[slot] = nid
+        slotGuids[slot][targetGuid] = true
+        slotHasUnseen[slot] = isNew
+      end
+    end
+  end
+  if not next(unseenGuids) then return end
+
+  local db = DB()
+  for g, nid in pairs(unseenGuids) do
+    if seenLootN >= 500 then seenLootGUID, seenLootN = {}, 0 end
+    seenLootGUID[g] = true
+    seenLootN = seenLootN + 1
+    -- Increment kill count for any tracked recipe item known to come from this NPC.
+    for _, d in pairs(db.foreverDrops) do
+      if d.npc == nid then d.k = (d.k or 0) + 1 end
+    end
+  end
+
+  local map, x, y = PlayerPos()
+  RecipeItemSet()
+  for slot = 1, nSlots do
+    local npcID = slotNpc[slot]
+    if type(npcID) == "number" and slotHasUnseen[slot] then
+      local link = Safe(GetLootSlotLink(slot))
+      local itemID = type(link) == "string" and tonumber(link:match("item:(%d+)"))
+      if itemID then
+        local matchesTarget = type(targetGuid) == "string" and slotGuids[slot][targetGuid] == true
+        local npcName = matchesTarget and targetName or nil
+        local isRare = matchesTarget and targetIsRare or nil
+        local isRec = FDB.RecipeSpellForItem(itemID) ~= nil
+        local qual = (C_Item and C_Item.GetItemQualityByID and C_Item.GetItemQualityByID(itemID)) or 0
+        if isRec or (isRare and qual >= 2) then
+          local d = db.foreverDrops[itemID]
+          if not d then
+            d = { d = 0, k = 0, npc = npcID, name = npcName, map = map, x = x, y = y, rare = isRare }
+            db.foreverDrops[itemID] = d
+          end
+          d.d = (d.d or 0) + 1
+          d.k = math.max(d.d, (d.k or 0) + (d.npc == npcID and 0 or 1))
+          d.npc, d.name = npcID, npcName or d.name
+          if map and x and y then d.map, d.x, d.y = map, x, y end
+          if isRare then d.rare = true end
+        end
       end
     end
   end
@@ -230,6 +281,10 @@ function FDB.ObservedDropsInMap(uiMap)
   return out
 end
 
+local function Pos(v)
+  return type(v) == "number" and v > 0 and v or nil
+end
+
 -- Compact validated payload for P2P ForeverDB sync (`t = "F"`).
 function FDB.Payload()
   local db = DB()
@@ -237,8 +292,9 @@ function FDB.Payload()
   local nb, nd, nv, ncr, nde = 0, 0, 0, 0, 0
   for spell, rec in pairs(db.recipeBounds or {}) do
     if nb < MAX_BOUNDS and type(rec) == "table" and not rec.peer and ns.BoundIsCurrent(rec) then
-      local yv, gv = not rec.py and (rec.y or rec[1]) or nil, not rec.pg and (rec.g or rec[2]) or nil -- own halves only
-      if (yv and yv > 0) or (gv and gv > 0) then
+      local yv = not rec.py and not rec.legacyY and (Pos(rec.y) or Pos(rec[1])) or nil
+      local gv = not rec.pg and not rec.legacyG and (Pos(rec.g) or Pos(rec[2])) or nil -- own halves only
+      if (yv or gv) and Pos(rec.b) then
         b[spell] = { yv or 0, gv or 0, rec.b }
         nb = nb + 1
       end
@@ -340,8 +396,8 @@ function FDB.MarkLegacy()
   end
   for _, b in pairs(db.recipeBounds) do
     if type(b) == "table" and (not db.consensusV or b.legacy) then
-      b.legacyY = (b.peer or b.py) and (b.y or b[1]) and true or nil
-      b.legacyG = (b.peer or b.pg) and (b.g or b[2]) and true or nil
+      b.legacyY = (b.peer or b.py) and (Pos(b.y) or Pos(b[1])) and true or nil
+      b.legacyG = (b.peer or b.pg) and (Pos(b.g) or Pos(b[2])) and true or nil
       b.legacy = nil
     end
   end
@@ -366,8 +422,8 @@ function FDB.ApplyConsensus()
     if type(p) == "table" and p.from then -- stores from before sender tracking do not vote
       for spell, row in pairs(type(p.cr) == "table" and p.cr or {}) do Vote(crVotes, spell, RecipeSig(row), row) end
       for spell, b in pairs(type(p.bounds) == "table" and p.bounds or {}) do
-        if b.y then Vote(yVotes, spell, b.y, b.b) end
-        if b.g then Vote(gVotes, spell, b.g, b.b) end
+        if Pos(b.y) then Vote(yVotes, spell, b.y, b.b) end
+        if Pos(b.g) then Vote(gVotes, spell, b.g, b.b) end
       end
     end
   end
@@ -390,11 +446,9 @@ function FDB.ApplyConsensus()
   -- Bounds: strip peer-filled values, then fill again from agreed values only.
   for spell, b in pairs(db.recipeBounds) do
     if type(b) == "table" then
-      if b.peer and not (b.legacyY or b.legacyG) then db.recipeBounds[spell] = nil
-      else
-        if b.py and not b.legacyY then b.y, b[1], b.py = nil, nil, nil end
-        if b.pg and not b.legacyG then b.g, b[2], b.pg = nil, nil, nil end
-      end
+      if (b.peer or b.py) and not b.legacyY then b.y, b[1], b.py = nil, nil, nil end
+      if (b.peer or b.pg) and not b.legacyG then b.g, b[2], b.pg = nil, nil, nil end
+      if not (Pos(b.y) or Pos(b[1]) or Pos(b.g) or Pos(b[2])) then db.recipeBounds[spell] = nil end
     end
   end
   local spells = {}
@@ -409,7 +463,7 @@ function FDB.ApplyConsensus()
       if not loc then
         db.recipeBounds[spell] = { y = py, g = pg, b = math.max(by or 0, bg or 0), peer = true }
       else
-        local ly, lg = loc.y or loc[1], loc.g or loc[2]
+        local ly, lg = Pos(loc.y) or Pos(loc[1]), Pos(loc.g) or Pos(loc[2])
         if not ly and py and (not lg or py <= lg) then loc.y, loc.py = py, true end
         if not lg and pg and (not ly or pg >= ly) then loc.g, loc.pg = pg, true end
       end

@@ -87,11 +87,16 @@ function Sync.CleanSkillups(s)
 end
 
 local function SkillupTotals()
-  local s = ComradeCraftDB.skillups
-  if not (s and s.colors) then return nil end
+  local s = ComradeCraftDB and ComradeCraftDB.skillups
+  if type(s) ~= "table" or type(s.colors) ~= "table" then return nil end
   local out = {}
-  for color, c in pairs(s.colors) do out[color] = { c.n, c.gained, c.expected } end
-  return out
+  for color, c in pairs(s.colors) do
+    if COLORS[color] and type(c) == "table"
+      and type(c.n) == "number" and type(c.gained) == "number" and type(c.expected) == "number" then
+      out[color] = { c.n, c.gained, c.expected }
+    end
+  end
+  return next(out) and out or nil
 end
 
 -- Summary: { u = updated, cl = class, lv = level, ba = bankAlt, p = { [skillLine] = { rank, max, name } } }
@@ -416,6 +421,14 @@ end
 local queue = {}       -- messages waiting for the player to leave an instance
 local queued = {}      -- [QueueKey] = index in queue: a newer message replaces the waiting one
 local whispered = {}   -- [name] = time, to hide "No player named X" after our whispers
+local lastWhisperPurge = 0
+
+local function PurgeWhispered(now)
+  for name, t in pairs(whispered) do
+    if now - t >= 10 then whispered[name] = nil end
+  end
+  lastWhisperPurge = now
+end
 
 local function Blocked()
   return IsInInstance and (IsInInstance()) and true or false
@@ -447,7 +460,11 @@ function Sync.Send(msg, dist, target)
   end
   local text = Sync.Encode(msg)
   if not text then return end
-  if dist == "WHISPER" and target then whispered[target] = time() end
+  if dist == "WHISPER" and target then
+    local now = time()
+    if now - lastWhisperPurge >= 60 then PurgeWhispered(now) end
+    whispered[target] = now
+  end
   Sync.transport(text, dist, target)
 end
 
@@ -500,41 +517,71 @@ function Sync.Hello(reply)
 end
 
 -- True when `key` (and optional record/summary) already belongs to one of this account's characters.
+-- An un-upgraded 1-word local alt never blocks a peer's 2-word character with the same first name + class.
 local function IsLocalChar(db, key, rec)
   if not (db and db.chars and key) then return false end
   if db.chars[key] then return true end
+  local kBare = (key:match("^([^-]+)") or key):gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s+", " ")
+  local kTwo = kBare:find(" ", 1, true) ~= nil
   local cls = rec and (rec.class or rec.cl) or nil
   local probe = cls and { class = cls } or rec
   for lKey, lRec in pairs(db.chars) do
-    if ns.IsSameChar and ns.IsSameChar(key, lKey, probe, lRec) then return true end
+    local lBare = (lKey:match("^([^-]+)") or lKey):gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s+", " ")
+    local lTwo = lBare:find(" ", 1, true) ~= nil
+    if not (kTwo and not lTwo) and ns.IsSameChar and ns.IsSameChar(key, lKey, probe, lRec) then return true end
   end
   local meKey = ns.CharKey and ns.CharKey()
   if meKey and meKey ~= "" then
+    local mBare = (meKey:match("^([^-]+)") or meKey):gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s+", " ")
+    local mTwo = mBare:find(" ", 1, true) ~= nil
     local pCls = UnitClass and select(2, UnitClass("player")) -- the class token (2nd value)
-    if ns.IsSameChar and ns.IsSameChar(key, meKey, probe, pCls and { class = pCls } or nil) then return true end
+    if not (kTwo and not mTwo) and ns.IsSameChar and ns.IsSameChar(key, meKey, probe, pCls and { class = pCls } or nil) then
+      return true
+    end
   end
   return false
 end
 
 -- The one "First Last-<realm>" key in `chars` that a first-name key ("First-<realm>") became,
--- skipping keys you already hold. nil when none or ambiguous.
-function Sync.UpgradedKey(old, chars, remote)
+-- skipping keys you already hold (with class disambiguation on first-name homonyms).
+function Sync.UpgradedKey(old, chars, remote, oldClass)
   local bare, r = old:match("^([^-]+)-(.*)$")
   bare = bare or old
   if bare:find(" ", 1, true) then return nil end
   local function Norm(x) return type(x) == "string" and x:gsub("[%s%-']", ""):lower() or "" end
   local fl, nr, found = bare:lower(), Norm(r), nil
-  for k in pairs(chars) do
+  for k, v in pairs(chars) do
     local b2, r2 = k:match("^([^-]+)-(.*)$")
     b2 = b2 or k
     local n2 = Norm(r2)
-    if not remote[k] and b2:find(" ", 1, true) and (b2:match("^%S+") or ""):lower() == fl
+    local kClass = type(v) == "table" and (v.cl or v.class) or nil
+    local classOk = not (oldClass and kClass and oldClass ~= kClass)
+    if not remote[k] and classOk and b2:find(" ", 1, true) and (b2:match("^%S+") or ""):lower() == fl
       and (n2 == nr or n2 == "" or nr == "") then
       if found then return nil end
       found = k
     end
   end
   return found
+end
+
+local requested = {} -- [peerId] = { [key] = time } for pending "S"->"R"->"D" fetches
+
+local function IsRenamedOrShadowed(db, ownerId, key, rec)
+  if ns.RenamedKey and ns.RenamedKey(key) ~= key then return true end
+  for rKey, rRec in pairs(db.remote or {}) do
+    if type(rRec) == "table" and rRec.peer == ownerId and rKey ~= key
+      and ns.IsSameChar and ns.IsSameChar(key, rKey, rec, rRec) then
+      return true
+    end
+  end
+  local ownerPeer = db.peers and db.peers[ownerId]
+  if ownerPeer and type(ownerPeer.chars) == "table" and not ownerPeer.chars[key] then
+    if Sync.UpgradedKey(key, ownerPeer.chars, {}, rec and (rec.class or rec.cl)) then
+      return true
+    end
+  end
+  return false
 end
 
 local function RequestChanged(id, meshTable)
@@ -558,7 +605,14 @@ local function RequestChanged(id, meshTable)
           ts = Num(ts, 1, time() + MAX_SKEW)
           local have = key and db.remote[key]
           local owned = have and have.peer and have.peer ~= origId
-          if key and ts and not owned and not IsLocalChar(db, key) and (not have or (have.updated or 0) < ts) and #rkeys < MAX_CHARS then
+          local unsharedTs = origPeer.unshared and origPeer.unshared[key]
+          local missingAfterHello = origPeer.helloAt and not (origPeer.chars and origPeer.chars[key])
+            and ts and ts <= (origPeer.helloMaxU or 0)
+          if key and ts and not owned and not IsLocalChar(db, key)
+            and not IsRenamedOrShadowed(db, origId, key)
+            and not (unsharedTs and ts <= unsharedTs)
+            and not missingAfterHello
+            and (not have or (have.updated or 0) < ts) and #rkeys < MAX_CHARS then
             rkeys[#rkeys + 1] = { p = origId, k = key }
           end
         end
@@ -609,6 +663,14 @@ end
 -- Splits meta (professions/known/spec/route/bankAlt/cooldowns) from frequent stock changes
 -- so bag/mail/reservation updates travel as compact Stock Delta ("S") packets every 15s
 -- instead of re-sending full recipe lists every 60s.
+local function SortedPairsStr(tbl)
+  if type(tbl) ~= "table" then return "" end
+  local arr = {}
+  for k, v in pairs(tbl) do arr[#arr + 1] = tostring(k) .. ":" .. tostring(v) end
+  table.sort(arr)
+  return table.concat(arr, ",")
+end
+
 local function MetaSignature()
   local parts = {}
   for key, c in pairs(ComradeCraftDB.chars or {}) do
@@ -625,8 +687,14 @@ local function MetaSignature()
       local tg = {}
       for line, t in pairs(c.targets or {}) do tg[#tg + 1] = line .. ">" .. t end
       table.sort(tg)
-      parts[#parts + 1] = ("%s=%s:%s:%s:%d:%d:%s:%s"):format(key, tostring(c.level or 0),
-        tostring(c.spec or ""), tostring(c.route or ""), kn, ks, table.concat(pr, ","), table.concat(tg, ","))
+      local bs = {}
+      for i = 1, 4 do bs[i] = tostring((c.bagSizes and c.bagSizes[i]) or 0) end
+      parts[#parts + 1] = ("%s=%s:%s:%s:%s:%s:%d:%d:%s:%s:%s:%s:%s:%s"):format(
+        key, tostring(c.level or 0), tostring(c.spec or ""), tostring(c.specIcon or ""),
+        tostring(c.specOverride or ""), tostring(c.route or ""), kn, ks,
+        table.concat(pr, ","), table.concat(tg, ","),
+        SortedPairsStr(c.equipped), SortedPairsStr(c.enchants),
+        table.concat(bs, ","), SortedPairsStr(c.cooldowns))
         .. (c.bankAlt and ":b" or "")
     end
   end
@@ -643,7 +711,7 @@ local function Signature()
   return table.concat(parts, ";")
 end
 
--- Sends a compact stock-only delta ("S") for the active shared character to included peers.
+-- Sends a compact stock-only delta ("S") for the active (or specified) shared character to included peers.
 function Sync.SendStockDelta(key)
   if not ComradeCraftDB then return false end
   key = key or (ns.CharKey and ns.CharKey())
@@ -662,6 +730,16 @@ function Sync.SendStockDelta(key)
 end
 
 local dirtyPending, metaPending, lastSignature, lastMetaSignature = false, false, nil, nil
+local lastCharSigs, lastGuildDeltaPing = {}, 0
+local function SyncCharSigs()
+  lastCharSigs = {}
+  for key, c in pairs(ComradeCraftDB and ComradeCraftDB.chars or {}) do
+    if c.shared then
+      lastCharSigs[key] = key .. "=" .. tostring(c.updated) .. (c.bankAlt and ":b" or "")
+    end
+  end
+end
+
 function Sync.MarkDirty()
   if not C_Timer then return end
   if not dirtyPending then
@@ -672,9 +750,29 @@ function Sync.MarkDirty()
       if sig == lastSignature then return end
       local msig = MetaSignature()
       if lastMetaSignature and msig == lastMetaSignature then
-        -- Only stock/reserved/inTransit/wishlist changed: push lightweight delta immediately.
+        -- Only stock/reserved/inTransit/wishlist changed: push lightweight delta for each changed alt.
         lastSignature = sig
-        Sync.SendStockDelta()
+        local sentAny = false
+        for key, c in pairs(ComradeCraftDB.chars or {}) do
+          if c.shared then
+            local cs = key .. "=" .. tostring(c.updated) .. (c.bankAlt and ":b" or "")
+            if lastCharSigs[key] ~= cs then
+              lastCharSigs[key] = cs
+              if Sync.SendStockDelta(key) then sentAny = true end
+            end
+          else
+            lastCharSigs[key] = nil
+          end
+        end
+        local db = DB()
+        db.settings = db.settings or {}
+        local maxU = MaxSharedUpdated()
+        local now = time()
+        if sentAny and maxU > 0 and (now - lastGuildDeltaPing) >= HELLO_DEBOUNCE
+          and db.settings.guildPing ~= false and IsInGuild and IsInGuild() then
+          lastGuildDeltaPing = now
+          Sync.Send({ t = "P", v = PROTO, id = db.accountId, u = maxU }, "GUILD")
+        end
       else
         if not metaPending then
           metaPending = true
@@ -683,6 +781,7 @@ function Sync.MarkDirty()
             local s2, m2 = Signature(), MetaSignature()
             if s2 ~= lastSignature or m2 ~= lastMetaSignature then
               lastSignature, lastMetaSignature = s2, m2
+              SyncCharSigs()
               Sync.AnnounceToGroup()
             end
           end)
@@ -697,7 +796,7 @@ function Sync.SetShared(key, on)
   local c = ComradeCraftDB.chars[key]
   if not c then return end
   c.shared = on or nil
-  if not on then c.bankAlt = nil end
+  if on then c.updated = math.max((c.updated or 0) + 1, time()) else c.bankAlt = nil end
   Sync.AnnounceToGroup()
   if ns.RefreshWindow then ns.RefreshWindow() end
 end
@@ -717,10 +816,10 @@ end
 
 -- Marks every local character on this account shared or not (one announce).
 function Sync.SetAllShared(on)
-  local n = 0
+  local n, now = 0, time()
   for _, c in pairs(ComradeCraftDB.chars or {}) do
     c.shared = on or nil
-    if not on then c.bankAlt = nil end
+    if on then c.updated = math.max((c.updated or 0) + 1, now) else c.bankAlt = nil end
     n = n + 1
   end
   Sync.AnnounceToGroup()
@@ -732,24 +831,91 @@ end
 
 local function Self() return ns.UnitFullName and ns.UnitFullName("player") or (UnitName and UnitName("player")) end
 
+local function TrustedSenderClass(db, id, peer, sender)
+  if IsInGuild and IsInGuild() and GetNumGuildMembers and GetGuildRosterInfo then
+    for i = 1, (GetNumGuildMembers() or 0) do
+      local gname, _, _, _, _, _, _, _, _, _, gcls = GetGuildRosterInfo(i)
+      if gname and gcls and ns.IsSameChar and ns.IsSameChar(sender, gname) then return gcls end
+    end
+  end
+  if IsInGroup and IsInGroup() and GetNumGroupMembers then
+    local n = GetNumGroupMembers() or 0
+    local prefix = (IsInRaid and IsInRaid()) and "raid" or "party"
+    for i = 1, math.min(n, 40) do
+      local u = prefix .. i
+      local uname = ns.UnitFullName and ns.UnitFullName(u) or (UnitName and UnitName(u))
+      if uname and ns.IsSameChar and ns.IsSameChar(sender, uname) then
+        local ucls = UnitClass and select(2, UnitClass(u))
+        if ucls then return ucls end
+      end
+    end
+  end
+  for k, s in pairs(peer.chars or {}) do
+    if type(s) == "table" and s.cl and ns.IsSameChar and ns.IsSameChar(sender, k) then return s.cl end
+  end
+  for k, rec in pairs(db.remote or {}) do
+    if type(rec) == "table" and rec.peer == id and rec.class and ns.IsSameChar and ns.IsSameChar(sender, k) then
+      return rec.class
+    end
+  end
+  for k, e in pairs(db.directory or {}) do
+    if type(e) == "table" and e.peer == id and e.cl and ns.IsSameChar and ns.IsSameChar(sender, k) then
+      return e.cl
+    end
+  end
+end
+
+local function HasOtherTwoWord(db, id, peer, sender)
+  if not (ns.TwoPartNames and ns.TwoPartNames()) then return false end
+  local bare = (sender:match("^[^-]+") or sender):gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s+", " ")
+  if not bare:find(" ", 1, true) then return false end
+  local sFirst = (bare:match("^%S+") or ""):lower()
+  local sBase = bare:lower()
+  local function Conflict(k)
+    if type(k) ~= "string" then return false end
+    local kb = (k:match("^[^-]+") or k):gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s+", " ")
+    if not kb:find(" ", 1, true) then return false end
+    return (kb:match("^%S+") or ""):lower() == sFirst and kb:lower() ~= sBase
+  end
+  for n in pairs(peer.names or {}) do if Conflict(n) then return true end end
+  for k in pairs(peer.chars or {}) do if Conflict(k) then return true end end
+  for k, rec in pairs(db.remote or {}) do
+    if type(rec) == "table" and rec.peer == id and Conflict(k) then return true end
+  end
+  return false
+end
+
 -- Account ids are public (guild pings), so a sender may speak for `id` only if it is a name
 -- bound to it, a character that id announced before, or a bound name that gained a surname.
 function Sync.SenderAllowed(db, id, peer, sender)
   peer.names = peer.names or {}
   if peer.name and not next(peer.names) then peer.names[peer.name] = true end -- pre-binding record
   if not next(peer.names) or peer.names[sender] then return true end
-  local function Same(key) return ns.IsSameChar(sender, key) end
+  local sCls = TrustedSenderClass(db, id, peer, sender)
+  local c1 = sCls and { class = sCls } or nil
+  local blockSecondSurname = HasOtherTwoWord(db, id, peer, sender)
+  local function Same(key, c2)
+    if blockSecondSurname then return ns.IsSameChar(sender, key) end
+    return ns.IsSameChar(sender, key, c1, c2)
+  end
   for name in pairs(peer.names) do
     if Same(name) then return true end
-    if Sync.UpgradedKey(name, { [sender] = true }, {}) then
+    local oldCls = (peer.chars and peer.chars[name] and peer.chars[name].cl)
+      or (db.remote and db.remote[name] and db.remote[name].class)
+      or (db.directory and type(db.directory[name]) == "table" and db.directory[name].cl)
+    if not blockSecondSurname and Sync.UpgradedKey(name, { [sender] = c1 and { cl = c1.class } or true }, {}, oldCls) then
       peer.names[name] = nil -- one-shot: the bare name cannot gain a second surname
       return true
     end
   end
-  for key in pairs(peer.chars or {}) do if Same(key) then return true end end
-  for key, rec in pairs(db.remote or {}) do if rec.peer == id and Same(key) then return true end end
+  for key, s in pairs(peer.chars or {}) do
+    if Same(key, type(s) == "table" and s.cl and { class = s.cl } or nil) then return true end
+  end
+  for key, rec in pairs(db.remote or {}) do
+    if type(rec) == "table" and rec.peer == id and Same(key, rec) then return true end
+  end
   for key, e in pairs(db.directory or {}) do
-    if type(e) == "table" and e.peer == id and Same(key) then return true end
+    if type(e) == "table" and e.peer == id and Same(key, e.cl and { class = e.cl } or nil) then return true end
   end
   return false
 end
@@ -802,6 +968,41 @@ local function OwnedKeys(db, ownerId)
   local n = 0
   for _, rec in pairs(db.remote) do if rec.peer == ownerId then n = n + 1 end end
   return n
+end
+
+local function NamesMatchLoose(a, b)
+  if type(a) ~= "string" or type(b) ~= "string" then return false end
+  if ns.IsSameChar and ns.IsSameChar(a, b) then return true end
+  local ba, ra = a:match("^([^-]+)-(.*)$")
+  local bb, rb = b:match("^([^-]+)-(.*)$")
+  ba = (ba or a):gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s+", " "):lower()
+  bb = (bb or b):gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s+", " "):lower()
+  if ba == "" or bb == "" then return false end
+  local function NormR(r) return type(r) == "string" and r:gsub("[%s%-']", ""):lower() or "" end
+  local nra, nrb = NormR(ra), NormR(rb)
+  if not (nra == nrb or nra == "" or nrb == "") then return false end
+  local fa, sa = ba:match("^%S+"), ba:find(" ", 1, true) ~= nil
+  local fb, sb = bb:match("^%S+"), bb:find(" ", 1, true) ~= nil
+  return fa ~= nil and fa == fb and sa ~= sb
+end
+
+local function MatchPendingAdd(tbl, sender, chars)
+  if type(tbl) ~= "table" then return false end
+  local matched = false
+  for pk, p in pairs(tbl) do
+    local pname = (type(p) == "table" and p.name) or pk
+    local hit = NamesMatchLoose(pname, sender)
+    if not hit and type(chars) == "table" then
+      for ck in pairs(chars) do
+        if NamesMatchLoose(pname, ck) then hit = true break end
+      end
+    end
+    if hit then
+      tbl[pk] = nil
+      matched = true
+    end
+  end
+  return matched
 end
 
 function Sync.OnMessage(text, dist, sender)
@@ -868,14 +1069,12 @@ function Sync.OnMessage(text, dist, sender)
         n = n + 1
       end
     end
-    local low, shortLow = sender:lower(), (sender:match("^[^-]+") or sender):lower()
-    if db.pendingAdd[low] or db.pendingAdd[shortLow] or (Sync.pendingAdd and (Sync.pendingAdd[low] or Sync.pendingAdd[shortLow])) then
-      db.pendingAdd[low], db.pendingAdd[shortLow] = nil, nil
-      if Sync.pendingAdd then Sync.pendingAdd[low], Sync.pendingAdd[shortLow] = nil, nil end
+    if MatchPendingAdd(db.pendingAdd, sender, chars) or MatchPendingAdd(Sync.pendingAdd, sender, chars) then
       peer.included = true
     end
     -- Character data only from players in the group; others stay a stub (name, last seen).
     if not peer.included then chars = {} end
+    local prevChars = peer.chars
     peer.chars = chars
     peer.skillups = peer.included and Sync.CleanSkillups(msg.sk) or nil
     -- They added us (only added players get HELLOs). Not added back: shown as "wants to
@@ -905,16 +1104,50 @@ function Sync.OnMessage(text, dist, sender)
     end
     -- Forever: a first-name key they upgraded to "First Last" keeps what you set on it (kit
     -- target, favorite, wishlist) until their full record arrives.
-    local renames = {}
+    local renames, usedTargets = {}, {}
     for key, rec in pairs(db.remote) do
       if rec.peer == id and not chars[key] then
-        local nk = Sync.UpgradedKey(key, chars, db.remote)
-        if nk then renames[key] = nk end
+        local nk = Sync.UpgradedKey(key, chars, db.remote, rec.class)
+        if nk and not usedTargets[nk] then
+          renames[key] = nk
+          usedTargets[nk] = true
+        end
       end
     end
     for old, nk in pairs(renames) do
-      db.remote[nk], db.remote[old] = db.remote[old], nil
-      if ns.RebindKeyRefs then ns.RebindKeyRefs(old, nk) end
+      if not db.remote[nk] then
+        db.remote[nk], db.remote[old] = db.remote[old], nil
+        if ns.RebindKeyRefs then ns.RebindKeyRefs(old, nk) end
+      end
+    end
+    if peer.included then
+      peer.helloAt = time()
+      local maxU = peer.helloMaxU or 0
+      for _, s in pairs(chars) do
+        if (s.u or 0) > maxU then maxU = s.u end
+      end
+      if peer.unshared then
+        for k in pairs(chars) do peer.unshared[k] = nil end
+      end
+      for k, s in pairs(type(prevChars) == "table" and prevChars or {}) do
+        if not chars[k] and not renames[k] then
+          local u = (type(s) == "table" and s.u) or 0
+          local ru = (db.remote[k] and db.remote[k].peer == id and db.remote[k].updated) or 0
+          local ts = math.max(u, ru)
+          peer.unshared = peer.unshared or {}
+          peer.unshared[k] = math.max(peer.unshared[k] or 0, ts)
+          if ts > maxU then maxU = ts end
+        end
+      end
+      for k, rec in pairs(db.remote) do
+        if rec.peer == id and not chars[k] then
+          local ts = rec.updated or 0
+          peer.unshared = peer.unshared or {}
+          peer.unshared[k] = math.max(peer.unshared[k] or 0, ts)
+          if ts > maxU then maxU = ts end
+        end
+      end
+      peer.helloMaxU = maxU
     end
     RequestChanged(id, msg.m)
     -- Characters they stopped sharing disappear.
@@ -980,8 +1213,17 @@ function Sync.OnMessage(text, dist, sender)
           end
         end
       elseif peer.name then
-        -- We don't have the base record yet: request the full record once.
-        Sync.Send({ t = "R", v = PROTO, id = db.accountId, k = { key } }, "WHISPER", peer.name)
+        -- We don't have the base record yet: request the full record once (unless unshared/renamed).
+        local ts = Num(s.u, 0, 2 ^ 31) or 0
+        local unsharedTs = peer.unshared and peer.unshared[key]
+        if not IsRenamedOrShadowed(db, id, key) and not (unsharedTs and ts <= unsharedTs) then
+          requested[id] = requested[id] or {}
+          local now = time()
+          if not requested[id][key] or (now - requested[id][key]) >= 30 then
+            requested[id][key] = now
+            Sync.Send({ t = "R", v = PROTO, id = db.accountId, k = { key } }, "WHISPER", peer.name)
+          end
+        end
       end
     end
   elseif msg.t == "D" then
@@ -990,16 +1232,32 @@ function Sync.OnMessage(text, dist, sender)
     local ownerId = origId or id
     local ownerPeer = db.peers[ownerId]
     local have = key and db.remote[key]
-    -- A key stays with its owner; a direct record only for a character the sender announced.
-    local mayStore = (not have or have.peer == ownerId) and (origId or (peer.chars and peer.chars[key]))
+    local reqAt = not origId and requested[id] and requested[id][key]
+    local wasRequested = reqAt and (time() - reqAt) <= 120
+    -- A key stays with its owner; a direct record only for a character the sender announced or requested via "S"->"R".
+    local mayStore = (not have or have.peer == ownerId) and (origId or (peer.chars and peer.chars[key]) or wasRequested)
     if peer.included and ownerPeer and ownerPeer.included and key and mayStore then
       local rec = Sync.CleanRecord(msg.rec)
-      if rec and not IsLocalChar(db, key, rec) and (have or OwnedKeys(db, ownerId) < MAX_CHARS) then
+      local rTs = rec and (rec.updated or 0) or 0
+      local unsharedTs = ownerPeer.unshared and ownerPeer.unshared[key]
+      local missingAfterHello = origId and ownerPeer.helloAt and not (ownerPeer.chars and ownerPeer.chars[key])
+        and rTs <= (ownerPeer.helloMaxU or 0)
+      local blocked = (origId or wasRequested) and (
+        IsRenamedOrShadowed(db, ownerId, key, rec)
+        or (unsharedTs and rTs <= unsharedTs)
+        or missingAfterHello
+      )
+      if rec and not blocked and not IsLocalChar(db, key, rec) and (have or OwnedKeys(db, ownerId) < MAX_CHARS) then
         if not origId or not have or (have.updated or 0) < (rec.updated or 0) then
           rec.peer = ownerId
           if origId then rec.relayedBy = id end
           rec.localTargets = have and have.localTargets -- your kit target survives their updates
           db.remote[key] = rec
+          if wasRequested then
+            requested[id][key] = nil
+            peer.chars = peer.chars or {}
+            if not peer.chars[key] then peer.chars[key] = Summary(rec) end
+          end
           Invalidate()
           RefreshSoon(rec)
         end
@@ -1028,6 +1286,8 @@ function Sync.Exclude(id)
   local wasIncluded = peer.included
   peer.included = false
   peer.chars, peer.skillups = {}, nil
+  peer.unshared, peer.helloAt, peer.helloMaxU = nil, nil, nil
+  requested[id] = nil
   for key, rec in pairs(db.remote) do
     if rec.peer == id then db.remote[key] = nil end
   end
@@ -1043,9 +1303,17 @@ end
 function Sync.AcceptAlt(id)
   local peer = DB().peers[id]
   if not (peer and peer.pendingAlt) then return end
+  local alt = peer.pendingAlt
   peer.names = peer.names or {}
-  peer.names[peer.pendingAlt] = true
+  peer.names[alt] = true
+  peer.name = alt
+  peer.seen = time()
   peer.pendingAlt = nil
+  if peer.included then
+    Sync.Send(Sync.Hello(), "WHISPER", alt)
+    RequestChanged(id)
+    if ns.Requests then ns.Requests.OnPeerSeen(id) end
+  end
   if ns.RefreshWindow then ns.RefreshWindow() end
 end
 function Sync.RefuseAlt(id)
@@ -1065,16 +1333,33 @@ function Sync.ForgetPeer(id)
   if ns.RefreshWindow then ns.RefreshWindow() end
 end
 
+local function PeerMatches(name, peer, matcher)
+  if peer.name and matcher(name, peer.name) then return true end
+  for k in pairs(peer.names or {}) do
+    if matcher(name, k) then return true end
+  end
+  for k in pairs(peer.chars or {}) do
+    if matcher(name, k) then return true end
+  end
+  return false
+end
+
 local function PeerByName(name)
-  name = name and name:lower()
-  if not name then return nil end
-  local short = name:match("^[^-]+") or name
+  if type(name) ~= "string" or name == "" then return nil end
+  local exact = function(a, b)
+    return a:lower() == b:lower() or (ns.IsSameChar and ns.IsSameChar(a, b))
+  end
   for id, peer in pairs(DB().peers) do
-    if peer.name then
-      local pn = peer.name:lower()
-      if pn == name or (pn:match("^[^-]+") or pn) == short then return id, peer end
+    if PeerMatches(name, peer, exact) then return id, peer end
+  end
+  local looseId, loosePeer
+  for id, peer in pairs(DB().peers) do
+    if PeerMatches(name, peer, NamesMatchLoose) then
+      if looseId then return nil end
+      looseId, loosePeer = id, peer
     end
   end
+  return looseId, loosePeer
 end
 Sync.PeerByName = PeerByName
 
@@ -1084,20 +1369,25 @@ function Sync.AddByName(name)
   name = type(name) == "string" and name:match("^%s*(.-)%s*$") or ""
   if name == "" then return false end
   local short = name:match("^[^-]+") or name
-  if Self() and short:lower() == Self():lower() then
+  local selfName = Self()
+  if selfName and NamesMatchLoose(name, selfName) then
     ns.Print(L["You cannot add yourself."])
     return false
   end
   local id = PeerByName(name)
   if id then
     local db = DB()
-    db.pendingAdd[name:lower()], db.pendingAdd[short:lower()] = nil, nil
+    for pk, p in pairs(db.pendingAdd) do
+      local pname = (type(p) == "table" and p.name) or pk
+      if NamesMatchLoose(pname, name) then db.pendingAdd[pk] = nil end
+    end
     Sync.Include(id)
     ns.Print(L["%s added to the group"]:format(name))
     return true
   end
   local db = DB()
-  db.pendingAdd[short:lower()] = { name = name, t = time() }
+  local addKey = (name:find("-", 1, true) and name or short):lower()
+  db.pendingAdd[addKey] = { name = name, t = time() }
   Sync.Send(Sync.Hello(), "WHISPER", name)
   ns.Print(L["%s contacted; added as soon as they answer"]:format(name))
   if ns.RefreshWindow then ns.RefreshWindow() end
@@ -1142,22 +1432,34 @@ end
 -- Returns { { name, class, source = "party"|"friend"|"guild" }, ... }.
 function Sync.QuickAddCandidates()
   local db = DB()
-  local skip, out = {}, {}
-  local me = Self()
-  if me then skip[me:lower()] = true end
-  for _, peer in pairs(db.peers) do
-    if peer.name then
-      local s = (peer.name:match("^[^-]+") or peer.name):lower()
-      skip[s] = true
-    end
+  local skip, skipNames, out = {}, {}, {}
+  local function AddSkip(n)
+    if type(n) ~= "string" or n == "" then return end
+    local s = (n:match("^[^-]+") or n):lower()
+    skip[s] = true
+    skipNames[#skipNames + 1] = n
   end
-  for k in pairs(db.pendingAdd) do skip[k] = true end
+  AddSkip(Self())
+  for k in pairs(ComradeCraftDB and ComradeCraftDB.chars or {}) do AddSkip(k) end
+  for _, peer in pairs(db.peers) do
+    AddSkip(peer.name)
+    for n in pairs(peer.names or {}) do AddSkip(n) end
+    for ck in pairs(peer.chars or {}) do AddSkip(ck) end
+  end
+  for k, p in pairs(db.pendingAdd) do
+    AddSkip(k)
+    if type(p) == "table" and p.name then AddSkip(p.name) end
+  end
   local function Push(name, class, source)
     if not name or name == "" or (issecretvalue and issecretvalue(name)) then return end
     local short = name:match("^[^-]+") or name
     local low = short:lower()
     if skip[low] then return end
+    for i = 1, #skipNames do
+      if NamesMatchLoose(name, skipNames[i]) then return end
+    end
     skip[low] = true
+    skipNames[#skipNames + 1] = name
     out[#out + 1] = { name = short, class = class, source = source }
   end
   -- Party / raid
@@ -1219,9 +1521,16 @@ ns.On("PLAYER_LOGIN", function()
   end
   if ChatFrame_AddMessageEventFilter and ERR_CHAT_PLAYER_NOT_FOUND_S then
     ChatFrame_AddMessageEventFilter("CHAT_MSG_SYSTEM", function(_, _, text)
+      local now = time()
+      local hit = false
       for name, t in pairs(whispered) do
-        if time() - t < 10 and text == ERR_CHAT_PLAYER_NOT_FOUND_S:format(name) then return true end
+        if now - t >= 10 then
+          whispered[name] = nil
+        elseif not hit and text == ERR_CHAT_PLAYER_NOT_FOUND_S:format(name) then
+          hit = true
+        end
       end
+      if hit then return true end
     end)
   end
   if C_Timer then C_Timer.After(10, Sync.Announce) end
@@ -1235,12 +1544,17 @@ ns.On("PLAYER_LOGIN", function()
           name = ns.UnitFullName and ns.UnitFullName(ctx.unit) or (UnitName and UnitName(ctx.unit))
         end
         if not name or name == "" or (issecretvalue and issecretvalue(name)) then return end
-        local short = name:match("^[^-]+") or name
-        if Self() and short:lower() == Self():lower() then return end
-        local _, peer = PeerByName(short)
+        local selfName = Self()
+        if selfName and NamesMatchLoose(name, selfName) then return end
+        local _, peer = PeerByName(name)
         if peer and peer.included then return end
+        local short = name:match("^[^-]+") or name
+        local target = short
+        local r = name:match("^[^-]+%-(.+)$")
+        local mr = GetRealmName and GetRealmName()
+        if r and mr and r:gsub("[%s%-']", ""):lower() ~= mr:gsub("[%s%-']", ""):lower() then target = name end
         root:CreateDivider()
-        root:CreateButton(L["ComradeCraft: Add to group"], function() Sync.AddByName(short) end)
+        root:CreateButton(L["ComradeCraft: Add to group"], function() Sync.AddByName(target) end)
       end)
     end
   end

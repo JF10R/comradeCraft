@@ -10,40 +10,46 @@ local SETTLE = 2          -- seconds to wait for the skill update when no next c
 local GAME_COLOR = { [0] = "orange", [1] = "yellow", [2] = "green", [3] = "grey",
   optimal = "orange", medium = "yellow", easy = "green", trivial = "grey" }
 
--- Live rank of a skill line, read from the profession API (nil if not found).
+-- Live rank and cap of a skill line, read from the profession API (nil if not found).
 local function LiveRank(line)
   if not (GetProfessions and GetProfessionInfo) then return nil end
   for _, idx in pairs({ GetProfessions() }) do
     if idx then
-      local _, _, rank, _, _, _, skillLine = GetProfessionInfo(idx)
-      if skillLine == line then return rank end
+      local _, _, rank, maxRank, _, _, skillLine = GetProfessionInfo(idx)
+      if skillLine == line then return rank, maxRank end
     end
   end
 end
 ns.LiveRank = LiveRank
 
 local function DB()
-  local s = ComradeCraftDB.skillups
-  if not s then
+  local s = ComradeCraftDB and ComradeCraftDB.skillups
+  if type(s) ~= "table" then
     s = { raw = {}, colors = {} }
-    ComradeCraftDB.skillups = s
+    if ComradeCraftDB then ComradeCraftDB.skillups = s end
+  else
+    if type(s.raw) ~= "table" then s.raw = {} end
+    if type(s.colors) ~= "table" then s.colors = {} end
   end
   return s
 end
 
 -- Pure: adds one finished sample to the aggregate tables.
 function ns.RecordSample(s, sample)
+  if type(s) ~= "table" or type(sample) ~= "table" then return end
+  if type(s.raw) ~= "table" then s.raw = {} end
+  if type(s.colors) ~= "table" then s.colors = {} end
   local raw = s.raw
   raw[#raw + 1] = sample
   if #raw > MAX_RAW then table.remove(raw, 1) end
   local c = s.colors[sample.color]
-  if not c then
+  if type(c) ~= "table" then
     c = { n = 0, gained = 0, expected = 0 }
     s.colors[sample.color] = c
   end
-  c.n = c.n + 1
-  c.gained = c.gained + (sample.gain > 0 and 1 or 0)
-  c.expected = c.expected + sample.expected
+  c.n = (tonumber(c.n) or 0) + 1
+  c.gained = (tonumber(c.gained) or 0) + (sample.gain > 0 and 1 or 0)
+  c.expected = (tonumber(c.expected) or 0) + (tonumber(sample.expected) or 0)
 end
 
 local pending -- the last craft, waiting for its skill update
@@ -52,6 +58,7 @@ local function Finish(rankAfter)
   local p = pending
   pending = nil
   if not p then return end
+  if type(p.maxRank) == "number" and p.maxRank > 0 and p.rank >= p.maxRank then return end
   rankAfter = rankAfter or LiveRank(p.line)
   if not rankAfter or rankAfter < p.rank then return end -- unlearned/reset: drop it
   local gain = rankAfter - p.rank
@@ -66,17 +73,17 @@ function ns.OnCraft(spell)
   local r = ns.Recipes and ns.Recipes[spell]
   if not r then return end
   local line = r[1]
-  local rank = LiveRank(line)
+  local rank, maxRank = LiveRank(line)
   -- The rank before this craft is the rank after the previous craft of the same line.
   if pending then Finish(pending.line == line and rank or nil) end
-  if not rank then return end
+  if not rank or (type(maxRank) == "number" and maxRank > 0 and rank >= maxRank) then return end
   local game
   if C_TradeSkillUI and C_TradeSkillUI.GetRecipeInfo then
     local info = C_TradeSkillUI.GetRecipeInfo(spell)
     game = info and GAME_COLOR[info.relativeDifficulty]
   end
   pending = {
-    spell = spell, line = line, rank = rank, t = time(),
+    spell = spell, line = line, rank = rank, maxRank = maxRank, t = time(),
     color = ns.RecipeColor(spell, rank),
     lpdb = ns.LPDBColor and ns.LPDBColor(spell, rank),
     game = game,
@@ -96,11 +103,15 @@ end)
 function ns.SkillupTotals(color)
   local n, gained, expected = 0, 0, 0
   local s = ComradeCraftDB and ComradeCraftDB.skillups
-  local c = s and s.colors[color]
-  if c then n, gained, expected = c.n, c.gained, c.expected end
+  local c = type(s) == "table" and type(s.colors) == "table" and s.colors[color]
+  if type(c) == "table" and type(c.n) == "number" and type(c.gained) == "number" and type(c.expected) == "number" then
+    n, gained, expected = c.n, c.gained, c.expected
+  end
   for _, peer in pairs(ComradeCraftDB and ComradeCraftDB.peers or {}) do
-    local p = peer.included and peer.skillups and peer.skillups[color]
-    if p then n, gained, expected = n + p.n, gained + p.gained, expected + p.expected end
+    local p = type(peer) == "table" and peer.included and type(peer.skillups) == "table" and peer.skillups[color]
+    if type(p) == "table" and type(p.n) == "number" and type(p.gained) == "number" and type(p.expected) == "number" then
+      n, gained, expected = n + p.n, gained + p.gained, expected + p.expected
+    end
   end
   return n, gained, expected
 end

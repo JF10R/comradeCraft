@@ -349,8 +349,8 @@ end
 function Directory.Whisper(key)
   local target = Directory.WhisperTarget(key)
   if not target then return end
-  if ChatFrame_OpenChat then ChatFrame_OpenChat("/w " .. target .. " ")
-  elseif ChatFrame_SendTell then ChatFrame_SendTell(target) end
+  if ChatFrame_SendTell then ChatFrame_SendTell(target)
+  elseif ChatFrame_OpenChat then ChatFrame_OpenChat("/w " .. target .. " ") end
 end
 
 -- "Request craft" only works for characters received from an included group member.
