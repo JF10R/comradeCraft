@@ -79,6 +79,7 @@ function FDB.ObserveNpcFaction()
     ComradeCraftDB.npcSpots = ComradeCraftDB.npcSpots or {}
     ComradeCraftDB.npcSpots[npcID] = { map, x, y }
   end
+  if ns.InvalidateSourceCaches then ns.InvalidateSourceCaches() end
 end
 
 -- Local observation: merchant selling a recipe scroll or skill rank book on WoW Forever.
@@ -114,7 +115,10 @@ function FDB.ObserveMerchant()
       end
     end
   end
-  if changed then ns.Log(("foreverdb: recorded vendor %s (%d)"):format(npcName, npcID)) end
+  if changed then
+    if ns.InvalidateSourceCaches then ns.InvalidateSourceCaches() end
+    ns.Log(("foreverdb: recorded vendor %s (%d)"):format(npcName, npcID))
+  end
 end
 
 -- Local observation: loot from a mob (records recipe/rare drops + per-NPC kill counts for drop rates).
@@ -627,6 +631,7 @@ function FDB.OnRemote(peerID, msg, sender)
   db.foreverPeers[peerID] = store
   FDB.ApplyConsensus()
   if ns.InvalidateDECache then ns.InvalidateDECache() end
+  if ns.InvalidateSourceCaches then ns.InvalidateSourceCaches() end
   return added > 0
 end
 

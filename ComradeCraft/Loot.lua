@@ -119,21 +119,30 @@ function Loot.OnRoll(rollID)
   local link = GetLootRollItemLink and GetLootRollItemLink(rollID)
   local id = link and tonumber(link:match("item:(%d+)"))
   if not id then return end
+  local rollBoP = GetLootRollItemInfo and select(5, GetLootRollItemInfo(rollID)) or false
+  local isBoP = rollBoP or (ns.IsBoP and ns.IsBoP(id) == true)
+  local me = ns.CharKey and ns.CharKey()
   local st = Loot.RecipeStatus(id)
   if st and #st.unknown > 0 then
     local who = {}
     for _, u in ipairs(st.unknown) do
-      who[#who + 1] = ("%s (%s %d)"):format(ns.DisplayName(u.key), u.prof, u.rank)
+      if not isBoP or u.key == me or (ns.IsSameChar and ns.IsSameChar(u.key, me)) then
+        who[#who + 1] = ("%s (%s %d)"):format(ns.DisplayName(u.key), u.prof, u.rank)
+      end
     end
-    ns.Print(L["Loot roll: %s - unknown by %s"]:format(link, table.concat(who, ", ")))
+    if #who > 0 then
+      ns.Print(L["Loot roll: %s - unknown by %s"]:format(link, table.concat(who, ", ")))
+    end
     return
   end
-  -- Urgent ("now") material needed by someone in the group.
+  -- Urgent ("now") material needed by someone in the group (self only if BoP).
   local urgent = {}
   for key, c in pairs(ns.AllChars()) do
-    for _, r in ipairs(ns.NeedRows(c, id)) do
-      if ns.Urgency(r.step) == "now" then
-        urgent[#urgent + 1] = ("%s x%d"):format(ns.DisplayName(key), r.n)
+    if not isBoP or key == me or (ns.IsSameChar and ns.IsSameChar(key, me)) then
+      for _, r in ipairs(ns.NeedRows(c, id)) do
+        if ns.Urgency(r.step) == "now" then
+          urgent[#urgent + 1] = ("%s x%d"):format(ns.DisplayName(key), r.n)
+        end
       end
     end
   end

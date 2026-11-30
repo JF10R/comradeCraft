@@ -53,11 +53,14 @@ end
 function ns.FarmAssign(item, n)
   ComradeCraftDB.farm = ComradeCraftDB.farm or {}
   local key = ns.CharKey()
+  local prev = ComradeCraftDB.farm[item]
+  local prevChar = type(prev) == "table" and prev.char or nil
   local c = ComradeCraftDB.chars and ComradeCraftDB.chars[key] or {}
   -- base: what this character already holds; progress counts only what is gathered after.
   local base = ((c.bags or {})[item] or 0) + ((c.bank or {})[item] or 0)
   ComradeCraftDB.farm[item] = { target = math.max(1, math.floor(n)), char = key, t = time(), base = base }
   ns.Log(("farm: %s takes %d x item %d"):format(key, n, item))
+  if prevChar and prevChar ~= key then Touch(prevChar) end
   Touch(key)
   Changed()
 end
@@ -76,8 +79,56 @@ end
 -- all priced, and whether the total means anything (a price known, or nothing left to get).
 function ns.GroupPlan(lineOK)
   local rows, total, complete, any, toBuy = {}, 0, true, false, 0
-  for _, a in ipairs(ns.GroupMaterials(lineOK)) do
-    local spare, holders = ns.GroupSupply(a.item)
+  local mats = ns.GroupMaterials(lineOK)
+  -- Pre-compute direct surplus per item so convertible essence partner surplus is allocated once.
+  local directSpare, directHolders = {}, {}
+  local function DirectOf(id)
+    if directSpare[id] ~= nil then return directSpare[id], directHolders[id] end
+    local s, h = 0, {}
+    if ns.IsBoP and ns.IsBoP(id) == false then
+      for key, c in pairs(ns.AllChars()) do
+        local n = ns.Surplus(c, id)
+        if n > 0 then s = s + n h[#h + 1] = { key = key, n = n } end
+      end
+      table.sort(h, function(x, y) return x.n > y.n end)
+    end
+    directSpare[id], directHolders[id] = s, h
+    return s, h
+  end
+  local usedPartner = {} -- [partnerItem] = units already consumed by earlier convertible row
+  for _, a in ipairs(mats) do
+    local spare, holders
+    local t = ns.ITEM_TRANSFORMS and ns.ITEM_TRANSFORMS[a.item]
+    if t then
+      local dir, dHolders = DirectOf(a.item)
+      local pDir, pHolders = DirectOf(t.other)
+      local pAvail = math.max(0, pDir - (usedPartner[t.other] or 0))
+      local convAvail = t.isSmall and (pAvail * t.ratio) or math.floor(pAvail / t.ratio)
+      local dAvail = math.max(0, dir - (usedPartner[a.item] or 0))
+      spare = dAvail + convAvail
+      -- Consume partner surplus only if direct surplus wasn't enough to satisfy a.total.
+      local usedDirect = math.min(dAvail, a.total)
+      usedPartner[a.item] = (usedPartner[a.item] or 0) + usedDirect
+      local needConv = math.max(0, a.total - usedDirect)
+      if needConv > 0 and pAvail > 0 then
+        local takeP = t.isSmall and math.min(pAvail, math.ceil(needConv / t.ratio))
+          or math.min(pAvail, needConv * t.ratio)
+        usedPartner[t.other] = (usedPartner[t.other] or 0) + takeP
+      end
+      holders = {}
+      local byKey = {}
+      for _, e in ipairs(dHolders) do byKey[e.key] = (byKey[e.key] or 0) + e.n end
+      if pAvail > 0 then
+        for _, e in ipairs(pHolders) do
+          local add = t.isSmall and (e.n * t.ratio) or math.floor(e.n / t.ratio)
+          if add > 0 then byKey[e.key] = (byKey[e.key] or 0) + add end
+        end
+      end
+      for k, n in pairs(byKey) do holders[#holders + 1] = { key = k, n = n } end
+      table.sort(holders, function(x, y) return x.n > y.n end)
+    else
+      spare, holders = ns.GroupSupply(a.item)
+    end
     local toGet = math.max(0, a.total - spare)
     local cost = 0
     if toGet > 0 then
@@ -209,8 +260,8 @@ end
 local function Place()
   tracker:ClearAllPoints()
   local pos = Settings().farmPos
-  if pos then
-    tracker:SetPoint(pos[1], UIParent, pos[1], pos[2], pos[3])
+  if type(pos) == "table" and type(pos[1]) == "string" then
+    tracker:SetPoint(pos[1], UIParent, pos[1], pos[2] or 0, pos[3] or 0)
   else
     tracker:SetPoint("RIGHT", UIParent, "RIGHT", -60, -120)
   end
@@ -234,7 +285,7 @@ local function CreateTracker()
   tracker:SetScript("OnDragStop", function(self)
     self:StopMovingOrSizing()
     local point, _, _, x, y = self:GetPoint()
-    Settings().farmPos = { point, x, y }
+    if point then Settings().farmPos = { point, x, y } end
   end)
   tracker.title = tracker:CreateFontString(nil, "OVERLAY", "GameFontNormal")
   tracker.title:SetPoint("TOPLEFT", PAD, -PAD)
@@ -269,7 +320,7 @@ function ns.RefreshFarm()
   local c = db.chars[key] or {}
   local list, done = {}, false
   for item, a in pairs(db.farm) do
-    if a.char == key then
+    if type(a) == "table" and a.char == key and type(a.target) == "number" then
       local have = math.max(0, ((c.bags or {})[item] or 0) + ((c.bank or {})[item] or 0) - (a.base or 0))
       if have >= a.target then
         db.farm[item] = nil

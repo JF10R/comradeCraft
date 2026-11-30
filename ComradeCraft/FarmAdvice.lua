@@ -7,10 +7,19 @@ local L = ns.L
 local FarmAdvice = {}
 ns.FarmAdvice = FarmAdvice
 
+local zdbCache, zdbLoader
 local function ZoneDB()
+  if zdbLoader == QuestieLoader and zdbCache ~= nil then return zdbCache or nil end
+  zdbLoader = QuestieLoader
   local ok, z = pcall(function() return QuestieLoader and QuestieLoader:ImportModule("ZoneDB") end)
-  return ok and z and z.GetUiMapIdByAreaId and z or nil
+  zdbCache = (ok and z and z.GetUiMapIdByAreaId) and z or false
+  return zdbCache or nil
 end
+
+local spotCache, spotCacheKey = {}, nil
+local NIL_SPOT = {}
+function FarmAdvice.InvalidateCache() spotCache, spotCacheKey = {}, nil end
+if ns.On then ns.On("PLAYER_LEVEL_UP", FarmAdvice.InvalidateCache) end
 
 local function AreaName(areaId, uiMap)
   if areaId and C_Map and C_Map.GetAreaInfo then
@@ -36,8 +45,14 @@ function FarmAdvice.Spot(itemID)
   if not (Q and Q.Item and itemID) then return nil end
   local zdb = ZoneDB()
   local myLvl = (UnitLevel and UnitLevel("player")) or 60
-  local best, bestScore
   local faction = UnitFactionGroup and UnitFactionGroup("player")
+  local ctxKey = tostring(faction or "") .. "|" .. tostring(myLvl) .. "|" .. tostring(Q)
+    .. "|" .. tostring(Q.Item and Q.Item.objectDrops) .. "|" .. tostring(Q.Object and Q.Object.spawns)
+    .. "|" .. tostring(Q.Npc and Q.Npc.spawns)
+  if spotCacheKey ~= ctxKey then spotCache, spotCacheKey = {}, ctxKey end
+  local hit = spotCache[itemID]
+  if hit ~= nil then return hit ~= NIL_SPOT and hit or nil end
+  local best, bestScore
   local enemy = faction == "Alliance" and HORDE_START or faction == "Horde" and ALLIANCE_START
     or { area = {}, map = {} }
   local areas, nAreas, worst = {}, 0, nil
@@ -48,9 +63,10 @@ function FarmAdvice.Spot(itemID)
       local p = type(pts) == "table" and pts[1]
       local uiMap = p and zdb and zdb:GetUiMapIdByAreaId(areaId)
       if p and p[1] and p[1] >= 0 and not (enemy.area[areaId] or enemy.map[uiMap or 0]) then
-        -- Prefer nodes, level-appropriate mobs, then the zone with the most spawn points.
+        -- Prefer nodes, level-appropriate mobs, then the zone with the most spawn points
+        -- (uncapped log scale so abundant zones with 120 vs 45 spawns do not artificially tie).
         local lvlPenalty = (lvl and lvl > myLvl + 3) and (lvl - myLvl) * 20 or 0
-        local score = (kind == "node" and 0 or 50) + lvlPenalty + (uiMap and 0 or 500) - math.min(#pts, 40) * 0.5
+        local score = (kind == "node" and 0 or 50) + lvlPenalty + (uiMap and 0 or 500) - math.log(#pts + 1) * 10
         if not areas[areaId] then nAreas = nAreas + 1 end
         areas[areaId], worst = true, math.max(worst or score, score)
         if not best or score < bestScore then
@@ -78,7 +94,8 @@ function FarmAdvice.Spot(itemID)
       TrySpawns(Q.Npc.spawns and Q.Npc.spawns(nid), name, "drop", lvl)
     end
   end
-  if nAreas > 1 and worst == bestScore then return nil end -- every zone ties: no real pick
+  if nAreas > 1 and worst == bestScore then best = nil end -- every zone ties: no real pick
+  spotCache[itemID] = best or NIL_SPOT
   return best
 end
 
@@ -91,16 +108,16 @@ function FarmAdvice.Evaluate(itemID, qty, playerGold)
   if ns.IsVendorItem and ns.IsVendorItem(itemID) then
     return { action = "buy", cost = cost, label = "|cff40ff40" .. L["Vendor"] .. "|r" }
   end
-  local spot = FarmAdvice.Spot(itemID) -- QuestieDB lookups: only when farming is an option
+  -- Cheap if <= 5% of current gold (or under 25s and affordable): skip costly QuestieDB lookup.
+  if cost and cost <= gold and (cost <= 2500 or (gold > 0 and cost <= gold * 0.05)) then
+    return { action = "buy", cost = cost, label = "|cff40ff40" .. L["Buy"] .. "|r" }
+  end
+  local spot = FarmAdvice.Spot(itemID)
   if not cost then
     return { action = spot and "farm" or "either", spot = spot,
       label = spot and ("|cff66ccff" .. L["Farm"] .. "|r") or "|cff9d9d9d?|r" }
   end
-  -- Cheap if <= 5% of current gold (or under 25s and affordable): buying saves time.
-  -- Expensive if > 15% of current gold or over current balance: farming recommended.
-  if cost <= gold and (cost <= 2500 or (gold > 0 and cost <= gold * 0.05)) then
-    return { action = "buy", cost = cost, spot = spot, label = "|cff40ff40" .. L["Buy"] .. "|r" }
-  elseif cost > gold or (gold > 0 and cost > gold * 0.15) then
+  if cost > gold or (gold > 0 and cost > gold * 0.15) then
     local z = spot and spot.zone and (" (" .. spot.zone .. ")") or ""
     return { action = "farm", cost = cost, spot = spot,
       label = "|cffffa040" .. L["Farm"] .. "|r" .. (z ~= "" and ("|cff9d9d9d" .. z .. "|r") or "") }

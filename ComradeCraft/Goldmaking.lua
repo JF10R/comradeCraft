@@ -11,7 +11,11 @@ ns.GOLD_TOP = 5
 -- Recipe indexes (recipes per product, per skill line). Rebuilt when ns.Recipes or its build
 -- changes; code adding recipes at runtime (custom, peer) must call ns.InvalidateProducers().
 local index, recipesGen = nil, 0
-function ns.InvalidateProducers() recipesGen = recipesGen + 1 end
+function ns.InvalidateProducers()
+  recipesGen = recipesGen + 1
+  if ns.InvalidateNameIndex then ns.InvalidateNameIndex() end
+  if ns.Trainer and ns.Trainer.InvalidateNameIndex then ns.Trainer.InvalidateNameIndex() end
+end
 local function Index()
   if not (index and index.src == ns.Recipes and index.build == ns.RecipesBuild and index.gen == recipesGen) then
     index = { src = ns.Recipes, build = ns.RecipesBuild, gen = recipesGen, producers = {}, byLine = {} }

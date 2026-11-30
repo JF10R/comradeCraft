@@ -105,7 +105,8 @@ end
 local MAX_SPOTS = 40
 function ns.ObserveStation(spell)
   local focus = ns.RecipeFocus and ns.RecipeFocus[spell]
-  if not (focus and ComradeCraftDB and C_Map and C_Map.GetBestMapForUnit) then return end
+  -- Skip Cooking Fire (focus == 4): temporary player-dropped Basic Campfires should not be saved or synced.
+  if not (focus and focus ~= 4 and ComradeCraftDB and C_Map and C_Map.GetBestMapForUnit) then return end
   local map = C_Map.GetBestMapForUnit("player")
   local pos = map and C_Map.GetPlayerMapPosition and C_Map.GetPlayerMapPosition(map, "player")
   if not pos then return end

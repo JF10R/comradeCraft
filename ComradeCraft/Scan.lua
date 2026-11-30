@@ -2,6 +2,14 @@
 local _, ns = ...
 local Print = ns.Print
 
+local ALL_PROF_LINES = { 164, 165, 171, 182, 185, 186, 197, 202, 333, 356, 393, 129 }
+local function ProfLineByName(name)
+  if not (name and ns.ProfName) then return nil end
+  for _, line in ipairs(ALL_PROF_LINES) do
+    if ns.ProfName(line) == name then return line end
+  end
+end
+
 local function ScanProfessions()
   local out = {}
   if GetProfessions and GetProfessionInfo then
@@ -12,10 +20,13 @@ local function ScanProfessions()
       end
     end
   elseif GetNumSkillLines and GetSkillLineInfo then
-    -- Classic-style fallback: every skill line; filtering is left to the caller.
+    -- Classic Era / TBC fallback: resolve localized profession name back to its skillLine ID.
     for i = 1, GetNumSkillLines() do
       local name, isHeader, _, rank, _, _, maxRank = GetSkillLineInfo(i)
-      if not isHeader and name then out[name] = { rank = rank, max = maxRank } end
+      if not isHeader and name then
+        local sl = ProfLineByName(name)
+        out[name] = { rank = rank, max = maxRank, skillLine = sl }
+      end
     end
   end
   return out
@@ -292,13 +303,22 @@ local function ObserveRecipeBound(id, r, diff, rank)
   if ny ~= y or ng ~= g then
     ComradeCraftDB.recipeBounds = ComradeCraftDB.recipeBounds or {}
     local prev = ComradeCraftDB.recipeBounds[id]
-    local b = { y = ny, g = ng, b = ns.ClientBuild() }
-    -- A local refinement confirms the half it changed. The unmodified peer
-    -- half keeps its provenance and remains subject to its original quorum.
-    if prev and ns.BoundIsCurrent(prev) then
-      if ns.ForeverDB then ns.ForeverDB.MarkLegacy() end -- the first scan can precede login
-      if ny == y and (prev.y or prev[1]) then b.py, b.legacyY = prev.py or prev.peer, prev.legacyY end
-      if ng == g and (prev.g or prev[2]) then b.pg, b.legacyG = prev.pg or prev.peer, prev.legacyG end
+    local curPrev = prev and ns.BoundIsCurrent(prev) and prev or nil
+    if curPrev and ns.ForeverDB then ns.ForeverDB.MarkLegacy() end -- the first scan can precede login
+    local b = { b = ns.ClientBuild() }
+    -- Only record the half(ves) actually confirmed by this live observation; preserve any
+    -- previously stored half with its original provenance rather than asserting static defaults.
+    if ny ~= y then
+      b.y = ny
+    elseif curPrev and (curPrev.y or curPrev[1]) then
+      b.y = curPrev.y or curPrev[1]
+      b.py, b.legacyY = curPrev.py or curPrev.peer, curPrev.legacyY
+    end
+    if ng ~= g then
+      b.g = ng
+    elseif curPrev and (curPrev.g or curPrev[2]) then
+      b.g = curPrev.g or curPrev[2]
+      b.pg, b.legacyG = curPrev.pg or curPrev.peer, curPrev.legacyG
     end
     ComradeCraftDB.recipeBounds[id] = b
     SetLiveBounds(id, r, ny, ng)
@@ -311,25 +331,56 @@ local function ScanKnownRecipes()
   LoadCustomRecipes()
   LoadRecipeBounds()
   local T = C_TradeSkillUI
-  if not (T and T.GetAllRecipeIDs and T.GetRecipeInfo) then return end
-  if T.IsTradeSkillLinked and T.IsTradeSkillLinked() then return end
-  if T.IsTradeSkillGuild and T.IsTradeSkillGuild() then return end
-  local c = ns.CharData()
-  c.known = c.known or {}
-  local openLine, openRank = OpenProfessionLineAndRank()
   local found = {}
-  for _, id in ipairs(T.GetAllRecipeIDs() or {}) do
-    local info = T.GetRecipeInfo(id)
-    if info and info.learned then
-      local r = ns.Recipes[id] or DiscoverRecipe(id, info, openLine, openRank)
-      if r then
-        -- Active Forever calibration: update yellow/grey thresholds from live client difficulty.
-        if openRank then ObserveRecipeBound(id, r, info.relativeDifficulty, openRank) end
-        found[r[1]] = found[r[1]] or {}
-        found[r[1]][id] = true
+  if T and T.GetAllRecipeIDs and T.GetRecipeInfo then
+    if T.IsTradeSkillLinked and T.IsTradeSkillLinked() then return end
+    if T.IsTradeSkillGuild and T.IsTradeSkillGuild() then return end
+    local openLine, openRank = OpenProfessionLineAndRank()
+    for _, id in ipairs(T.GetAllRecipeIDs() or {}) do
+      local info = T.GetRecipeInfo(id)
+      if info and info.learned then
+        local r = ns.Recipes[id] or DiscoverRecipe(id, info, openLine, openRank)
+        if r then
+          -- Active Forever calibration: update yellow/grey thresholds from live client difficulty.
+          if openRank then ObserveRecipeBound(id, r, info.relativeDifficulty, openRank) end
+          found[r[1]] = found[r[1]] or {}
+          found[r[1]][id] = true
+        end
       end
     end
+  elseif GetNumTradeSkills and GetTradeSkillInfo and GetTradeSkillRecipeLink then
+    if IsTradeSkillLinked and IsTradeSkillLinked() then return end
+    if IsTradeSkillGuild and IsTradeSkillGuild() then return end
+    for i = 1, GetNumTradeSkills() or 0 do
+      local _, kind = GetTradeSkillInfo(i)
+      if kind and kind ~= "header" and kind ~= "subheader" then
+        local link = GetTradeSkillRecipeLink(i)
+        local id = type(link) == "string" and tonumber(link:match("enchant:(%d+)") or link:match("spell:(%d+)"))
+        local r = id and ns.Recipes[id]
+        if r then
+          found[r[1]] = found[r[1]] or {}
+          found[r[1]][id] = true
+        end
+      end
+    end
+  elseif GetNumCrafts and GetCraftInfo and GetCraftRecipeLink then
+    for i = 1, GetNumCrafts() or 0 do
+      local _, _, kind = GetCraftInfo(i)
+      if kind and kind ~= "header" then
+        local link = GetCraftRecipeLink(i)
+        local id = type(link) == "string" and tonumber(link:match("enchant:(%d+)") or link:match("spell:(%d+)"))
+        local r = id and ns.Recipes[id]
+        if r then
+          found[r[1]] = found[r[1]] or {}
+          found[r[1]][id] = true
+        end
+      end
+    end
+  else
+    return
   end
+  local c = ns.CharData()
+  c.known = c.known or {}
   local best, most = nil, 0
   for line, set in pairs(found) do
     c.known[line] = set
@@ -346,7 +397,7 @@ end
 local function ScanBank()
   if not (ComradeCraftDB and ComradeCraftDB.chars) then return end
   local c = ns.CharData()
-  c.bank = ScanBags(BankIndexes())
+  c.bank, c.bankBound = ScanBags(BankIndexes())
   c.updated = time()
   ns.RequestRefresh()
 end
@@ -418,9 +469,11 @@ local function MarkAHMissing(present)
     if type(t) ~= "number" or now - t >= ns.AH_MISSING_TTL then miss[id] = nil end
   end
   for item, spell in pairs(ns.ahRecipeItems or {}) do
-    -- Name not cached: the taught spell's name is part of the pattern's ("Formula: <spell>").
-    local name = get and get(item) or (C_Spell and C_Spell.GetSpellName and C_Spell.GetSpellName(spell))
-      or (GetSpellInfo and GetSpellInfo(spell))
+    local itemName = get and get(item)
+    -- Only fall back to the taught spell's name on substring searches: on exact searches,
+    -- searching the product ("Shadow Oil") must not blacklist uncached "Recipe: Shadow Oil".
+    local name = itemName or (not q.exact and ((C_Spell and C_Spell.GetSpellName and C_Spell.GetSpellName(spell))
+      or (GetSpellInfo and GetSpellInfo(spell))))
     name = type(name) == "string" and name:lower()
     local match = name and (q.exact and name == q.text or not q.exact and name:find(q.text, 1, true))
     if match and not present[item] and not miss[item] then miss[item], changed = now, true end
@@ -451,24 +504,42 @@ local function RecordAHPrice(item, unitPrice, exact, n)
   end
 end
 
-local function ScanAHBrowse()
+local function ScanAHBrowse(added)
   if not (C_AuctionHouse and C_AuctionHouse.GetBrowseResults) then return end
-  local ok, res = pcall(C_AuctionHouse.GetBrowseResults)
-  if not (ok and type(res) == "table") then return end
-  local present = {}
+  local res
+  if type(added) == "table" then
+    res = added
+  else
+    local ok, r = pcall(C_AuctionHouse.GetBrowseResults)
+    if not (ok and type(r) == "table") then return end
+    res = r
+  end
+  local recordedAny = false
   for _, e in ipairs(res) do
     local id = e.itemKey and e.itemKey.itemID
-    if id then present[id] = true end
     if id and e.minPrice and e.minPrice > 0 then
       RecordAHPrice(id, e.minPrice, nil, type(e.totalQuantity) == "number" and e.totalQuantity or nil)
+      recordedAny = true
     end
   end
   local full = C_AuctionHouse.HasFullBrowseResults
   if full then
     local okF, isFull = pcall(full)
-    if okF and isFull then MarkAHMissing(present) end
+    if okF and isFull then
+      local all = res
+      if type(added) == "table" then
+        local okAll, fullRes = pcall(C_AuctionHouse.GetBrowseResults)
+        if okAll and type(fullRes) == "table" then all = fullRes end
+      end
+      local present = {}
+      for _, e in ipairs(all) do
+        local id = e.itemKey and e.itemKey.itemID
+        if id then present[id] = true end
+      end
+      MarkAHMissing(present)
+    end
   end
-  ns.DetectPriceSource()
+  if recordedAny or not ns.PriceSource then ns.DetectPriceSource() end
 end
 
 -- Commodity search: results come sorted by unit price, the first is the lowest buyout.
@@ -580,14 +651,22 @@ local function ProfsEqual(a, b)
 end
 
 -- Withdrawals/deposits while the bank is open keep c.bank current (no double count with bags).
-local bankOpen = false
+local bankOpen, bankRescanPending = false, false
 local function RescanBank()
+  bankRescanPending = false
   if not (bankOpen and ComradeCraftDB and ComradeCraftDB.chars) then return end
-  local bank = ScanBags(BankIndexes())
+  local bank, bankBound = ScanBags(BankIndexes())
   local c = ns.CharData()
-  if FlatEqual(c.bank, bank) then return end
-  c.bank, c.updated = bank, time()
+  if FlatEqual(c.bank, bank) and FlatEqual(c.bankBound, bankBound) then return end
+  c.bank, c.bankBound, c.updated = bank, next(bankBound) and bankBound or nil, time()
   ns.RequestRefresh()
+end
+local function QueueRescanBank()
+  if not bankOpen then return end
+  if not (C_Timer and C_Timer.After) then return RescanBank() end
+  if bankRescanPending then return end
+  bankRescanPending = true
+  C_Timer.After(0.2, RescanBank)
 end
 
 -- Targeted lightweight scans so frequent events (bag changes, looting, combat) never re-scan
@@ -665,11 +744,12 @@ for _, e in ipairs({ "CHARACTER_POINTS_CHANGED", "PLAYER_TALENT_UPDATE", "ACTIVE
 end
 ns.On("PLAYER_EQUIPMENT_CHANGED", ScanGearOnly)
 ns.On("BANKFRAME_OPENED", function() bankOpen = true ScanBank() end)
-ns.On("PLAYERBANKSLOTS_CHANGED", RescanBank)
-ns.On("BAG_UPDATE_DELAYED", RescanBank)
+ns.On("PLAYERBANKSLOTS_CHANGED", QueueRescanBank)
+ns.On("BAG_UPDATE_DELAYED", QueueRescanBank)
 ns.On("BANKFRAME_CLOSED", function()
-  if (GetSlots(BANK_CONTAINER or -1) or 0) > 0 then RescanBank() end -- only while still readable
-  bankOpen = false
+  -- Never rescan on BANKFRAME_CLOSED: GetContainerNumSlots(-1) stays > 0 even after bank
+  -- item data is unloaded, which would overwrite c.bank with {}.
+  bankOpen, bankRescanPending = false, false
 end)
 ns.On("MAIL_INBOX_UPDATE", ScanInbox)
 ns.On("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", ScanAHBrowse)
@@ -697,30 +777,40 @@ ns.On("NEW_RECIPE_LEARNED", function(spell)
   ns.RequestRefresh()
 end)
 
--- Remembers items merchants sell in unlimited supply: those are bought, not shared.
+-- Remembers items merchants sell in unlimited supply for gold (never token/extended-cost items).
 ns.On("MERCHANT_SHOW", function()
   if not (ComradeCraftDB and GetMerchantNumItems and GetMerchantItemID) then return end
   ComradeCraftDB.vendorSeen = ComradeCraftDB.vendorSeen or {}
   for i = 1, GetMerchantNumItems() do
     local id = GetMerchantItemID(i)
-    local available
+    local available, price, extCost, isPurchasable = nil, 0, false, true
     if C_MerchantFrame and C_MerchantFrame.GetItemInfo then
       local info = C_MerchantFrame.GetItemInfo(i)
-      available = info and info.numAvailable
+      if info then
+        available = info.numAvailable
+        price = info.price or 0
+        extCost = info.hasExtendedCost and true or false
+        if info.isPurchasable == false then isPurchasable = false end
+      end
     elseif GetMerchantItemInfo then
-      available = select(5, GetMerchantItemInfo(i))
+      local _, _, p, _, av, purch, _, hasExt = GetMerchantItemInfo(i)
+      available, price, extCost = av, p or 0, hasExt and true or false
+      if purch == false then isPurchasable = false end
     end
-    if id and available == -1 then ComradeCraftDB.vendorSeen[id] = true end
+    if id and available == -1 and price > 0 and not extCost and isPurchasable then
+      ComradeCraftDB.vendorSeen[id] = true
+    end
   end
 end)
 
 -- Trainer window: records cost and required skill of each recipe it teaches, so the plan
 -- can say "learn X at the trainer (cost)" with Forever's real values. Services are matched
 -- to recipe spells by name (game language), within the trainer's profession.
-local nameIndex -- [localized spell name] = { spellID, ... }
+local nameIndex, nameIndexSrc -- [localized spell name] = { spellID, ... }
+function ns.InvalidateNameIndex() nameIndex = nil end
 local function SpellIDsByName(name)
-  if not nameIndex then
-    nameIndex = {}
+  if not nameIndex or nameIndexSrc ~= ns.Recipes then
+    nameIndex, nameIndexSrc = {}, ns.Recipes
     for spell in pairs(ns.Recipes) do
       local n = ns.SpellName and ns.SpellName(spell)
       if n and not n:find("^spell:") then
@@ -735,12 +825,17 @@ end
 -- Name twins (a Classic id and a later SoD/Forever one, e.g. Black Mageweave Vest 12048 / 439086):
 -- candidates for trainer service i, the one crafting the item it shows first, then lowest id.
 function ns.TrainerServiceSpells(i, list)
-  if not list or #list < 2 then return list or {} end
+  if not list or #list == 0 then return {} end
+  local out = {}
+  for _, sp in ipairs(list) do
+    if ns.Recipes and ns.Recipes[sp] then out[#out + 1] = sp end
+  end
+  if #out < 2 then return out end
   local link = GetTrainerServiceItemLink and GetTrainerServiceItemLink(i)
   local item = type(link) == "string" and tonumber(link:match("item:(%d+)")) or nil
-  local out = { unpack(list) }
   table.sort(out, function(a, b)
-    local ma, mb = item ~= nil and ns.Recipes[a][5] == item, item ~= nil and ns.Recipes[b][5] == item
+    local ra, rb = ns.Recipes[a], ns.Recipes[b]
+    local ma, mb = item ~= nil and ra and ra[5] == item, item ~= nil and rb and rb[5] == item
     if ma ~= mb then return ma end
     return a < b
   end)
@@ -757,41 +852,50 @@ local function ScanTrainer()
     if not pcall(SetTrainerServiceTypeFilter, k, on) then pcall(SetTrainerServiceTypeFilter, k, on and 1 or 0) end
   end
   local saved = {}
-  if GetTrainerServiceTypeFilter and SetTrainerServiceTypeFilter then
-    for _, k in ipairs({ "available", "unavailable", "used" }) do
-      saved[k] = GetTrainerServiceTypeFilter(k)
-      if not saved[k] then SetFilter(k, true) end
+  local found, lineCount, offered, maxReqByLine, minReqByLine = 0, {}, {}, {}, {}
+  local ok, err = pcall(function()
+    if GetTrainerServiceTypeFilter and SetTrainerServiceTypeFilter then
+      for _, k in ipairs({ "available", "unavailable", "used" }) do
+        saved[k] = GetTrainerServiceTypeFilter(k)
+        if not saved[k] then SetFilter(k, true) end
+      end
     end
-  end
-  local lines = {}
-  for name, p in pairs(ns.CharData().professions or {}) do lines[name] = p.skillLine end
-  ComradeCraftDB.trainer = ComradeCraftDB.trainer or {}
-  local found, lineCount, offered, maxReqByLine = 0, {}, {}, {}
-  for i = 1, GetNumTrainerServices() do
-    local name, _, kind = GetTrainerServiceInfo(i)
-    if name and kind ~= "header" then
-      local skillName, req = nil, nil
-      if GetTrainerServiceSkillReq then skillName, req = GetTrainerServiceSkillReq(i) end
-      local cost = GetTrainerServiceCost and GetTrainerServiceCost(i) or nil
-      local line = skillName and lines[skillName]
-      local took = {} -- one spell per service and skill line: its best twin
-      for _, spell in ipairs(ns.TrainerServiceSpells(i, SpellIDsByName(name))) do
-        local sl = ns.Recipes[spell][1]
-        if (not line or sl == line) and not took[sl] then
-          took[sl] = true
-          ComradeCraftDB.trainer[spell] = { cost = cost, req = req, t = time() }
-          offered[spell] = true
-          if req and req > (maxReqByLine[sl] or 0) then maxReqByLine[sl] = req end
-          found = found + 1
-          lineCount[sl] = (lineCount[sl] or 0) + 1
+    local lines = {}
+    for name, p in pairs(ns.CharData().professions or {}) do lines[name] = p.skillLine end
+    ComradeCraftDB.trainer = ComradeCraftDB.trainer or {}
+    for i = 1, GetNumTrainerServices() do
+      local name, _, kind = GetTrainerServiceInfo(i)
+      if name and kind ~= "header" then
+        local skillName, req = nil, nil
+        if GetTrainerServiceSkillReq then skillName, req = GetTrainerServiceSkillReq(i) end
+        local cost = GetTrainerServiceCost and GetTrainerServiceCost(i) or nil
+        local line = skillName and lines[skillName]
+        local took = {} -- one spell per service and skill line: its best twin
+        for _, spell in ipairs(ns.TrainerServiceSpells(i, SpellIDsByName(name))) do
+          local rec = ns.Recipes[spell]
+          local sl = rec and rec[1]
+          if sl and (not line or sl == line) and not took[sl] then
+            took[sl] = true
+            ComradeCraftDB.trainer[spell] = { cost = cost, req = req, t = time() }
+            offered[spell] = true
+            if req then
+              if req > (maxReqByLine[sl] or 0) then maxReqByLine[sl] = req end
+              if not minReqByLine[sl] or req < minReqByLine[sl] then minReqByLine[sl] = req end
+            end
+            found = found + 1
+            lineCount[sl] = (lineCount[sl] or 0) + 1
+          end
         end
       end
     end
-  end
+  end)
   for k, v in pairs(saved) do
     if not v then SetFilter(k, false) end
   end
   scanningTrainer = false
+  if not ok then error(err, 0) end
+  -- Never overwrite a trainer spot with an empty list (class/riding trainers or pre-load TRAINER_SHOW).
+  if found == 0 then return end
   -- Where this trainer stands and which recipes they actually teach (unlike LibProfessionDB's
   -- flat lists): used for "Learn" waypoints so Apprentice trainers aren't picked for high-rank recipes.
   local guid = UnitGUID and UnitGUID("npc")
@@ -802,7 +906,7 @@ local function ScanTrainer()
   for l, n in pairs(lineCount) do if n > most then best, most = l, n end end
   local map = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
   local pos = map and C_Map.GetPlayerMapPosition and C_Map.GetPlayerMapPosition(map, "player")
-  if npc then
+  if npc and best then
     if ComradeCraftDB.trainerRefused then ComradeCraftDB.trainerRefused[npc] = nil end
     ComradeCraftDB.trainerSpots = ComradeCraftDB.trainerSpots or {}
     local spot = ComradeCraftDB.trainerSpots[npc] or {}
@@ -812,7 +916,8 @@ local function ScanTrainer()
     spot.line = best or spot.line
     spot.scanned = true
     spot.spells = offered
-    spot.maxReq = best and maxReqByLine[best] or 0
+    spot.minReq = minReqByLine[best] or 0
+    spot.maxReq = maxReqByLine[best] or 0
     spot.t = time()
     if pos then
       local x, y
@@ -824,7 +929,19 @@ local function ScanTrainer()
   ns.Log(("trainer: %d recipes recorded, npc %s line %s"):format(found, tostring(npc), tostring(best)))
   ns.RequestRefresh()
 end
+local trainerScanPending = false
+local function ScanTrainerSoon()
+  if scanningTrainer then return end
+  if not (C_Timer and C_Timer.After) then return ScanTrainer() end
+  if trainerScanPending then return end
+  trainerScanPending = true
+  C_Timer.After(0.15, function()
+    trainerScanPending = false
+    ScanTrainer()
+  end)
+end
 ns.On("TRAINER_SHOW", ScanTrainer)
+ns.On("TRAINER_UPDATE", ScanTrainerSoon)
 
 -- Expert/Artisan trainers on Classic/Forever open a gossip box ("You'll need more training...")
 -- with zero options when your skill is too low. Remember that so waypoints skip them until you level up.

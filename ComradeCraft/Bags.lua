@@ -56,8 +56,10 @@ function Bags.BuildIndex(recipient)
   local bags = meData.bags or {}
   local bound = meData.bound or {}
   for _, r in pairs(ComradeCraftDB.requests or {}) do
-    -- Finished craft to deliver to requester (or next crafter in chain).
-    if (r.status == "accepted" or r.status == "crafting") and ns.Requests and ns.Requests.Role(r) == "crafter"
+    -- Finished craft to deliver to requester (or next crafter in chain), for THIS character only.
+    local isMeTo = r.to == me or (ns.IsSameChar and ns.IsSameChar(r.to, me))
+    if (r.status == "accepted" or r.status == "crafting") and isMeTo
+      and ns.Requests and ns.Requests.Role(r) == "crafter"
       and r.item and r.item ~= 0 and (bags[r.item] or 0) > 0 then
       idx[r.item] = { mode = "give", urgency = 1, entry = r }
     -- Reagents in our bags for our own pending/accepted outgoing craft request.
@@ -74,10 +76,11 @@ function Bags.BuildIndex(recipient)
           tHave = tHave + (t.isSmall and (pHave * t.ratio) or math.floor(pHave / t.ratio))
         end
         if tHave < need then
-          if (bags[item] or 0) > 0 and not (ns.IsBoP and ns.IsBoP(item)) then
+          if (bags[item] or 0) > 0 and not bound[item] and ns.IsBoP and ns.IsBoP(item) == false then
             idx[item] = { mode = "give", urgency = 1, entry = r }
           end
-          if t and (bags[t.other] or 0) > 0 and (bags[item] or 0) < (need - tHave) and not (ns.IsBoP and ns.IsBoP(t.other)) then
+          if t and (bags[t.other] or 0) > 0 and not bound[t.other] and (bags[item] or 0) < (need - tHave)
+            and ns.IsBoP and ns.IsBoP(t.other) == false then
             idx[t.other] = { mode = "give", urgency = 1, entry = r }
           end
         end
@@ -87,7 +90,7 @@ function Bags.BuildIndex(recipient)
   -- Unknown non-BoP recipe items (Patterns/Plans/Formulas) in our bags that another group member needs.
   if ns.Loot and ns.Loot.RecipeStatus then
     for item, count in pairs(bags) do
-      if count > 0 and not idx[item] and not bound[item] and not (ns.IsBoP and ns.IsBoP(item)) then
+      if count > 0 and not idx[item] and not bound[item] and ns.IsBoP and ns.IsBoP(item) == false then
         local st = ns.Loot.RecipeStatus(item)
         if st and st.unknown then
           for _, u in ipairs(st.unknown) do
@@ -383,9 +386,11 @@ function Bags.Refresh()
     if ef then WalkEllesmere(ef, idx, focusMode, enabled) end
   end
 
-  -- 4. Bagnon / Combuctor / BagBrother (real frames only, live inventory only).
+  -- 4. Bagnon / Combuctor / BagBrother (deduplicate shared Frames tables).
+  local seenFrames = {}
   for _, addon in ipairs({ _G.Bagnon, _G.Combuctor, _G.BagBrother }) do
-    if type(addon) == "table" and addon.Frames and addon.Frames.Iterate then
+    if type(addon) == "table" and addon.Frames and addon.Frames.Iterate and not seenFrames[addon.Frames] then
+      seenFrames[addon.Frames] = true
       local ok, iter, st, k = pcall(addon.Frames.Iterate, addon.Frames)
       if ok and type(iter) == "function" then
         for _, f in iter, st, k do
@@ -457,7 +462,10 @@ local function RegisterBaganator()
         end
         if cornerFrame.border then SetBorder(cornerFrame.border, r, g, bl, a, true) end
         if cornerFrame.badgeBg then cornerFrame.badgeBg:Show() end
-        if cornerFrame.badge then cornerFrame.badge:Show() end
+        if cornerFrame.badge then
+          cornerFrame.badge:SetTexture(hit.reserved and BADGE_LOCK or BADGE_MAIL)
+          cornerFrame.badge:Show()
+        end
         return true
       elseif focusMode then
         if cornerFrame.glow then cornerFrame.glow:Hide() end
@@ -543,20 +551,20 @@ local function QueueRefresh()
 end
 
 -- Bagnon / Combuctor / BagBrother / ElvUI / EllesmereUI / BetterBags hooks.
-local hookedAddons = {}
+local hookedAddons, hookedTables = {}, {}
 local function HookBagAddons()
   RegisterBaganator()
   RegisterBagCategories()
   if not hooksecurefunc then return end
   -- Bagnon / Combuctor / BagBrother: hook ContainerItem, Item, ItemGroup.Layout, and Frames.Show.
-  -- (Bagnon mixes ContainerItem.Update onto buttons at Bind time, so hooking Layout & Frames.Show
-  -- guarantees every bag open, sort, search or tab switch paints our overlays!)
+  -- Deduplicate shared tables across Bagnon/BagBrother so hooks fire once.
   for _, name in ipairs({ "Bagnon", "Combuctor", "BagBrother" }) do
     local addon = _G[name]
     if type(addon) == "table" and not hookedAddons[name] then
       hookedAddons[name] = true
       for _, cls in ipairs({ addon.ContainerItem, addon.Item, addon.ItemSlot }) do
-        if type(cls) == "table" and type(cls.Update) == "function" then
+        if type(cls) == "table" and type(cls.Update) == "function" and not hookedTables[cls] then
+          hookedTables[cls] = true
           pcall(hooksecurefunc, cls, "Update", function(self)
             if self.IsCached and self:IsCached() then return end
             local enabled = Bags.On()
@@ -567,10 +575,12 @@ local function HookBagAddons()
           end)
         end
       end
-      if type(addon.ItemGroup) == "table" and type(addon.ItemGroup.Layout) == "function" then
+      if type(addon.ItemGroup) == "table" and type(addon.ItemGroup.Layout) == "function" and not hookedTables[addon.ItemGroup] then
+        hookedTables[addon.ItemGroup] = true
         pcall(hooksecurefunc, addon.ItemGroup, "Layout", QueueRefresh)
       end
-      if type(addon.Frames) == "table" and type(addon.Frames.Show) == "function" then
+      if type(addon.Frames) == "table" and type(addon.Frames.Show) == "function" and not hookedTables[addon.Frames] then
+        hookedTables[addon.Frames] = true
         pcall(hooksecurefunc, addon.Frames, "Show", QueueRefresh)
       end
     end
@@ -620,12 +630,24 @@ local function HookBags()
   end
 end
 
+local combatBagRefresh = false
 ns.On("PLAYER_LOGIN", HookBags)
 ns.On("BAG_UPDATE_DELAYED", function()
+  if InCombatLockdown and InCombatLockdown() then
+    combatBagRefresh = true
+    return
+  end
   HookBagAddons()
-  Bags.Refresh()
+  QueueRefresh()
+end)
+ns.On("PLAYER_REGEN_ENABLED", function()
+  if combatBagRefresh then
+    combatBagRefresh = false
+    HookBagAddons()
+    QueueRefresh()
+  end
 end)
 ns.On("PLAYER_ENTERING_WORLD", function()
   HookBagAddons()
-  Bags.Refresh()
+  QueueRefresh()
 end)

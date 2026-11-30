@@ -32,28 +32,50 @@ ns.EXTRA_VENDORS = {
 }
 
 -- An npc's faction from our own data: seen in game ("A", "H", "N"), a shared vendor spot, or
--- EXTRA_VENDORS. nil when unknown.
+-- EXTRA_VENDORS. nil when unknown. Cached and invalidated when ForeverDB/faction updates.
+local npcFacCache, npcFacDB, friendlyVendor, friendlyFac = {}, nil, {}, nil
+local NIL_FAC = {}
+function ns.InvalidateSourceCaches()
+  npcFacCache, friendlyVendor, friendlyFac = {}, {}, nil
+end
+ns.On("PLAYER_LOGIN", ns.InvalidateSourceCaches)
+ns.On("PLAYER_ENTERING_WORLD", ns.InvalidateSourceCaches)
+
 function ns.NpcFaction(npc)
   local db = ComradeCraftDB
+  if db ~= npcFacDB then npcFacCache, npcFacDB = {}, db end
+  local hit = npcFacCache[npc]
+  if hit ~= nil then return hit ~= NIL_FAC and hit or nil end
   local f = db and db.npcFaction and db.npcFaction[npc]
-  if f then return f end
-  for _, v in pairs(db and db.foreverVendors or {}) do
-    if v.npc == npc and v.fac then return v.fac end
-  end
-  for _, p in pairs(db and db.foreverPeers or {}) do
-    for _, v in pairs(p.vendors or {}) do
-      if v.npc == npc and v.fac then return v.fac end
+  if not f then
+    for _, v in pairs(db and db.foreverVendors or {}) do
+      if type(v) == "table" and v.npc == npc and v.fac then f = v.fac break end
     end
   end
-  for _, p in pairs(db and db.foreverPeers or {}) do
-    local n = p.npcs and p.npcs[npc]
-    if n and n.fac then return n.fac end
+  if not f then
+    for _, p in pairs(db and db.foreverPeers or {}) do
+      if type(p) == "table" then
+        for _, v in pairs(p.vendors or {}) do
+          if type(v) == "table" and v.npc == npc and v.fac then f = v.fac break end
+        end
+        if f then break end
+        local n = p.npcs and p.npcs[npc]
+        if type(n) == "table" and n.fac then f = n.fac break end
+      end
+    end
   end
-  for _, list in pairs(ns.EXTRA_VENDORS) do
-    for _, e in ipairs(list) do if e[1] == npc then return e[2] end end
+  if not f then
+    for _, list in pairs(ns.EXTRA_VENDORS) do
+      for _, e in ipairs(list) do if e[1] == npc then f = e[2] break end end
+      if f then break end
+    end
   end
-  local baked = ns.NpcData and ns.NpcData[npc]
-  return baked and baked[1] or nil
+  if not f then
+    local baked = ns.NpcData and ns.NpcData[npc]
+    f = baked and baked[1] or nil
+  end
+  npcFacCache[npc] = f or NIL_FAC
+  return f
 end
 
 -- An npc's spot from our own data (seen in game, a peer, Data/Npcs.lua): { uiMap, x, y } or nil.
@@ -83,6 +105,20 @@ local function Friendly(npc)
   if not f then return false end
   local mine = UnitFactionGroup and UnitFactionGroup("player")
   return f == "AH" or (f == "A" and mine == "Alliance") or (f == "H" and mine == "Horde")
+end
+
+local function FriendlyFactionLetter(fac)
+  if not fac then return true end
+  local mine = UnitFactionGroup and UnitFactionGroup("player")
+  if not mine then return true end
+  return fac == "N" or fac == "AH" or (fac == "A" and mine == "Alliance") or (fac == "H" and mine == "Horde")
+end
+
+local function FriendlyVendorObj(fv)
+  if not fv then return false end
+  if fv.fac and not FriendlyFactionLetter(fv.fac) then return false end
+  if fv.npc and fv.npc > 0 and not Friendly(fv.npc) then return false end
+  return true
 end
 
 local function PlayerPos()
@@ -145,7 +181,7 @@ end
 function ns.WaypointStation(focus)
   local place = ns.NearestStation(focus)
   local name = ns.StationName(focus)
-  if not place then
+  if not (place and place.uiMap and type(place.x) == "number" and type(place.y) == "number") then
     ns.Print(L["No known location for %s."]:format(name))
     return false
   end
@@ -188,7 +224,7 @@ function ns.HasEligibleTrainer(spell, rank)
   local r = ns.Recipes[spell]
   if not r then return nil end
   for npc, t in pairs(ComradeCraftDB and ComradeCraftDB.trainerSpots or {}) do
-    if t.scanned and t.spells and t.spells[spell] and not TrainerDisqualified(npc, spell, r[1], rank) then
+    if t.scanned and t.spells and t.spells[spell] and Friendly(npc) and not TrainerDisqualified(npc, spell, r[1], rank) then
       return true
     end
   end
@@ -218,7 +254,7 @@ function ns.RecipeSources(spell)
   if r and (src and src.trainer or ns.TrainerSeen(spell)) then
     for npc, t in pairs(ComradeCraftDB and ComradeCraftDB.trainerSpots or {}) do
       local teaches = t.scanned and (t.spells and t.spells[spell]) or (not t.scanned and t.line == r[1])
-      if teaches and t.map and not TrainerDisqualified(npc, spell, r[1]) then
+      if teaches and t.map and Friendly(npc) and not TrainerDisqualified(npc, spell, r[1]) then
         visited[#visited + 1] = { id = npc, name = t.name, visited = true,
           place = { uiMap = t.map, x = t.x, y = t.y } }
       end
@@ -228,7 +264,7 @@ function ns.RecipeSources(spell)
   -- In-game observed vendor of the teaching item: shown even when the lib knows no vendor.
   local rid = lib and lib.GetRecipeItem and lib:GetRecipeItem(spell)
   local fv = rid and ns.ForeverDB and ns.ForeverDB.Vendor and ns.ForeverDB.Vendor(rid)
-  if not (fv and fv.map) then fv = nil end
+  if not (fv and fv.map and FriendlyVendorObj(fv)) then fv = nil end
   if not src and #visited == 0 and not extra and not fv then return nil end
   src = src or {}
   -- A recipe with a teaching item is bought or looted on Forever, not trained (unless a
@@ -359,16 +395,26 @@ end
 -- Waypoint to the nearest known trainer/vendor/drop of a recipe (TomTom). Returns true if set.
 function ns.WaypointRecipe(spell)
   local src = ns.RecipeSources(spell)
-  local pick
+  local pick, zonePick
   for _, kind in ipairs(KINDS) do
     local s = src and src[kind]
     for _, x in ipairs(s and s.list or {}) do
-      if x.place and x.place.uiMap and (not pick or x.dist < pick.dist) then pick = x end
+      if x.place and x.place.uiMap then
+        if type(x.place.x) == "number" and type(x.place.y) == "number" then
+          if not pick or x.dist < pick.dist then pick = x end
+        elseif not zonePick or x.dist < zonePick.dist then
+          zonePick = x
+        end
+      end
     end
     if pick then break end -- trainer first, then vendor, then drop
   end
   if not pick then
-    ns.Print(L["No known location for %s."]:format(ns.SpellName(spell)))
+    if zonePick then
+      ns.Print(("%s: %s"):format(ns.SpellName(spell), PlaceText(zonePick)))
+    else
+      ns.Print(L["No known location for %s."]:format(ns.SpellName(spell)))
+    end
     return false
   end
   if not (TomTom and TomTom.AddWaypoint) then
@@ -476,7 +522,7 @@ end
 
 function ns.WaypointNpc(npcId, label, fallbackZone, fallbackPlace)
   local place = ns.NpcPlace(npcId) or fallbackPlace
-  if not (place and place.uiMap) then
+  if not (place and place.uiMap and type(place.x) == "number" and type(place.y) == "number") then
     ns.Print(("%s (%s)"):format(label or ("#" .. tostring(npcId)), fallbackZone or "?"))
     return false
   end
@@ -493,7 +539,7 @@ end
 
 -- Waypoint to a quest giver found by ns.SkillQuests.
 function ns.WaypointQuest(q)
-  if not (q and q.place and q.place.uiMap) then
+  if not (q and q.place and q.place.uiMap and type(q.place.x) == "number" and type(q.place.y) == "number") then
     ns.Print(L["No known location for %s."]:format(q and q.name or "?"))
     return false
   end
@@ -510,16 +556,18 @@ function ns.WaypointQuest(q)
 end
 ns.SourcePlaceText = PlaceText
 
--- True when a merchant of your faction (or one seen on Forever) sells the recipe. Cached: the
--- planner asks it on every refresh, and the answer only changes with the faction.
-local friendlyVendor = {}
+-- True when a merchant of your faction (or one seen on Forever) sells the recipe. Cached per
+-- faction and invalidated when ForeverDB vendors/NPCs update.
 function ns.HasFriendlyVendor(spell)
+  local fac = (UnitFactionGroup and UnitFactionGroup("player")) or "?"
+  if friendlyFac ~= fac then friendlyVendor, friendlyFac = {}, fac end
   local hit = friendlyVendor[spell]
   if hit ~= nil then return hit end
   hit = false
   local lib = Lib()
   local rid = lib and lib.GetRecipeItem and lib:GetRecipeItem(spell)
-  if rid and ns.ForeverDB and ns.ForeverDB.Vendor and ns.ForeverDB.Vendor(rid) then hit = true end
+  local fv = rid and ns.ForeverDB and ns.ForeverDB.Vendor and ns.ForeverDB.Vendor(rid)
+  if fv and FriendlyVendorObj(fv) then hit = true end
   local src = not hit and lib and lib.GetRecipeSources and lib:GetRecipeSources(spell)
   for _, e in ipairs(src and src.vendor or {}) do
     if Friendly(e.id) then hit = true break end
