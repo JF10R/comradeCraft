@@ -424,5 +424,104 @@ Case("Trade.PlaceAll paces multi-item placement", function()
   assert(firstFrameClicks == 1 and #timers >= 1, "PlaceAll placed 1 item in frame 1 and deferred the rest, clicks=" .. firstFrameClicks)
 end)
 
+-- 21. Sync.CollectOwned excludes soulbound BoEs, bankBound items, and cold-cache nil BoP on bank alts.
+Case("Sync.CollectOwned filters soulbound BoEs, bankBound, and cold-cache nil BoP", function()
+  local oldBoP, oldPrices = ns.IsBoP, ns.ItemPrices
+  ns.ItemPrices = setmetatable({
+    [98001] = { 100, 0 }, -- tradable mat/crafted BoE
+    [98002] = { 100, 0 }, -- soulbound crafted BoE in bags
+    [98003] = { 100, 0 }, -- genuine BoP crafting reagent
+  }, { __index = oldPrices })
+  ns.IsBoP = function(id)
+    if id == 98001 or id == 98002 or id == 98004 or id == 98005 then return false end
+    if id == 98003 then return true end
+    if id == 98006 then return nil end -- cold-cache uncached item
+    return oldBoP and oldBoP(id)
+  end
+  local c = {
+    bankAlt = true,
+    bags = { [98001] = 7, [98002] = 1, [98003] = 2, [98004] = 1 },
+    bound = { [98002] = true, [98003] = true },
+    bank = { [98005] = 1, [98006] = 3 },
+    bankBound = { [98005] = true },
+  }
+  local ok, owned = pcall(ns.Sync.CollectOwned, c)
+  ns.IsBoP, ns.ItemPrices = oldBoP, oldPrices
+  assert(ok and type(owned) == "table", "CollectOwned succeeded")
+  assert(owned[98001] == 7, "unbound mat kept")
+  assert(owned[98002] == nil, "soulbound non-BoP item in ItemPrices excluded")
+  assert(owned[98003] == 2, "own BoP crafting reagent kept for remote UpdateNeeds")
+  assert(owned[98004] == 1, "unbound confirmed non-BoP bankAlt BoE kept")
+  assert(owned[98005] == nil, "bankBound item excluded on bankAlt")
+  assert(owned[98006] == nil, "cold-cache nil IsBoP item excluded on bankAlt")
+end)
+
+-- 22. MergeCharRecords keeps bankBound separate from bag bound so unbound bag stacks stay tradable.
+Case("MergeCharRecords does not copy bankBound into bag bound", function()
+  ComradeCraftDB = {
+    version = 2,
+    chars = {
+      ["Hero-Realm"] = {
+        class = "MAGE", level = 20, updated = 100,
+        bank = { [2589] = 5 }, bankBound = { [2589] = true },
+      },
+      ["Hero One-Realm"] = {
+        class = "MAGE", level = 25, updated = 200,
+        bags = { [2589] = 10 },
+      },
+    },
+  }
+  UnitName = function() return "Hero", "One" end
+  UnitNameUnmodified = function() return "Hero", "One" end
+  UnitClass = function() return "Mage", "MAGE" end
+  GetRealmName = function() return "Realm" end
+  __frame.onEvent(__frame, "PLAYER_LOGIN")
+  local merged = ComradeCraftDB.chars["Hero One-Realm"]
+  assert(merged and merged.bankBound and merged.bankBound[2589] == true, "bankBound preserved")
+  assert(not (merged.bound and merged.bound[2589]), "bankBound did not contaminate bag bound")
+  assert(ns.Surplus(merged, 2589) == 10, "unbound 10x in bags remains spare, got " .. tostring(ns.Surplus(merged, 2589)))
+end)
+
+-- 23. Goldmaking.UnitCost returns exact memoized entries even when queried at depth >= 4.
+Case("Goldmaking.UnitCost reads exact memo at depth 4 without truncating", function()
+  ComradeCraftDB = { chars = {} }
+  ns.InvalidateAllChars()
+  local memo = {}
+  local can = { [2963] = true }
+  ns.PriceSource = function(id)
+    if id == 2589 then return 10 end
+    if id == 2996 then return 500 end
+  end
+  local d0, via0, tr0 = ns.UnitCost(2996, can, memo, 0)
+  assert(d0 == 20 and via0 == 2963 and not tr0, "depth 0 memoized exact cost 20")
+  local d4, via4, tr4 = ns.UnitCost(2996, can, memo, 4)
+  assert(d4 == 20 and via4 == 2963 and tr4 == false, "depth 4 hit exact memo (20, truncated=false), got " .. tostring(d4) .. " tr=" .. tostring(tr4))
+end)
+
+-- 24. GearScore.UpgradeFor 2H vs MH + statless common OH stays on stat scale (never raw ilvl fallback).
+Case("GearScore.UpgradeFor 2H vs statted MH + statless white OH", function()
+  local oldGet, oldStats, oldCI = GetItemInfo, GetItemStats, C_Item
+  C_Item = nil
+  GetItemInfo = function(id)
+    if id == 99101 then return "Caster Blade", "|Hitem:99101|h", 3, 35, 30, "Weapon", "Sword", 1, "INVTYPE_WEAPONMAINHAND", 1, 100, 2, 7, 1 end
+    if id == 99102 then return "Plain Lantern", "|Hitem:99102|h", 1, 18, 10, "Armor", "Misc", 1, "INVTYPE_HOLDABLE", 1, 100, 4, 0, 2 end
+    if id == 99103 then return "Brawler Staff", "|Hitem:99103|h", 2, 36, 31, "Weapon", "Staff", 1, "INVTYPE_2HWEAPON", 1, 100, 2, 10, 2 end
+    if id == 99104 then return "Archmage Staff", "|Hitem:99104|h", 3, 34, 29, "Weapon", "Staff", 1, "INVTYPE_2HWEAPON", 1, 100, 2, 10, 2 end
+    return oldGet(id)
+  end
+  GetItemStats = function(link)
+    if link == "|Hitem:99101|h" then return { ITEM_MOD_INTELLECT_SHORT = 18 } end
+    if link == "|Hitem:99103|h" then return { ITEM_MOD_STRENGTH_SHORT = 8 } end
+    if link == "|Hitem:99104|h" then return { ITEM_MOD_INTELLECT_SHORT = 26 } end
+    return {}
+  end
+  local mage = { class = "MAGE", level = 35, spec = "Frost", equipped = { [16] = 99101, [17] = 99102 } }
+  local badUp = ns.GearScore.UpgradeFor(99103, mage)
+  local goodUp, gain, how, slot = ns.GearScore.UpgradeFor(99104, mage)
+  GetItemInfo, GetItemStats, C_Item = oldGet, oldStats, oldCI
+  assert(not badUp, "higher-ilvl +STR 2H staff must NEVER beat +18 INT MH + white lantern via ilvl fallback")
+  assert(goodUp and gain > 0 and how == "stats" and slot == 16, "stronger +26 INT 2H staff beats +18 INT MH + white lantern on stats scale")
+end)
+
 assert(#failures == 0, table.concat(failures, "\n"))
 return count

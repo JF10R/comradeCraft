@@ -264,6 +264,37 @@ local function Summary(c)
   return { u = c.updated or 0, cl = c.class, lv = c.level, sp = c.spec, ba = c.bankAlt or nil, p = p }
 end
 
+local function CollectSyncOwned(c)
+  local owned = {}
+  local isBank = c.bankAlt and true or false
+  local sources = {
+    { map = c.bags, bound = c.bound },
+    { map = c.bank, bound = c.bankBound },
+    { map = c.mail, bound = nil },
+  }
+  for _, s in ipairs(sources) do
+    local src, bnd = s.map, s.bound
+    if src then
+      for item, n in pairs(src) do
+        local isBound = bnd and bnd[item] or false
+        local bop = ns.IsBoP and ns.IsBoP(item)
+        local keep = false
+        if ns.ItemPrices[item] or (c.reserved and c.reserved[item]) then
+          -- Keep unbound mats/intermediates (and genuine BoP crafting reagents for `c`'s own UpdateNeeds),
+          -- but never export a soulbound non-BoP item (`isBound` with `bop ~= true`) since peers have no `out.bound`.
+          keep = (not isBound) or (bop == true)
+        elseif isBank then
+          -- Bank-alt non-reagent stock: strictly unbound and confirmed non-BoP (`bop == false`).
+          keep = (not isBound) and (bop == false)
+        end
+        if keep then owned[item] = (owned[item] or 0) + n end
+      end
+    end
+  end
+  return owned
+end
+Sync.CollectOwned = CollectSyncOwned
+
 local function Record(c, key)
   local known = {}
   for line, set in pairs(c.known or {}) do
@@ -271,17 +302,7 @@ local function Record(c, key)
     for spell in pairs(set) do list[#list + 1] = spell end
     known[line] = list
   end
-  local owned = {}
-  local isBank = c.bankAlt and true or false
-  local bound = c.bound or {}
-  for _, src in ipairs({ c.bags or {}, c.bank or {}, c.mail or {} }) do
-    for item, n in pairs(src) do
-      local keep = ns.ItemPrices[item]
-        or (c.reserved and c.reserved[item])
-        or (isBank and not bound[item] and not (ns.IsBoP and ns.IsBoP(item)))
-      if keep then owned[item] = (owned[item] or 0) + n end
-    end
-  end
+  local owned = CollectSyncOwned(c)
   local profs = {}
   for name, p in pairs(c.professions or {}) do
     profs[name] = { rank = p.rank, max = p.max, skillLine = p.skillLine, icon = p.icon }
@@ -327,17 +348,7 @@ end
 
 -- Compact stock-only payload ("S") for fast incremental sync without re-sending recipes/professions.
 local function StockPayload(c, key)
-  local owned = {}
-  local isBank = c.bankAlt and true or false
-  local bound = c.bound or {}
-  for _, src in ipairs({ c.bags or {}, c.bank or {}, c.mail or {} }) do
-    for item, n in pairs(src) do
-      local keep = ns.ItemPrices[item]
-        or (c.reserved and c.reserved[item])
-        or (isBank and not bound[item] and not (ns.IsBoP and ns.IsBoP(item)))
-      if keep then owned[item] = (owned[item] or 0) + n end
-    end
-  end
+  local owned = CollectSyncOwned(c)
   local farm, nf = {}, 0
   for item, a in pairs(ComradeCraftDB.farm or {}) do
     if a.char == key and nf < MAX_FARM then farm[item] = a.target nf = nf + 1 end

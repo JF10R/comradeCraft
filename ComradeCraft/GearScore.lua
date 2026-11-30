@@ -612,9 +612,20 @@ function GS.UpgradeFor(item, c, scoreFn, levelAhead)
     local mhRef, ohRef = WornRef(c, 16), WornRef(c, 17)
     local mhScore, mhHow = Score(mhRef, false)
     local ohScore, ohHow = Score(ohRef, true)
-    local sameScale = (not mhHow or mhHow == how) and (not ohHow or ohHow == how)
+    if (mhHow == how and cand <= (mhScore or 0)) or (ohHow == how and cand <= (ohScore or 0)) then
+      return false
+    end
+    local effMhHow, effMhScore = mhHow, mhScore or 0
+    if how ~= "ilvl" and mhHow == "ilvl" and RefQuality(mhRef) < 2 then
+      effMhHow, effMhScore = how, 0
+    end
+    local effOhHow, effOhScore = ohHow, ohScore or 0
+    if how ~= "ilvl" and ohHow == "ilvl" and RefQuality(ohRef) < 2 then
+      effOhHow, effOhScore = how, 0
+    end
+    local sameScale = (not effMhHow or effMhHow == how) and (not effOhHow or effOhHow == how)
     if sameScale then
-      local wornScore = (mhScore or 0) + (ohScore or 0)
+      local wornScore = effMhScore + effOhScore
       if cand > wornScore then return true, cand - wornScore, how, 16 end
       return false
     end

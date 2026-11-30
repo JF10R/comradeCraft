@@ -591,11 +591,10 @@ local function MergeCharRecords(dst, src)
   end
   if src.enchants and next(src.enchants) and not (dst.enchants and next(dst.enchants)) then dst.enchants = src.enchants end
   if src.bagSizes and next(src.bagSizes) and not (dst.bagSizes and next(dst.bagSizes)) then dst.bagSizes = src.bagSizes end
-  MergeMissingMap(dst, "bagBound", src.bagBound)
   MergeMissingMap(dst, "bankBound", src.bankBound)
   MergeMissingMap(dst, "bound", src.bound)
-  MergeMissingMap(dst, "bound", dst.bagBound)
-  MergeMissingMap(dst, "bound", dst.bankBound)
+  MergeMissingMap(dst, "bound", src.bagBound)
+  dst.bagBound = nil
   MergeMissingMap(dst, "targets", src.targets)
   MergeMissingMap(dst, "localTargets", src.localTargets)
   MergeMissingMap(dst, "reps", src.reps)

@@ -44,10 +44,8 @@ function ns.UnitCost(item, can, memo, depth, visiting)
   depth = depth or 0
   visiting = visiting or {}
   if visiting[item] then return nil, nil, true end
-  if depth < 4 then
-    local m = memo[item]
-    if m then return m[1], m[2], false end
-  end
+  local m = memo[item]
+  if m then return m[1], m[2], false end
   visiting[item] = true
   local best, via, truncated = ns.BuyCost(item, 1), nil, depth >= 4
   if depth < 4 then
