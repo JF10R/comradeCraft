@@ -334,11 +334,13 @@ function FDB.Payload()
   -- Station spots and npc faction/spot seen in game.
   local st, nst, np, nnp = {}, 0, {}, 0
   for focus, list in pairs(db.stations or {}) do
-    for _, s in ipairs(type(list) == "table" and list or {}) do
-      if nst < MAX_STATION_SPOTS then
-        st[focus] = st[focus] or {}
-        st[focus][#st[focus] + 1] = { s[1], s[2], s[3] }
-        nst = nst + 1
+    if focus ~= 4 then
+      for _, s in ipairs(type(list) == "table" and list or {}) do
+        if nst < MAX_STATION_SPOTS then
+          st[focus] = st[focus] or {}
+          st[focus][#st[focus] + 1] = { s[1], s[2], s[3] }
+          nst = nst + 1
+        end
       end
     end
   end
@@ -605,14 +607,16 @@ function FDB.OnRemote(peerID, msg, sender)
   store.stations = {}
   for focus, list in pairs(type(msg.st) == "table" and msg.st or {}) do
     focus = Num(focus, 1, 2 ^ 24)
-    for _, s in ipairs(focus and type(list) == "table" and list or {}) do
-      local m = type(s) == "table" and Num(s[1], 1, 100000)
-      local x, y = m and Num(s[2], 0, 100), m and Num(s[3], 0, 100)
-      if m and x and y and nst < MAX_STATION_SPOTS then
-        store.stations[focus] = store.stations[focus] or {}
-        table.insert(store.stations[focus], { m, x, y })
-        nst = nst + 1
-        added = added + 1
+    if focus and focus ~= 4 then
+      for _, s in ipairs(type(list) == "table" and list or {}) do
+        local m = type(s) == "table" and Num(s[1], 1, 100000)
+        local x, y = m and Num(s[2], 0, 100), m and Num(s[3], 0, 100)
+        if m and x and y and nst < MAX_STATION_SPOTS then
+          store.stations[focus] = store.stations[focus] or {}
+          table.insert(store.stations[focus], { m, x, y })
+          nst = nst + 1
+          added = added + 1
+        end
       end
     end
   end

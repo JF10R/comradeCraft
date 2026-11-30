@@ -81,10 +81,17 @@ function ns.StationName(focus)
   return en and (STATION_L[en] or en) or ("#" .. tostring(focus))
 end
 
+-- Localized name of Basic Campfire (spell 818) from the WoW client.
+function ns.CampfireName()
+  local name = ns.SpellName and ns.SpellName(818)
+  if name and name ~= "" and not name:match("^spell:") then return name end
+  return "Basic Campfire"
+end
+
 -- Known spots of a station: Data/Npcs.lua, then this account's and peers' sightings.
 -- { { uiMap, x, y } } with x, y in 0-100.
 function ns.StationSpots(focus)
-  local out, seen = {}, {}
+  local out = {}
   local function Add(m, x, y)
     if not (m and x and y) then return end
     for _, s in ipairs(out) do
@@ -93,6 +100,8 @@ function ns.StationSpots(focus)
     out[#out + 1] = { uiMap = m, x = x, y = y }
   end
   for _, s in ipairs(ns.StationData and ns.StationData[focus] or {}) do Add(s[1], s[2], s[3]) end
+  -- Cooking Fire (focus == 4) sightings from SV/peers are mostly temporary Basic Campfires: skip them.
+  if focus == 4 then return out end
   local db = ComradeCraftDB
   for _, s in ipairs(db and db.stations and db.stations[focus] or {}) do Add(s[1], s[2], s[3]) end
   for _, p in pairs(db and db.foreverPeers or {}) do
@@ -126,5 +135,14 @@ end
 if ns.On then
   ns.On("UNIT_SPELLCAST_SUCCEEDED", function(unit, _, spell)
     if unit == "player" then ns.ObserveStation(spell) end
+  end)
+  -- Purge stale Cooking Fire (focus == 4) sightings saved by older versions (temporary Basic Campfires).
+  ns.On("PLAYER_LOGIN", function()
+    local db = ComradeCraftDB
+    if not db then return end
+    if db.stations then db.stations[4] = nil end
+    for _, p in pairs(db.foreverPeers or {}) do
+      if type(p) == "table" and p.stations then p.stations[4] = nil end
+    end
   end)
 end

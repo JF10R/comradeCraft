@@ -161,13 +161,26 @@ local function Places(npc)
   return out
 end
 
--- Nearest known spot of a station: place, distance (nil when none is known).
+-- Common town/portable stations should never suggest a spot in a distant zone or another continent.
+-- Max range in yards (when HereBeDragons is available); without HBD, same-zone only.
+local LOCAL_STATION_MAX = { [1] = 1500, [3] = 1500, [4] = 600 }
+
+-- Nearest known spot of a station: place, distance (nil when none is known or none is nearby).
 function ns.NearestStation(focus)
   local map, px, py = PlayerPos()
+  local maxDist = map and LOCAL_STATION_MAX[focus] or nil
   local best, bd
   for _, s in ipairs(ns.StationSpots(focus)) do
     local d = Distance(s, map, px, py)
-    if not bd or d < bd then best, bd = s, d end
+    local ok = true
+    if maxDist then
+      if d >= 1e8 then
+        ok = false -- other continent (1e8) or other zone without HBD (1e9)
+      elseif s.uiMap ~= map and d > maxDist then
+        ok = false
+      end
+    end
+    if ok and (not bd or d < bd) then best, bd = s, d end
   end
   return best, bd
 end
@@ -182,7 +195,11 @@ function ns.WaypointStation(focus)
   local place = ns.NearestStation(focus)
   local name = ns.StationName(focus)
   if not (place and place.uiMap and type(place.x) == "number" and type(place.y) == "number") then
-    ns.Print(L["No known location for %s."]:format(name))
+    if focus == 4 and ns.CampfireName then
+      ns.Print(("%s: %s"):format(name, ns.CampfireName()))
+    else
+      ns.Print(L["No known location for %s."]:format(name))
+    end
     return false
   end
   local where = ns.StationPlaceText(place)

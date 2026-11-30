@@ -523,5 +523,72 @@ Case("GearScore.UpgradeFor 2H vs statted MH + statless white OH", function()
   assert(goodUp and gain > 0 and how == "stats" and slot == 16, "stronger +26 INT 2H staff beats +18 INT MH + white lantern on stats scale")
 end)
 
+-- 25. Cooking Fire ignores stale/peer SV sightings, suggests Basic Campfire, and never syncs focus 4.
+Case("Cooking Fire ignores stale campfires and suggests Basic Campfire", function()
+  local oldMap, oldStationData = C_Map, ns.StationData
+  ComradeCraftDB = {
+    chars = {},
+    stations = { [4] = { { 1455, 35, 69 } }, [1] = { { 1455, 50, 50 } } },
+    foreverPeers = { peer1 = { stations = { [4] = { { 1455, 36, 70 } } } } },
+  }
+  ns.StationData = {}
+  C_Map = {
+    GetBestMapForUnit = function() return 1434 end, -- Stranglethorn / Booty Bay
+    GetPlayerMapPosition = function() return { x = 0.27, y = 0.77 } end,
+    GetMapInfo = function(m) return { name = m == 1434 and "Stranglethorn Vale" or "Ironforge" } end,
+  }
+  assert(#ns.StationSpots(4) == 0, "StationSpots(4) ignores stale SV and peer campfires")
+  local pay = ns.ForeverDB.Payload()
+  assert(not (pay and pay.st and pay.st[4]), "ForeverDB.Payload skips stations[4]")
+  local cookSpell
+  for sp, f in pairs(ns.RecipeFocus or {}) do
+    if f == 4 and ns.Recipes and ns.Recipes[sp] and ns.Recipes[sp][1] == 185 then cookSpell = sp break end
+  end
+  if cookSpell then
+    local c = {
+      class = "MAGE", level = 35,
+      professions = { Cooking = { skillLine = 185, rank = 199, max = 225 } },
+      known = { [185] = { [cookSpell] = true } },
+      needs = { [185] = { name = "Cooking", reached = 225, target = 225, items = {}, vendor = {}, gross = {}, have = {},
+        plan = { { from = 199, to = 225, spell = cookSpell, crafts = 10 } } } },
+    }
+    local d = ns.DescribeNeed(c.professions.Cooking, c)
+    local st
+    for _, step in ipairs(d.steps or {}) do
+      for _, e in ipairs(step.entries or {}) do
+        if e.kind == "station" and e.focus == 4 then st = e end
+      end
+    end
+    assert(st and st.detail == ns.CampfireName() and not st.detail:find("Ironforge", 1, true),
+      "Cooking Fire shows Basic Campfire instead of Ironforge, got: " .. tostring(st and st.detail))
+  end
+  C_Map, ns.StationData = oldMap, oldStationData
+end)
+
+-- 26. NearestStation never suggests distant zones/continents for common stations (Anvil/Forge/Fire),
+-- while still finding same-zone common stations and distant unique stations (Black Anvil).
+Case("NearestStation locality guard for common vs rare stations", function()
+  local oldMap, oldStationData = C_Map, ns.StationData
+  ComradeCraftDB = {
+    chars = {},
+    stations = {
+      [1] = { { 1455, 50, 50 } },   -- Anvil in Ironforge
+      [623] = { { 1428, 35, 85 } }, -- Black Anvil in Burning Steppes/BRD
+    },
+  }
+  ns.StationData = { [4] = { { 1455, 35, 69 }, { 1434, 27, 77 } } }
+  C_Map = {
+    GetBestMapForUnit = function() return 1434 end, -- Booty Bay / STV
+    GetPlayerMapPosition = function() return { x = 0.27, y = 0.77 } end,
+    GetMapInfo = function(m) return { name = tostring(m) } end,
+  }
+  assert(ns.NearestStation(1) == nil, "Anvil in Ironforge is not suggested when standing in Booty Bay")
+  local nearFire = ns.NearestStation(4)
+  assert(nearFire and nearFire.uiMap == 1434, "Same-zone permanent Cooking Fire IS returned")
+  local rare = ns.NearestStation(623)
+  assert(rare and rare.uiMap == 1428, "Unique Black Anvil still returned across zones")
+  C_Map, ns.StationData = oldMap, oldStationData
+end)
+
 assert(#failures == 0, table.concat(failures, "\n"))
 return count

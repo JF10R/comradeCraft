@@ -690,10 +690,18 @@ function ns.DescribeNeed(p, c, full)
         if not lastFocus[focus] then
           local place = ns.NearestStation and ns.NearestStation(focus)
           local at = ns.L["Craft at: %s"]:format(ns.StationName(focus))
-          local detail = place and ns.L["Nearest: %s"]:format(ns.StationPlaceText(place))
-            or ns.L["Location not known yet: saved the first time someone crafts there."]
+          local detail
+          if focus == 4 then
+            local cf = ns.CampfireName and ns.CampfireName()
+            detail = place and (ns.L["Nearest: %s"]:format(ns.StationPlaceText(place))
+              .. (cf and (" (" .. cf .. ")") or ""))
+              or (cf or "")
+          else
+            detail = place and ns.L["Nearest: %s"]:format(ns.StationPlaceText(place))
+              or ns.L["Location not known yet: saved the first time someone crafts there."]
+          end
           entries[#entries + 1] = { kind = "station", focus = focus, spell = sp, label = at,
-            text = at .. " - " .. detail, detail = detail }
+            text = at .. (detail ~= "" and (" - " .. detail) or ""), detail = detail }
         end
       end
     end

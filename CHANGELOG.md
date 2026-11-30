@@ -66,7 +66,7 @@ A major reliability, data-integrity and performance release: a full codebase aud
 - **UI Fixes**: fixed the **Budget (g)** box losing its value on Enter, fixed **What if I learned** so it can be toggled back off, fixed overlapping Request/Pin buttons and peer labels, fixed the Zone Radar alert toggle, and restored class colors in Quick add.
 - **Crash & Edge-Case Fixes**:
   - Fixed Lua errors when opening Shopping with TSM on a Wishlist, clicking a TomTom waypoint for a zone-only vendor, hovering a missing recipe in tooltips, or reading malformed friend data.
-  - Stopped saving temporary Basic Campfires as permanent cooking stations.
+  - Stopped saving or syncing temporary Basic Campfires as permanent cooking stations, limited common stations (Cooking Fire, Anvil, Forge) to nearby/same-zone spots (never another continent or distant zone), and suggested Basic Campfire when no cooking fire is nearby.
   - An error in one part of the addon no longer stops the others from updating.
 
 ## v0.5.0
