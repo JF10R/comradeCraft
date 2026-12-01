@@ -126,7 +126,7 @@ end
 
 local function FastIndex(recipient)
   local now = GetTime and GetTime() or nil
-  if not now or not cacheStamp or math.abs(now - cacheStamp) > 0.25 then
+  if not now or not cacheStamp or math.abs(now - cacheStamp) > 15.0 then
     cacheStamp, cachedByRecip = now, {}
   end
   local k = recipient or false
@@ -673,7 +673,9 @@ end
 
 local combatBagRefresh = false
 ns.On("PLAYER_LOGIN", HookBags)
-ns.On("BAG_UPDATE_DELAYED", function()
+-- Note: `Scan.lua` (`ScanBagsOnly`) calls `ns.RequestRefresh()` -> `Bags.Refresh()` whenever a craft-relevant
+-- item changes; conjuring water or looting non-craft grey/quest items skips invalidating `FastIndex` & walking all 80 slots!
+function Bags.OnCraftRelevantBagChange()
   Bags.InvalidateIndex()
   if InCombatLockdown and InCombatLockdown() then
     combatBagRefresh = true
@@ -681,7 +683,7 @@ ns.On("BAG_UPDATE_DELAYED", function()
   end
   HookBagAddons()
   if AnyBagOpen() then QueueRefresh() end
-end)
+end
 ns.On("PLAYER_REGEN_ENABLED", function()
   if combatBagRefresh then
     combatBagRefresh = false

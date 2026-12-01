@@ -69,7 +69,11 @@ local function CreateToast()
   toast.close = CreateFrame("Button", nil, toast, "UIPanelCloseButton")
   toast.close:SetSize(22, 22)
   toast.close:SetPoint("TOPRIGHT", -2, -2)
-  toast.close:SetScript("OnClick", function() toast:Hide() ShowNext() end)
+  toast.close:SetScript("OnClick", function()
+    if toast.onDismiss then pcall(toast.onDismiss) end
+    toast:Hide()
+    ShowNext()
+  end)
   toast.buttons = {}
   for i = 1, 2 do
     local b = CreateFrame("Button", nil, toast, "UIPanelButtonTemplate")
@@ -101,6 +105,7 @@ function ShowNext()
   toast.title:SetText(t.title)
   toast.text:SetText(t.text or "")
   toast.item = t.item
+  toast.onDismiss = t.onDismiss
   for i, b in ipairs(toast.buttons) do
     local spec = t.buttons and t.buttons[i]
     b.fn = spec and spec[2]

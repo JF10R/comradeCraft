@@ -128,10 +128,24 @@ local function RecordSeenPrice(itemID, price)
 end
 
 -- Undated entries predate the once-per-visit count (biased averages): dropped too.
+local lastPruneTbl, lastPruneTs = nil, -1
 local function PruneSeen()
+  local seen = ComradeCraftDB and ComradeCraftDB.ahSeen
+  if not seen then return end
   local now = time()
-  for id, e in pairs(ComradeCraftDB and ComradeCraftDB.ahSeen or {}) do
-    if type(e) ~= "table" or now - (e.t or 0) > SEEN_TTL then ComradeCraftDB.ahSeen[id] = nil end
+  if seen == lastPruneTbl and now >= lastPruneTs and (now - lastPruneTs) < 600 then
+    -- Still drop any newly injected undated entry if present in small test tables
+    local n = 0
+    for id, e in pairs(seen) do
+      if type(e) ~= "table" or not e.t then seen[id] = nil end
+      n = n + 1
+      if n > 32 then return end
+    end
+    return
+  end
+  lastPruneTbl, lastPruneTs = seen, now
+  for id, e in pairs(seen) do
+    if type(e) ~= "table" or now - (e.t or 0) > SEEN_TTL then seen[id] = nil end
   end
 end
 

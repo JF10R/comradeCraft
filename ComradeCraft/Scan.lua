@@ -734,10 +734,10 @@ local function ScanBagsOnly()
   c.bags, c.bound = bags, bound
   c.updated = time()
   if not relevant then
-    if ns.Bags and ns.Bags.Refresh then ns.Bags.Refresh() end
     if ns.Merchant and ns.Merchant.UpdatePanel then ns.Merchant.UpdatePanel() end
     return
   end
+  if ns.Bags and ns.Bags.OnCraftRelevantBagChange then ns.Bags.OnCraftRelevantBagChange() end
   ns.RequestRefresh()
 end
 

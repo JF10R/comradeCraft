@@ -88,16 +88,24 @@ function Radar.Scan(uiMap)
   end
 
   -- 1. Expert/Artisan rank book vendors & trainers in this zone needed by someone in the group.
+  -- Classic rank minimum character levels: Journeyman (150) >= L10, Expert (225) >= L20, Artisan (300) >= L35.
+  local RANK_MIN_LEVEL = { [75] = 10, [150] = 20, [225] = 35 }
+  local curCharKey = ns.CharKey and ns.CharKey()
   if type(ns.RANK_TRAINERS) == "table" then
     local fcode = mineFaction == "Alliance" and "A" or (mineFaction == "Horde" and "H" or nil)
     for cap, byLine in pairs(ns.RANK_TRAINERS) do
       local nextCap = cap + 75
+      local reqLvl = RANK_MIN_LEVEL[cap] or 1
       for line, npcs in pairs(byLine) do
-        local who = {}
+        local who, includesMe = {}, false
         for ckey, c in pairs(chars) do
-          for _, p in pairs(c.professions or {}) do
-            if p.skillLine == line and (p.max or 0) <= cap and (p.rank or 0) >= cap - 50 then
-              who[#who + 1] = ns.DisplayName(ckey)
+          local clvl = tonumber(c.level) or (ckey == curCharKey and UnitLevel and tonumber(UnitLevel("player"))) or 60
+          if clvl >= reqLvl then
+            for _, p in pairs(c.professions or {}) do
+              if p.skillLine == line and (p.max or 0) <= cap and (p.rank or 0) >= cap - 25 then
+                who[#who + 1] = ns.DisplayName(ckey)
+                if ckey == curCharKey then includesMe = true end
+              end
             end
           end
         end
@@ -109,6 +117,7 @@ function Radar.Scan(uiMap)
               Push("rt:" .. tostring(t[1] or t[2]) .. ":" .. line .. ":" .. nextCap, {
                 kind = "vendor", prio = 2, item = 0, npc = t[1], npcName = t[2],
                 x = place.x, y = place.y, label = label, who = table.concat(who, ", "),
+                forOtherAltOnly = not includesMe,
               })
             end
           end
@@ -284,13 +293,24 @@ local function OnZoneChanged()
   if now - (lastZoneAlert[uiMap] or 0) < ALERT_COOLDOWN then return end
   local ok, hits, zoneName = pcall(Radar.Scan, uiMap) -- a Questie DB error must not escape the timer
   if not ok then return ns.Log and ns.Log("zoneradar: scan failed: " .. tostring(hits)) end
-  -- Only toast automatically for high-value hits (rare mob, vendor/rank book, or BiS pattern).
-  local top
+  ComradeCraftDB.alerts = ComradeCraftDB.alerts or {}
+  ComradeCraftDB.alerts.zoneSeen = ComradeCraftDB.alerts.zoneSeen or {}
+  local zoneSeen = ComradeCraftDB.alerts.zoneSeen
+  -- Only toast automatically for high-value hits not already shown in the last 24h (or 7d if [X] dismissed),
+  -- and never nag an alt about another alt's non-transferable NPC trainer!
+  local top, topKey
   for _, h in ipairs(hits) do
-    if h.kind == "rare" or h.kind == "vendor" or h.kind == "pattern" then top = h break end
+    if (h.kind == "rare" or h.kind == "vendor" or h.kind == "pattern") and not h.forOtherAltOnly then
+      local hk = ("%s:%s:%s"):format(tostring(uiMap), tostring(h.npc or 0), tostring(h.label or ""))
+      if now >= (tonumber(zoneSeen[hk]) or 0) then
+        top, topKey = h, hk
+        break
+      end
+    end
   end
   if not top then return end
   lastZoneAlert[uiMap] = now
+  zoneSeen[topKey] = now + 86400 -- at most once per 24h across logins & /reloads
   if ns.Alerts and ns.Alerts.Notify then
     local tag = top.rare and "[Rare] " or ""
     local rate = top.rate and (" (~" .. top.rate .. ")") or ""
@@ -298,6 +318,7 @@ local function OnZoneChanged()
       title = L["In %s: %s"]:format(zoneName or "?", top.label or ""),
       text = ("%s%s (%d, %d)%s - %s"):format(tag, top.npcName or "?", top.x or 0, top.y or 0, rate, top.who or ""),
       item = top.item and top.item > 0 and top.item or nil,
+      onDismiss = function() zoneSeen[topKey] = time() + 7 * 86400 end,
       buttons = { { L["Waypoint"], function() Radar.Waypoint(top) end } },
     })
   end
