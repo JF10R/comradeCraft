@@ -671,13 +671,73 @@ end
 
 -- Targeted lightweight scans so frequent events (bag changes, looting, combat) never re-scan
 -- unrelated state or trigger redundant UpdateNeeds() passes when nothing actually changed.
+local craftItemSet, craftItemCustomRef
+local function IsCraftRelevantItem(id, c)
+  if not id then return false end
+  if c and c.bankAlt then return true end
+  if ns.ItemPrices and ns.ItemPrices[id] then return true end
+  local curCustom = ComradeCraftDB and ComradeCraftDB.customRecipes
+  if (not craftItemSet or craftItemCustomRef ~= curCustom) and ns.Recipes then
+    craftItemSet, craftItemCustomRef = {}, curCustom
+    for _, r in pairs(ns.Recipes) do
+      if type(r) == "table" then
+        if r[5] and r[5] > 0 then craftItemSet[r[5]] = true end
+        local rg = r[7]
+        if type(rg) == "table" then
+          for i = 1, #rg, 2 do if rg[i] then craftItemSet[rg[i]] = true end end
+        end
+      end
+    end
+  end
+  if craftItemSet and craftItemSet[id] then return true end
+  if ns.ItemMeta and ns.ItemMeta[id] then return true end
+  if ns.ForeverDB and ns.ForeverDB.RecipeSpellForItem and ns.ForeverDB.RecipeSpellForItem(id) then return true end
+  if c and type(c.reserved) == "table" and c.reserved[id] then return true end
+  local db = ComradeCraftDB
+  if db then
+    if type(db.farm) == "table" and db.farm[id] then return true end
+    if type(db.alerts) == "table" and db.alerts[id] then return true end
+    if type(db.requests) == "table" and db.requests[id] then return true end
+  end
+  local inst = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+  if inst then
+    local _, _, _, _, _, cls = inst(id)
+    if cls == 2 or cls == 4 then return true end
+  end
+  return false
+end
+
+local function HasCraftRelevantDiff(oldBags, newBags, oldBound, newBound, c)
+  if type(oldBags) ~= "table" then return true end
+  for id, cnt in pairs(newBags) do
+    if oldBags[id] ~= cnt and IsCraftRelevantItem(id, c) then return true end
+  end
+  for id, cnt in pairs(oldBags) do
+    if newBags[id] ~= cnt and IsCraftRelevantItem(id, c) then return true end
+  end
+  oldBound = type(oldBound) == "table" and oldBound or {}
+  for id in pairs(newBound) do
+    if not oldBound[id] and IsCraftRelevantItem(id, c) then return true end
+  end
+  for id in pairs(oldBound) do
+    if not newBound[id] and IsCraftRelevantItem(id, c) then return true end
+  end
+  return false
+end
+
 local function ScanBagsOnly()
   if not (ComradeCraftDB and ComradeCraftDB.chars) then return end
   local c = ns.CharData()
   local bags, bound = ScanBags(BagIndexes())
   if FlatEqual(c.bags, bags) and FlatEqual(c.bound, bound) then return end
+  local relevant = HasCraftRelevantDiff(c.bags, bags, c.bound, bound, c)
   c.bags, c.bound = bags, bound
   c.updated = time()
+  if not relevant then
+    if ns.Bags and ns.Bags.Refresh then ns.Bags.Refresh() end
+    if ns.Merchant and ns.Merchant.UpdatePanel then ns.Merchant.UpdatePanel() end
+    return
+  end
   ns.RequestRefresh()
 end
 

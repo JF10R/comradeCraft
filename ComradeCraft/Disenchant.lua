@@ -33,7 +33,10 @@ ns.ENCHANTING = 333
 -- Facts needed to judge an item; nil until the client has it cached.
 local function Facts(item)
   local get = (C_Item and C_Item.GetItemInfo) or GetItemInfo
-  local name, _, quality, ilvl, reqLevel, _, _, _, equipLoc, _, sellPrice, classID, subclassID = get(item)
+  local name, _, quality, ilvl, reqLevel, _, _, _, equipLoc, _, sellPrice, classID, subclassID
+  if get then
+    name, _, quality, ilvl, reqLevel, _, _, _, equipLoc, _, sellPrice, classID, subclassID = get(item)
+  end
   local m = not name and ns.ItemMeta and ns.ItemMeta[item]
   local instant = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
   if m and instant then -- cold cache: class/slot are instant, levels from ItemSparse
