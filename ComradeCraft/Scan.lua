@@ -539,7 +539,7 @@ local function ScanAHBrowse(added)
       MarkAHMissing(present)
     end
   end
-  if recordedAny or not ns.PriceSource then ns.DetectPriceSource() end
+  if recordedAny or not ns.PriceSource then ns.DetectPriceSource(recordedAny) end
 end
 
 -- Commodity search: results come sorted by unit price, the first is the lowest buyout.
@@ -549,7 +549,7 @@ local function ScanAHCommodity(itemID)
   local ok, r = pcall(f, itemID, 1)
   if ok and type(r) == "table" and type(r.unitPrice) == "number" then
     RecordAHPrice(itemID, r.unitPrice, true)
-    ns.DetectPriceSource()
+    ns.DetectPriceSource(true)
   end
 end
 
@@ -567,7 +567,7 @@ local function ScanAHItemSearch(itemKey)
   end
   if best then
     RecordAHPrice(itemKey.itemID, best, true)
-    ns.DetectPriceSource()
+    ns.DetectPriceSource(true)
   end
 end
 
@@ -702,7 +702,12 @@ local function IsCraftRelevantItem(id, c)
   local inst = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
   if inst then
     local _, _, _, _, _, cls = inst(id)
-    if cls == 2 or cls == 4 then return true end
+    if cls == 2 or cls == 4 then
+      local q = (C_Item and C_Item.GetItemQualityByID and C_Item.GetItemQualityByID(id))
+        or (GetItemInfo and select(3, GetItemInfo(id)))
+      if type(q) == "number" and q < 2 then return false end
+      return true
+    end
   end
   return false
 end
@@ -737,7 +742,8 @@ local function ScanBagsOnly()
     if ns.Merchant and ns.Merchant.UpdatePanel then ns.Merchant.UpdatePanel() end
     return
   end
-  if ns.Bags and ns.Bags.OnCraftRelevantBagChange then ns.Bags.OnCraftRelevantBagChange() end
+  if ns.ClearGiveCache then ns.ClearGiveCache() end
+  if ns.Bags and ns.Bags.InvalidateIndex then ns.Bags.InvalidateIndex() end
   ns.RequestRefresh()
 end
 

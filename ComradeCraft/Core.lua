@@ -6,7 +6,7 @@ ns.LOGO = "Interface\\AddOns\\ComradeCraft\\Media\\Logo" -- 64x64 TGA (minimap, 
 local frame = CreateFrame("Frame")
 ns.frame = frame
 
-local LOG_MAX = 2000 -- lines kept in ComradeCraftDB.log (oldest dropped)
+local LOG_MAX = 250 -- lines kept in ComradeCraftDB.log (oldest dropped)
 
 -- Appends a plain-text line to the SavedVariables log (written to disk on /reload or logout).
 local function Log(line)
@@ -18,7 +18,13 @@ local function Log(line)
   end
   local plain = tostring(line):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
   log[#log + 1] = date("%Y-%m-%d %H:%M:%S") .. " " .. plain
-  if #log > LOG_MAX then table.remove(log, 1) end
+  if #log > LOG_MAX + 32 then
+    local shift = #log - LOG_MAX
+    for i = 1, LOG_MAX do log[i] = log[i + shift] end
+    for i = #log, LOG_MAX + 1, -1 do log[i] = nil end
+  elseif #log > LOG_MAX then
+    table.remove(log, 1)
+  end
 end
 ns.Log = Log
 
@@ -510,39 +516,56 @@ function ns.CharKey()
   return realm and (name .. "-" .. realm) or name
 end
 
+local parsedKeyCache, parsedKeyCount = {}, 0
+local function ParseCharKey(k)
+  local p = parsedKeyCache[k]
+  if p ~= nil then return p end
+  local b, r = k:match("^([^-]+)-(.*)$")
+  b = (b or k):gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s+", " "):lower()
+  if b == "" then
+    parsedKeyCache[k] = false
+    return false
+  end
+  local hasSp = b:find(" ", 1, true) ~= nil
+  p = { b = b, nr = NormRealm(r), first = b:match("^%S+"), hasSp = hasSp }
+  if parsedKeyCount > 512 then parsedKeyCache, parsedKeyCount = {}, 0 end
+  parsedKeyCache[k] = p
+  parsedKeyCount = parsedKeyCount + 1
+  return p
+end
+
 -- True when two character keys refer to the same character (ignoring realm spacing/punctuation,
 -- Forever regionally-unique "First Last" realm spelling variants, and legacy 1-word -> 2-word
 -- upgrades when optional character records confirm the same class).
 function ns.IsSameChar(k1, k2, c1, c2)
   if not (k1 and k2) then return false end
-  local b1, r1 = k1:match("^([^-]+)-(.*)$")
-  local b2, r2 = k2:match("^([^-]+)-(.*)$")
-  b1 = (b1 or k1):gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s+", " "):lower()
-  b2 = (b2 or k2):gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s+", " "):lower()
-  if b1 == "" or b2 == "" then return false end
+  if k1 == k2 and not (c1 and c2 and c1.class and c2.class and c1.class ~= c2.class) then
+    local p = ParseCharKey(k1)
+    return p ~= false
+  end
+  local p1, p2 = ParseCharKey(k1), ParseCharKey(k2)
+  if not (p1 and p2) then return false end
+  local b1, b2 = p1.b, p2.b
   local twoPart = ns.TwoPartNames()
   if k1 == k2 then
-    if twoPart and not b1:find(" ", 1, true)
+    if twoPart and not p1.hasSp
       and c1 and c2 and c1.class and c2.class and c1.class ~= c2.class then
       return false
     end
     return true
   end
-  local nr1, nr2 = NormRealm(r1), NormRealm(r2)
-  local sameRealm = nr1 == nr2 or nr1 == "" or nr2 == ""
+  local sameRealm = p1.nr == p2.nr or p1.nr == "" or p2.nr == ""
   if b1 == b2 then
-    if twoPart and not b1:find(" ", 1, true)
+    if twoPart and not p1.hasSp
       and c1 and c2 and c1.class and c2.class and c1.class ~= c2.class then
       return false
     end
     -- On WoW Forever, two-part names ("First Last") are regionally unique regardless of realm alias.
-    if sameRealm or (twoPart and b1:find(" ", 1, true)) then return true end
+    if sameRealm or (twoPart and p1.hasSp) then return true end
     return false
   end
   if twoPart and sameRealm and c1 and c2 and c1.class and c2.class and c1.class == c2.class then
-    local f1, hasSp1 = b1:match("^%S+"), b1:find(" ", 1, true) ~= nil
-    local f2, hasSp2 = b2:match("^%S+"), b2:find(" ", 1, true) ~= nil
-    if f1 and f1 == f2 and hasSp1 ~= hasSp2 then return true end
+    if p1.first and p1.first == p2.first and p1.hasSp ~= p2.hasSp then return true end
   end
   return false
 end

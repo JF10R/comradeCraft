@@ -294,15 +294,20 @@ end
 -- (item, receiver): { item, to, n = min(spare left, need), inBags, inBank, step, convertsTo }.
 -- Two-pass allocation: direct matches first, then free conversions (3x Lesser <-> 1x Greater)
 -- for any remaining demand so we never over-send when holding both tiers.
-local giveCacheT, giveCache = nil, {}
+local giveCacheT, giveCacheDB, giveCache = nil, nil, {}
 function ns.ClearGiveCache()
-  giveCacheT, giveCache = nil, {}
+  giveCacheT, giveCacheDB, giveCache = nil, nil, {}
 end
 
 function ns.GiveList(key)
   local now = GetTime and GetTime() or nil
-  if now and giveCacheT == now and giveCache[key] then return giveCache[key] end
-  if now and giveCacheT ~= now then giveCacheT, giveCache = now, {} end
+  local db = ComradeCraftDB
+  if now and giveCacheT and giveCacheDB == db and (now - giveCacheT) >= 0 and (now - giveCacheT) <= 0.5 and giveCache[key] then
+    return giveCache[key]
+  end
+  if now and (not giveCacheT or giveCacheDB ~= db or (now - giveCacheT) < 0 or (now - giveCacheT) > 0.5) then
+    giveCacheT, giveCacheDB, giveCache = now, db, {}
+  end
   local chars = ns.AllChars()
   local c = chars[key]
   local out = {}

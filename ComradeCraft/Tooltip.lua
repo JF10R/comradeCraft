@@ -180,6 +180,7 @@ ns.TooltipHook = Hooked
 
 if TooltipDataProcessor and Enum and Enum.TooltipDataType then
   TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tooltip, data)
+    if type(tooltip) == "table" and type(tooltip[0]) == "userdata" and tooltip ~= GameTooltip and tooltip ~= ItemRefTooltip then return end
     if data and data.id then Hooked(tooltip, data.id) end
   end)
 elseif GameTooltip then

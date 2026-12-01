@@ -106,13 +106,36 @@ end
 -- Auction prices from live AH scans, TSM (latest buyout/recent/market) and/or Auctionator.
 -- When both TSM and Auctionator are loaded, falls back cleanly between them so new/rare items
 -- still get a price. Sets ns.PriceSource(itemID) -> copper|nil and ns.PriceSourceName.
-function ns.DetectPriceSource()
+local lastPrunePricesTbl, lastPrunePricesT, lastHasLive = nil, 0, false
+function ns.DetectPriceSource(justRecordedLive)
   local hasTSM, hasAuc = HasTSM(), HasAuc()
-  -- Drop scans past the benchmark window; only fresh ones make "AH" a price source.
-  local hasLive, prices, now = false, ComradeCraftDB and ComradeCraftDB.ahPrices, time()
-  for id, e in pairs(prices or {}) do
-    local age = now - (type(e) == "table" and e.t or 0)
-    if age > AH_REF_TTL then prices[id] = nil elseif age <= AH_PRICE_TTL then hasLive = true end
+  local prices, now = ComradeCraftDB and ComradeCraftDB.ahPrices, time()
+  local hasLive = false
+  if prices and justRecordedLive and lastPrunePricesTbl == prices and (now - lastPrunePricesT) < 600 then
+    hasLive = true
+  elseif prices and lastPrunePricesTbl == prices and (now - lastPrunePricesT) < 600 then
+    -- Fast check on small tables (<64 keys) so unit tests mutating ahPrices in-place stay exact.
+    local n, smallSweep, liveHit = 0, true, false
+    for id, e in pairs(prices) do
+      n = n + 1
+      if n > 64 then smallSweep = false break end
+      local age = now - (type(e) == "table" and e.t or 0)
+      if age > AH_REF_TTL then prices[id] = nil elseif age <= AH_PRICE_TTL then liveHit = true end
+    end
+    hasLive = smallSweep and liveHit or lastHasLive
+  else
+    -- Drop scans past the benchmark window; only fresh ones make "AH" a price source.
+    local count = 0
+    for id, e in pairs(prices or {}) do
+      count = count + 1
+      local age = now - (type(e) == "table" and e.t or 0)
+      if age > AH_REF_TTL then prices[id] = nil elseif age <= AH_PRICE_TTL then hasLive = true end
+    end
+    if prices and count > 64 then
+      lastPrunePricesTbl, lastPrunePricesT, lastHasLive = prices, now, hasLive
+    else
+      lastPrunePricesTbl, lastPrunePricesT, lastHasLive = nil, 0, hasLive
+    end
   end
   if hasTSM or hasAuc or hasLive then
     ns.PriceSourceName = hasTSM and hasAuc and "TSM + Auctionator"

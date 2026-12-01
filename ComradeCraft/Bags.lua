@@ -122,6 +122,7 @@ end
 local cacheStamp, cachedByRecip = nil, {}
 function Bags.InvalidateIndex()
   cacheStamp, cachedByRecip = nil, {}
+  if ns.ClearGiveCache then ns.ClearGiveCache() end
 end
 
 local function FastIndex(recipient)
@@ -593,19 +594,40 @@ end
 
 -- Bagnon / Combuctor / BagBrother / ElvUI / EllesmereUI / BetterBags hooks.
 local hookedAddons, hookedTables = {}, {}
+local bagBrotherPerSlotHooked = false
+
+local function AnyBlizzardBagOpen()
+  if ContainerFrameCombinedBags and ContainerFrameCombinedBags.IsShown and ContainerFrameCombinedBags:IsShown() then return true end
+  if ContainerFrameContainer and ContainerFrameContainer.ContainerFrames then
+    for _, f in ipairs(ContainerFrameContainer.ContainerFrames) do
+      if f and f.IsShown and f:IsShown() then return true end
+    end
+  end
+  for i = 1, (NUM_CONTAINER_FRAMES or 13) do
+    local f = _G["ContainerFrame" .. i]
+    if f and f.IsShown and f:IsShown() then return true end
+  end
+  return false
+end
+
 local function HookBagAddons()
   RegisterBaganator()
   RegisterBagCategories()
   if not hooksecurefunc then return end
-  -- Bagnon / Combuctor / BagBrother: hook ContainerItem, Item, ItemGroup.Layout, and Frames.Show.
-  -- Deduplicate shared tables across Bagnon/BagBrother so hooks fire once.
+  -- Bagnon / Combuctor / BagBrother: ContainerItem:Update calls Super(Item):Update, so hook
+  -- Item.Update once when present (falls back to ContainerItem/ItemSlot only if Item.Update is absent).
   for _, name in ipairs({ "Bagnon", "Combuctor", "BagBrother" }) do
     local addon = _G[name]
     if type(addon) == "table" and not hookedAddons[name] then
       hookedAddons[name] = true
-      for _, cls in ipairs({ addon.ContainerItem, addon.Item, addon.ItemSlot }) do
+      local hasItemUpdate = type(addon.Item) == "table" and type(addon.Item.Update) == "function"
+      local slotClasses = hasItemUpdate and { addon.Item } or { addon.ContainerItem, addon.ItemSlot }
+      local hookedAnySlotClass = false
+      for _, cls in ipairs(slotClasses) do
         if type(cls) == "table" and type(cls.Update) == "function" and not hookedTables[cls] then
           hookedTables[cls] = true
+          hookedAnySlotClass = true
+          bagBrotherPerSlotHooked = true
           pcall(hooksecurefunc, cls, "Update", function(self)
             if self.IsCached and self:IsCached() then return end
             local enabled = Bags.On()
@@ -614,15 +636,20 @@ local function HookBagAddons()
             if enabled or recipient then idx, focusMode = IndexFor(recipient, enabled) end
             ApplyButton(self, self.bag or (self.GetBag and self:GetBag()), idx, focusMode, enabled)
           end)
+        elseif type(cls) == "table" and hookedTables[cls] then
+          hookedAnySlotClass = true
         end
       end
-      if type(addon.ItemGroup) == "table" and type(addon.ItemGroup.Layout) == "function" and not hookedTables[addon.ItemGroup] then
-        hookedTables[addon.ItemGroup] = true
-        pcall(hooksecurefunc, addon.ItemGroup, "Layout", QueueRefresh)
-      end
-      if type(addon.Frames) == "table" and type(addon.Frames.Show) == "function" and not hookedTables[addon.Frames] then
-        hookedTables[addon.Frames] = true
-        pcall(hooksecurefunc, addon.Frames, "Show", QueueRefresh)
+      -- Only attach whole-frame Layout/Show walks if per-slot Item.Update could not be hooked.
+      if not hookedAnySlotClass then
+        if type(addon.ItemGroup) == "table" and type(addon.ItemGroup.Layout) == "function" and not hookedTables[addon.ItemGroup] then
+          hookedTables[addon.ItemGroup] = true
+          pcall(hooksecurefunc, addon.ItemGroup, "Layout", QueueRefresh)
+        end
+        if type(addon.Frames) == "table" and type(addon.Frames.Show) == "function" and not hookedTables[addon.Frames] then
+          hookedTables[addon.Frames] = true
+          pcall(hooksecurefunc, addon.Frames, "Show", QueueRefresh)
+        end
       end
     end
   end
@@ -667,7 +694,12 @@ local function HookBags()
     hooksecurefunc("ContainerFrame_Update", QueueRefresh)
   end
   for _, fn in ipairs({ "OpenAllBags", "ToggleAllBags", "ToggleBackpack" }) do
-    if type(_G[fn]) == "function" then pcall(hooksecurefunc, fn, QueueRefresh) end
+    if type(_G[fn]) == "function" then
+      pcall(hooksecurefunc, fn, function()
+        if bagBrotherPerSlotHooked and not AnyBlizzardBagOpen() then return end
+        QueueRefresh()
+      end)
+    end
   end
 end
 
