@@ -172,7 +172,7 @@ local function ApplyQualityBorder(parent, icon, itemID)
       if get then q = select(3, get(itemID)) end
     end
   end
-  local col = QUALITY_RGB[q] or { 0.36, 0.32, 0.24, 0.55 }
+  local col = QUALITY_RGB[q] or { 0.722, 0.588, 0.267, 0.45 }
   local b = rawget(icon, "_qBorder")
   if type(b) ~= "table" then
     b = {}
@@ -204,17 +204,17 @@ local function CreateSectionBar()
   f:SetHeight(24)
   f.bg = f:CreateTexture(nil, "BACKGROUND")
   f.bg:SetAllPoints()
-  f.bg:SetColorTexture(0.11, 0.11, 0.14, 0.72)
+  f.bg:SetColorTexture(0.067, 0.094, 0.153, 0.88)
   f.accent = f:CreateTexture(nil, "ARTWORK")
-  f.accent:SetWidth(2)
+  f.accent:SetWidth(3)
   f.accent:SetPoint("TOPLEFT", 0, 0)
   f.accent:SetPoint("BOTTOMLEFT", 0, 0)
-  f.accent:SetColorTexture(0.95, 0.78, 0.20, 0.9)
+  f.accent:SetColorTexture(0.961, 0.773, 0.259, 0.95)
   f.line = f:CreateTexture(nil, "ARTWORK")
   f.line:SetHeight(1)
   f.line:SetPoint("BOTTOMLEFT", 0, 0)
   f.line:SetPoint("BOTTOMRIGHT", 0, 0)
-  f.line:SetColorTexture(0.45, 0.38, 0.25, 0.45)
+  f.line:SetColorTexture(0.722, 0.588, 0.267, 0.42)
   f.title = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
   f.title:SetPoint("LEFT", 8, 0)
   f.title:SetJustifyH("LEFT")
@@ -412,19 +412,19 @@ local function PlaceStep(x, y, w, e, own, zebra)
   s.text:SetText("")
   local h
   if e.kind == "range" then
-    s.bg:SetColorTexture(0.11, 0.11, 0.14, 0.72)
+    s.bg:SetColorTexture(0.067, 0.094, 0.153, 0.85)
     s.bg:Show()
     s.accent:Show()
     s.text:ClearAllPoints()
     s.text:SetPoint("TOPLEFT", 8, -4)
     s.text:SetWidth(e.net and 120 or (w - 118))
-    s.text:SetText("|cffffd100" .. (e.header or L["Skill %d to %d"]:format(e.from, e.to)) .. "|r")
+    s.text:SetText("|cfff5c542" .. (e.header or L["Skill %d to %d"]:format(e.from, e.to)) .. "|r")
     if e.net then -- cost, what the crafts sell back, and the step's profit or loss
       local net = math.floor(e.net + 0.5)
       local sign = net >= 0 and "+" or "-"
-      local netTxt = (net >= 0 and "|cff40ff40" or "|cffff6060") .. sign .. (e.costOk and "" or "<")
+      local netTxt = (net >= 0 and "|cff34d399" or "|cfffb7185") .. sign .. (e.costOk and "" or "<")
         .. ShortMoney(math.abs(net)) .. "|r"
-      s.right:SetText(("|cff9d9d9d%s  ·  %s  ·|r  %s"):format(L["cost %s"]:format(e.cost or "?"),
+      s.right:SetText(("|cff94a3b8%s  ·  %s  ·|r  %s"):format(L["cost %s"]:format(e.cost or "?"),
         L["resale %s"]:format(ShortMoney(e.back)), netTxt))
     else
       s.right:SetText(e.cost or "")
@@ -432,7 +432,7 @@ local function PlaceStep(x, y, w, e, own, zebra)
     s.line:Show()
     h = 22
   elseif e.kind == "milestone" then
-    if zebra then s.bg:SetColorTexture(0.10, 0.10, 0.13, 0.35) s.bg:Show() end
+    if zebra then s.bg:SetColorTexture(0.067, 0.094, 0.153, 0.42) s.bg:Show() end
     -- e.layout: other column positions (same count), e.g. U.TOTAL_COLS.
     for i, col in ipairs(e.layout or MS_COLS) do
       local fs = s.cols[i]
@@ -444,7 +444,7 @@ local function PlaceStep(x, y, w, e, own, zebra)
     for i, v in ipairs(e.cols) do s.cols[i]:SetText(v) end
     h = 16
   else
-    if zebra then s.bg:SetColorTexture(0.10, 0.10, 0.13, 0.32) s.bg:Show() end
+    if zebra then s.bg:SetColorTexture(0.067, 0.094, 0.153, 0.36) s.bg:Show() end
     s.icon:Show()
     s.icon:SetTexture(e.kind == "quest" and "Interface\\GossipFrame\\AvailableQuestIcon"
       or e.kind == "trainer" and "Interface\\GossipFrame\\TrainerGossipIcon"
@@ -495,10 +495,10 @@ local function CreateRow()
   local barBorder = r.bar:CreateTexture(nil, "BACKGROUND", nil, -2)
   barBorder:SetPoint("TOPLEFT", -1, 1)
   barBorder:SetPoint("BOTTOMRIGHT", 1, -1)
-  barBorder:SetColorTexture(0.35, 0.3, 0.2, 0.8)
+  barBorder:SetColorTexture(0.722, 0.588, 0.267, 0.65)
   local barBg = r.bar:CreateTexture(nil, "BACKGROUND", nil, -1)
   barBg:SetAllPoints()
-  barBg:SetColorTexture(0.05, 0.05, 0.05, 0.85)
+  barBg:SetColorTexture(0.043, 0.059, 0.090, 0.92)
   r.level = r.bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   r.level:SetPoint("CENTER", 0, 0)
   for _, k in ipairs({ "top", "mid", "bottom" }) do
@@ -578,7 +578,7 @@ local function CreateRow()
   r.line:SetHeight(1)
   r.line:SetPoint("BOTTOMLEFT", 4, 0)
   r.line:SetPoint("BOTTOMRIGHT", -4, 0)
-  r.line:SetColorTexture(0.4, 0.33, 0.23, 0.4)
+  r.line:SetColorTexture(0.141, 0.188, 0.267, 0.85)
   return r
 end
 
@@ -587,8 +587,12 @@ local function CreateMat()
   b:SetSize(MAT_W, MAT_H)
   local bg = b:CreateTexture(nil, "BACKGROUND")
   bg:SetAllPoints()
-  bg:SetColorTexture(0.1, 0.1, 0.1, 0.8)
-  b:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+  bg:SetColorTexture(0.067, 0.094, 0.153, 0.92)
+  AddBorder(b)
+  SetBorderColor(b, 0.141, 0.188, 0.267, 0.90)
+  local hl = b:CreateTexture(nil, "HIGHLIGHT")
+  hl:SetAllPoints()
+  hl:SetColorTexture(0.722, 0.588, 0.267, 0.14)
   b.icon = b:CreateTexture(nil, "ARTWORK")
   b.icon:SetSize(32, 32)
   b.icon:SetPoint("LEFT", 4, 0)
@@ -723,7 +727,7 @@ local function PlaceRecipe(x, y, e, tags, kind, own, zebra, crafterKey)
   b:SetPoint("TOPLEFT", U.content, "TOPLEFT", x, y)
   b:SetWidth(LIST_W - x)
   b.spell, b.item, b.own, b.requestTo, b.crafterKey = e.spell, e.item, own, nil, crafterKey
-  if zebra then b.bg:SetColorTexture(0.10, 0.10, 0.13, 0.34) b.bg:Show() else b.bg:Hide() end
+  if zebra then b.bg:SetColorTexture(0.067, 0.094, 0.153, 0.42) b.bg:Show() else b.bg:Hide() end
   local icon = e.item ~= 0 and select(3, ItemInfo(e.item))
     or (C_Spell and C_Spell.GetSpellTexture and C_Spell.GetSpellTexture(e.spell)) or 134400
   b.icon:SetTexture(icon)
@@ -766,13 +770,13 @@ local function Toggle(x, y, text, active, enabled, fn, allowToggleOff)
   b.label:SetText(text)
   b.active, b.fn, b.toggleOff = active, enabled and fn or nil, allowToggleOff and true or nil
   if active then
-    b.bg:SetColorTexture(0.15, 0.15, 0.19, 0.96)
-    SetBorderColor(b, 0.78, 0.64, 0.24, 0.9)
-    b.label:SetTextColor(1, 0.85, 0.22)
+    b.bg:SetColorTexture(0.102, 0.141, 0.220, 0.98)
+    SetBorderColor(b, 0.722, 0.588, 0.267, 0.96)
+    b.label:SetTextColor(0.961, 0.773, 0.259)
   else
-    b.bg:SetColorTexture(0.08, 0.08, 0.10, 0.9)
-    SetBorderColor(b, 0.28, 0.25, 0.20, 0.65)
-    b.label:SetTextColor(0.68, 0.68, 0.72)
+    b.bg:SetColorTexture(0.051, 0.075, 0.118, 0.92)
+    SetBorderColor(b, 0.141, 0.188, 0.267, 0.85)
+    b.label:SetTextColor(0.78, 0.83, 0.90)
   end
   b.under:SetShown(active)
   return b

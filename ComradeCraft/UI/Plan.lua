@@ -32,9 +32,9 @@ local function LayoutProfession(y, name, p, c, own, key)
   r.bar:SetMinMaxValues(0, math.max(1, maxRank))
   r.bar:SetValue(rank)
   if maxRank > 0 and rank >= maxRank then
-    r.bar:SetStatusBarColor(0.24, 0.62, 0.22)
+    r.bar:SetStatusBarColor(0.204, 0.827, 0.600) -- Emerald #34D399
   else
-    r.bar:SetStatusBarColor(0.10, 0.42, 0.78)
+    r.bar:SetStatusBarColor(0.220, 0.741, 0.973) -- Cyan #38BDF8
   end
 
   r.shop.key, r.shop.line = key, p.skillLine

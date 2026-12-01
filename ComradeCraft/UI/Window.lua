@@ -16,19 +16,21 @@ local frame, content, side
 local function CreateSideBtn()
   local b = CreateFrame("Button", nil, side)
   b:SetWidth(SIDE_LIST_W - 4)
-  b:SetHighlightTexture("Interface\\Buttons\\UI-Listbox-Highlight2", "ADD")
+  local hl = b:CreateTexture(nil, "HIGHLIGHT")
+  hl:SetAllPoints()
+  hl:SetColorTexture(0.722, 0.588, 0.267, 0.14)
   b.sel = b:CreateTexture(nil, "BACKGROUND")
   b.sel:SetAllPoints()
-  b.sel:SetColorTexture(0.16, 0.16, 0.20, 0.88)
+  b.sel:SetColorTexture(0.102, 0.141, 0.220, 0.95)
   b.glow = b:CreateTexture(nil, "BACKGROUND", nil, -1)
   b.glow:SetAllPoints()
-  b.glow:SetColorTexture(0.28, 0.20, 0.05, 0.55)
+  b.glow:SetColorTexture(0.07, 0.22, 0.16, 0.68)
   b.glow:Hide()
   b.accent = b:CreateTexture(nil, "ARTWORK")
-  b.accent:SetWidth(2)
+  b.accent:SetWidth(3)
   b.accent:SetPoint("TOPLEFT", 0, 0)
   b.accent:SetPoint("BOTTOMLEFT", 0, 0)
-  b.accent:SetColorTexture(1, 0.82, 0, 1)
+  b.accent:SetColorTexture(0.961, 0.773, 0.259, 1)
   b.name = b:CreateFontString(nil, "OVERLAY", "GameFontNormal")
   b.name:SetPoint("TOPLEFT", 8, -4)
   b.sub = b:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
@@ -253,13 +255,13 @@ local function RenderChips(chars, startY)
     b.label:SetText(text)
     local active = ui.prof == line
     if active then
-      b.bg:SetColorTexture(0.16, 0.16, 0.20, 0.96)
-      SetBorderColor(b, 0.82, 0.66, 0.24, 0.92)
-      b.label:SetTextColor(1, 0.85, 0.22)
+      b.bg:SetColorTexture(0.102, 0.141, 0.220, 0.98)
+      SetBorderColor(b, 0.722, 0.588, 0.267, 0.96)
+      b.label:SetTextColor(0.961, 0.773, 0.259)
     else
-      b.bg:SetColorTexture(0.08, 0.08, 0.10, 0.9)
-      SetBorderColor(b, 0.28, 0.25, 0.20, 0.6)
-      b.label:SetTextColor(0.75, 0.75, 0.78)
+      b.bg:SetColorTexture(0.051, 0.075, 0.118, 0.92)
+      SetBorderColor(b, 0.141, 0.188, 0.267, 0.85)
+      b.label:SetTextColor(0.78, 0.83, 0.90)
     end
     local w = math.max(40, (b.label:GetStringWidth() or 40) + 16)
     if x > DETAIL_X and x + w > maxX then
@@ -524,10 +526,58 @@ local function CreateWindow()
   end)
   f:Hide()
   if ButtonFrameTemplate_HideButtonBar then pcall(ButtonFrameTemplate_HideButtonBar, f) end
-  if f.SetTitle then f:SetTitle("ComradeCraft")
-  elseif f.TitleText then f.TitleText:SetText("ComradeCraft") end
+  if f.SetTitle then f:SetTitle("|cfff5c542ComradeCraft|r")
+  elseif f.TitleText then f.TitleText:SetText("|cfff5c542ComradeCraft|r") end
   if f.SetPortraitToAsset then pcall(f.SetPortraitToAsset, f, ns.LOGO) end
   tinsert(UISpecialFrames, "ComradeCraftFrame") -- Escape closes it
+
+  -- Unified "Obsidian & Patina Gold" sculpted interior inside Blizzard's carved portrait frame:
+  if f.Inset and f.Inset.Bg then f.Inset.Bg:SetAlpha(0) end
+  if f.Bg then f.Bg:SetVertexColor(0.18, 0.22, 0.30, 0.98) end
+
+  local obsCanvas = CreateFrame("Frame", nil, f)
+  obsCanvas:SetPoint("TOPLEFT", 6, -58)
+  obsCanvas:SetPoint("BOTTOMRIGHT", -6, 6)
+  obsCanvas:SetFrameLevel(math.max(1, (f:GetFrameLevel() or 2)))
+  local obsBg = obsCanvas:CreateTexture(nil, "BACKGROUND", nil, -6)
+  obsBg:SetAllPoints()
+  obsBg:SetColorTexture(0.043, 0.059, 0.090, 0.98) -- #0B0F17 Obsidian
+  AddBorder(obsCanvas)
+  SetBorderColor(obsCanvas, 0.722, 0.588, 0.267, 0.75) -- #B89644 Patina Gold inner frame
+  local crown = obsCanvas:CreateTexture(nil, "ARTWORK")
+  crown:SetHeight(2)
+  crown:SetPoint("TOPLEFT", 1, -1)
+  crown:SetPoint("TOPRIGHT", -1, -1)
+  crown:SetColorTexture(0.722, 0.588, 0.267, 0.92)
+
+  -- Sculpted Sidebar Well (#0D131E) & Header Banner (#111827) + Grounded Footer Strip:
+  local sideWell = obsCanvas:CreateTexture(nil, "BACKGROUND", nil, -4)
+  sideWell:SetPoint("TOPLEFT", f, "TOPLEFT", 8, -60)
+  sideWell:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 8, 32)
+  sideWell:SetWidth(DETAIL_X - 13)
+  sideWell:SetColorTexture(0.051, 0.075, 0.118, 0.96) -- #0D131E
+
+  local hdrWell = obsCanvas:CreateTexture(nil, "BACKGROUND", nil, -4)
+  hdrWell:SetPoint("TOPLEFT", f, "TOPLEFT", DETAIL_X - 3, -60)
+  hdrWell:SetPoint("TOPRIGHT", f, "TOPRIGHT", -8, -60)
+  hdrWell:SetHeight(46)
+  hdrWell:SetColorTexture(0.067, 0.094, 0.153, 0.86) -- #111827
+  local hdrRule = obsCanvas:CreateTexture(nil, "BORDER")
+  hdrRule:SetHeight(1)
+  hdrRule:SetPoint("TOPLEFT", hdrWell, "BOTTOMLEFT", 0, 0)
+  hdrRule:SetPoint("TOPRIGHT", hdrWell, "BOTTOMRIGHT", 0, 0)
+  hdrRule:SetColorTexture(0.141, 0.188, 0.267, 0.90) -- #243044
+
+  local footWell = obsCanvas:CreateTexture(nil, "BACKGROUND", nil, -4)
+  footWell:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", 8, 7)
+  footWell:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -8, 7)
+  footWell:SetHeight(24)
+  footWell:SetColorTexture(0.051, 0.075, 0.118, 0.96)
+  local footRule = obsCanvas:CreateTexture(nil, "BORDER")
+  footRule:SetHeight(1)
+  footRule:SetPoint("BOTTOMLEFT", footWell, "TOPLEFT", 0, 0)
+  footRule:SetPoint("BOTTOMRIGHT", footWell, "TOPRIGHT", 0, 0)
+  footRule:SetColorTexture(0.141, 0.188, 0.267, 0.90)
 
   -- Left: character list.
   local sideScroll = CreateFrame("ScrollFrame", nil, f, "UIPanelScrollFrameTemplate")
@@ -539,10 +589,10 @@ local function CreateWindow()
   side:SetSize(SIDE_LIST_W, 1)
   sideScroll:SetScrollChild(side)
   local sep = f:CreateTexture(nil, "ARTWORK")
-  sep:SetColorTexture(0.6, 0.5, 0.3, 0.5)
+  sep:SetColorTexture(0.722, 0.588, 0.267, 0.65)
   sep:SetWidth(1)
-  sep:SetPoint("TOPLEFT", DETAIL_X - 4, -64)
-  sep:SetPoint("BOTTOMLEFT", DETAIL_X - 4, 36)
+  sep:SetPoint("TOPLEFT", DETAIL_X - 4, -60)
+  sep:SetPoint("BOTTOMLEFT", DETAIL_X - 4, 32)
 
   -- Right: header, tabs, search, scrolling detail.
   f.title = f:CreateFontString(nil, "OVERLAY", "GameFontNormalHuge")
@@ -585,17 +635,19 @@ local function CreateWindow()
     b.under:SetHeight(2)
     b.under:SetPoint("BOTTOMLEFT", 1, 0)
     b.under:SetPoint("BOTTOMRIGHT", -1, 0)
-    b.under:SetColorTexture(0.95, 0.78, 0.20, 1)
-    b:SetHighlightTexture("Interface\\Buttons\\UI-Listbox-Highlight2", "ADD")
+    b.under:SetColorTexture(0.961, 0.773, 0.259, 1)
+    local thl = b:CreateTexture(nil, "HIGHLIGHT")
+    thl:SetAllPoints()
+    thl:SetColorTexture(0.722, 0.588, 0.267, 0.15)
     function b:SetActive(on)
       if on then
-        self.bg:SetColorTexture(0.16, 0.16, 0.20, 0.98)
-        SetBorderColor(self, 0.82, 0.66, 0.24, 0.92)
-        self.label:SetTextColor(1, 0.86, 0.24)
+        self.bg:SetColorTexture(0.067, 0.094, 0.153, 0.98)
+        SetBorderColor(self, 0.722, 0.588, 0.267, 0.96)
+        self.label:SetTextColor(0.961, 0.773, 0.259)
       else
-        self.bg:SetColorTexture(0.08, 0.08, 0.10, 0.90)
-        SetBorderColor(self, 0.28, 0.25, 0.20, 0.65)
-        self.label:SetTextColor(0.68, 0.68, 0.72)
+        self.bg:SetColorTexture(0.051, 0.075, 0.118, 0.92)
+        SetBorderColor(self, 0.141, 0.188, 0.267, 0.85)
+        self.label:SetTextColor(0.78, 0.83, 0.90)
       end
       self.under:SetShown(on)
     end

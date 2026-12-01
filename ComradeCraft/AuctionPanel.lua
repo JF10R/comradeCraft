@@ -434,8 +434,8 @@ local function CreatePanel()
     panel:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
       edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", tile = true, tileSize = 16, edgeSize = 16,
       insets = { left = 4, right = 4, top = 4, bottom = 4 } })
-    panel:SetBackdropColor(0.06, 0.05, 0.04, 0.94)
-    panel:SetBackdropBorderColor(0.8, 0.68, 0.35, 1)
+    panel:SetBackdropColor(0.043, 0.059, 0.090, 0.96)
+    panel:SetBackdropBorderColor(0.722, 0.588, 0.267, 0.98)
   end
   panel.logo = panel:CreateTexture(nil, "ARTWORK")
   panel.logo:SetSize(16, 16)

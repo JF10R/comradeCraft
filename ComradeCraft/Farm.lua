@@ -275,7 +275,8 @@ local function CreateTracker()
     tracker:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
       edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", tile = true, tileSize = 16, edgeSize = 16,
       insets = { left = 4, right = 4, top = 4, bottom = 4 } })
-    tracker:SetBackdropColor(0.06, 0.06, 0.08, 0.92)
+    tracker:SetBackdropColor(0.043, 0.059, 0.090, 0.96)
+    tracker:SetBackdropBorderColor(0.722, 0.588, 0.267, 0.96)
   end
   tracker:EnableMouse(true)
   tracker:SetMovable(true)
