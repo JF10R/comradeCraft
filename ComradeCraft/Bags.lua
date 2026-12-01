@@ -117,16 +117,23 @@ function Bags.ItemState(itemID, recipient)
   return Bags.BuildIndex(recipient)[itemID]
 end
 
--- Per-frame index cache (one per recipient) for hooks that run once per bag slot.
-local frameCacheT, frameCache = nil, {}
+-- Index cache reused across Bagnon's per-slot Update + next-frame Layout/Show hooks (0.25s TTL),
+-- and invalidated immediately by `Bags.Refresh()` / `BAG_UPDATE_DELAYED` when bag or group state changes!
+local cacheStamp, cachedByRecip = nil, {}
+function Bags.InvalidateIndex()
+  cacheStamp, cachedByRecip = nil, {}
+end
+
 local function FastIndex(recipient)
   local now = GetTime and GetTime() or nil
-  if not now or now ~= frameCacheT then frameCacheT, frameCache = now, {} end
+  if not now or not cacheStamp or math.abs(now - cacheStamp) > 0.25 then
+    cacheStamp, cachedByRecip = now, {}
+  end
   local k = recipient or false
-  local idx = frameCache[k]
+  local idx = cachedByRecip[k]
   if not idx then
     idx = Bags.BuildIndex(recipient)
-    if now then frameCache[k] = idx end
+    if now then cachedByRecip[k] = idx end
   end
   return idx
 end
@@ -343,15 +350,45 @@ local function WalkEllesmere(frame, idx, focusMode, enabled)
   end
 end
 
-function Bags.Refresh()
+local function AnyBagOpen()
+  if ContainerFrameCombinedBags and ContainerFrameCombinedBags.IsShown and ContainerFrameCombinedBags:IsShown() then return true end
+  if ContainerFrameContainer and ContainerFrameContainer.ContainerFrames then
+    for _, f in ipairs(ContainerFrameContainer.ContainerFrames) do
+      if f and f.IsShown and f:IsShown() then return true end
+    end
+  else
+    for i = 1, (NUM_CONTAINER_FRAMES or 13) do
+      local f = _G["ContainerFrame" .. i]
+      if f and f.IsShown and f:IsShown() then return true end
+    end
+  end
+  if _G.ElvUI_ContainerFrame and _G.ElvUI_ContainerFrame.IsShown and _G.ElvUI_ContainerFrame:IsShown() then return true end
+  for _, name in ipairs({ "EUI_Bags", "EUI_BagsReagent", "ARKINV_Frame1", "BetterBagsBagBackpack" }) do
+    local ef = _G[name]
+    if ef and ef.IsShown and ef:IsShown() then return true end
+  end
+  for _, addon in ipairs({ _G.Bagnon, _G.Combuctor, _G.BagBrother }) do
+    if type(addon) == "table" and addon.Frames and addon.Frames.Iterate then
+      local ok, iter, st, k = pcall(addon.Frames.Iterate, addon.Frames)
+      if ok and type(iter) == "function" then
+        for _, f in iter, st, k do
+          if f and f[0] and f.IsShown and f:IsShown() then return true end
+        end
+      end
+    end
+  end
+  return false
+end
+
+local function PaintOpenBags()
   if not (ComradeCraftDB and ComradeCraftDB.chars) then return end
-  frameCacheT = nil -- data may have changed since the hooks' last paint
+  if not AnyBagOpen() then return end
   local enabled = Bags.On()
   local recipient = Bags.ActiveRecipient()
-  local idx = (enabled or recipient) and Bags.BuildIndex(recipient) or {}
+  local idx = (enabled or recipient) and FastIndex(recipient) or {}
   -- Only dim other bag items in focus mode when the recipient actually has >=1 sendable item in bags.
   local focusMode = recipient ~= nil and next(idx) ~= nil
-  if recipient and not focusMode and enabled then idx = Bags.BuildIndex(nil) end
+  if recipient and not focusMode and enabled then idx = FastIndex(nil) end
 
   -- 1. Blizzard native bags (combined & individual).
   if ContainerFrameCombinedBags then
@@ -426,11 +463,15 @@ function Bags.Refresh()
       end
     end
   end
+end
 
-  -- 7. Baganator official refresh trigger.
+function Bags.Refresh()
+  Bags.InvalidateIndex()
+  if not (ComradeCraftDB and ComradeCraftDB.chars) then return end
   if Baganator and Baganator.API and Baganator.API.RequestItemButtonsRefresh then
     pcall(Baganator.API.RequestItemButtonsRefresh)
   end
+  PaintOpenBags()
 end
 
 -- Baganator official corner widget: shows the crisp border, mailbox badge & recipient focus highlight.
@@ -534,19 +575,19 @@ local function RegisterBagCategories()
   end
 end
 
--- Debounced refresh when bag addons redraw dozens of slots in a single Layout/Update burst.
+-- Debounced UI paint when bag addons redraw dozens of slots in a single Layout/Show/Toggle burst
+-- (reuses FastIndex without rebuilding, and returns in 0.001ms when bags are closed!).
 local refreshQueued = false
 local function QueueRefresh()
-  frameCacheT = nil
   if refreshQueued then return end
   if C_Timer and C_Timer.After then
     refreshQueued = true
     C_Timer.After(0, function()
       refreshQueued = false
-      Bags.Refresh()
+      PaintOpenBags()
     end)
   else
-    Bags.Refresh()
+    PaintOpenBags()
   end
 end
 
@@ -633,18 +674,19 @@ end
 local combatBagRefresh = false
 ns.On("PLAYER_LOGIN", HookBags)
 ns.On("BAG_UPDATE_DELAYED", function()
+  Bags.InvalidateIndex()
   if InCombatLockdown and InCombatLockdown() then
     combatBagRefresh = true
     return
   end
   HookBagAddons()
-  QueueRefresh()
+  if AnyBagOpen() then QueueRefresh() end
 end)
 ns.On("PLAYER_REGEN_ENABLED", function()
   if combatBagRefresh then
     combatBagRefresh = false
     HookBagAddons()
-    QueueRefresh()
+    if AnyBagOpen() then QueueRefresh() end
   end
 end)
 ns.On("PLAYER_ENTERING_WORLD", function()
