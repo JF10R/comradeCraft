@@ -420,9 +420,13 @@ local function EnsureSendForm(to, selecting)
       end
       writeName = nil -- keep the full two-part name already typed in the mailbox!
     else
-      -- Same full name as shown everywhere (their sender's name first), else a wider lookup.
+      -- Same full name as shown everywhere (their sender's name first), else a class-aware wider lookup.
       local resolved = ns.DisplayName(to)
-      if not (resolved and resolved:find(" ", 1, true)) then resolved = ns.ResolveFullName and ns.ResolveFullName(short) end
+      if not (resolved and resolved:find(" ", 1, true)) and ns.ResolveFullName then
+        local ch = ns.AllChars and ns.AllChars()[to]
+        local cls = type(ch) == "table" and (ch.class or ch.cl) or nil
+        resolved = ns.ResolveFullName(short, cls)
+      end
       if resolved and resolved:find(" ", 1, true) then
         writeName = resolved
       else

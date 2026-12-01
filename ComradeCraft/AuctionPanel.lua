@@ -204,18 +204,28 @@ function AH.Bargains(patterns)
 end
 
 -- `added`: AUCTION_HOUSE_BROWSE_RESULTS_ADDED payload, so pages aren't re-counted in ahSeen.
+local browseCursor = 0
 local function ScanBrowseResults(added)
   if not isOpen then return end
   local bestByItem = {}
   if C_AuctionHouse and C_AuctionHouse.GetBrowseResults then
     local ok, list = true, added
-    if type(added) ~= "table" then ok, list = pcall(C_AuctionHouse.GetBrowseResults) end
+    local startIdx = 1
+    if type(added) ~= "table" then
+      ok, list = pcall(C_AuctionHouse.GetBrowseResults)
+      if ok and type(list) == "table" then
+        startIdx = (browseCursor < #list) and (browseCursor + 1) or 1
+        browseCursor = #list
+      end
+    end
     local now = time()
     local ahPrices = ComradeCraftDB and ComradeCraftDB.ahPrices
-    for _, r in ipairs(ok and type(list) == "table" and list or {}) do
-      local id = r.itemKey and r.itemKey.itemID
-      local hasBuyout = r.buyoutAmount and r.buyoutAmount > 0
-      local price = hasBuyout and r.buyoutAmount or r.minPrice
+    local rowsTbl = (ok and type(list) == "table") and list or {}
+    for idx = startIdx, #rowsTbl do
+      local r = rowsTbl[idx]
+      local id = r and r.itemKey and r.itemKey.itemID
+      local hasBuyout = r and r.buyoutAmount and r.buyoutAmount > 0
+      local price = r and (hasBuyout and r.buyoutAmount or r.minPrice)
       if id and price and price > 0 then
         local ap = ahPrices and ahPrices[id]
         local skipBid = not hasBuyout and ap and ap.exact and (now - (ap.t or 0)) <= 60 and price < (ap.price or 0)
@@ -256,7 +266,9 @@ function AH.SearchItem(itemID)
   end
   -- 1. If Blizzard's modern Buy SearchBar is currently visible, search directly in it.
   local sb = type(AuctionHouseFrame) == "table" and rawget(AuctionHouseFrame, "SearchBar") or (AuctionHouseFrame and AuctionHouseFrame.SearchBar)
+  local throttled = C_AuctionHouse and C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady()
   if type(sb) == "table" and type(sb.SearchBox) == "table" and sb.IsShown and sb:IsShown() then
+    if throttled then return false end
     sb.SearchBox:SetText(name)
     if sb.StartSearch then
       pcall(sb.StartSearch, sb)
@@ -273,6 +285,7 @@ function AH.SearchItem(itemID)
   end
   -- 3. Fallback: modern AH SendBrowseQuery (without minLevel/maxLevel=0) or Classic QueryAuctionItems.
   if C_AuctionHouse and C_AuctionHouse.SendBrowseQuery then
+    if throttled then return false end
     if AuctionHouseFrame and AuctionHouseFrame.SetDisplayMode and AuctionHouseFrameDisplayMode
       and AuctionHouseFrameDisplayMode.Buy then
       pcall(AuctionHouseFrame.SetDisplayMode, AuctionHouseFrame, AuctionHouseFrameDisplayMode.Buy)
@@ -595,15 +608,20 @@ ns.On("AUCTION_HOUSE_SHOW", function()
   end
 end)
 ns.On("AUCTION_HOUSE_CLOSED", function()
-  isOpen, drawPending, drawGen = false, false, drawGen + 1
+  isOpen, drawPending, drawGen, browseCursor = false, false, drawGen + 1, 0
   liveSeen, priceTried, priceStepping, recorded, patIds = {}, {}, false, {}, nil
   if panel then panel:Hide() end
 end)
 ns.On("COMMODITY_SEARCH_RESULTS_UPDATED", OnSearchResult)
 ns.On("ITEM_SEARCH_RESULTS_UPDATED", OnSearchResult)
-ns.On("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", ScanBrowseResults)
+ns.On("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", function()
+  browseCursor = 0
+  ScanBrowseResults()
+end)
 ns.On("AUCTION_HOUSE_BROWSE_RESULTS_ADDED", ScanBrowseResults)
-ns.On("AUCTION_ITEM_LIST_UPDATE", ScanBrowseResults)
+ns.On("AUCTION_ITEM_LIST_UPDATE", function()
+  if not (C_AuctionHouse and C_AuctionHouse.GetBrowseResults) then ScanBrowseResults() end
+end)
 ns.On("BAG_UPDATE_DELAYED", function() if isOpen then ScheduleDraw() end end)
 local infoRefreshPending = false
 ns.On("GET_ITEM_INFO_RECEIVED", function(itemID)

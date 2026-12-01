@@ -172,11 +172,21 @@ end
 
 local function CharNeeds(char, prof, item)
   local charLow = type(char) == "string" and char:lower() or ""
-  for key, c in pairs(ns.AllChars()) do
+  local all = ns.AllChars()
+  local uniqueFirstKey = nil
+  if not charLow:find(" ", 1, true) and charLow ~= "" then
+    for key in pairs(all) do
+      local short = (key:match("^[^-]+") or key)
+      if (short:match("^%S+") or ""):lower() == charLow then
+        uniqueFirstKey = (uniqueFirstKey == nil) and key or false
+      end
+    end
+  end
+  for key, c in pairs(all) do
     local short = (key:match("^[^-]+") or key)
     local disp = ns.DisplayName and ns.DisplayName(key) or short
-    local match = short == char or disp == char
-      or (not charLow:find(" ", 1, true) and (short:match("^%S+") or ""):lower() == charLow)
+    local match = short == char or disp == char or short:lower() == charLow or disp:lower() == charLow
+      or (uniqueFirstKey == key)
     if match then
       for _, need in pairs(c.needs or {}) do
         if type(need) == "table" and need.name == prof and type(need.items) == "table" and (need.items[item] or 0) > 0 then

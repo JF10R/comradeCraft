@@ -1025,14 +1025,6 @@ function Sync.OnMessage(text, dist, sender)
   local db = DB()
   local id = Str(msg.id, 32)
   if not id or id == db.accountId then return end
-  -- A two-part sender name labels their bare-first-name characters (ns.DisplayName): only from
-  -- a player you added, and never over a full name already known for that first name.
-  local known = db.peers and db.peers[id]
-  local first = (sender:match("^%S+") or ""):lower()
-  if known and known.included and sender:find(" ", 1, true) and ns.RememberFullName
-    and not (db.fullNames and db.fullNames[first]) then
-    ns.RememberFullName(sender)
-  end
   local peer = db.peers[id]
   local isNew = not peer
   if isNew then
@@ -1050,6 +1042,12 @@ function Sync.OnMessage(text, dist, sender)
     -- The directory answer is guild-public and goes to the server-given sender: id not needed.
     if msg.t == "P" and ns.Directory then ns.Directory.OnPing(sender, dist) end
     return
+  end
+  -- Only after SenderAllowed confirms `sender` belongs to an included peer, remember a unique two-part name.
+  local first = (sender:match("^%S+") or ""):lower()
+  if peer.included and sender:find(" ", 1, true) and ns.RememberFullName
+    and not (db.fullNames and db.fullNames[first]) then
+    ns.RememberFullName(sender)
   end
   peer.names[sender] = true
   peer.name, peer.seen = sender, time()

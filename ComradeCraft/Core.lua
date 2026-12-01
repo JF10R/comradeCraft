@@ -1279,11 +1279,13 @@ function ns.LearnFullNames()
   if not db then return end
   local tried = {}
   for _, store in ipairs({ db.remote or {}, db.chars or {} }) do
-    for key in pairs(store) do
+    for key, rec in pairs(store) do
       local first = key:match("^[^-]+") or key
-      if not first:find(" ", 1, true) and not tried[first] and not ns.DisplayName(key):find(" ", 1, true) then
-        tried[first] = true
-        ns.ResolveFullName(first)
+      local cls = type(rec) == "table" and (rec.class or rec.cl) or nil
+      local tKey = first .. "|" .. tostring(cls or "")
+      if not first:find(" ", 1, true) and not tried[tKey] and not ns.DisplayName(key):find(" ", 1, true) then
+        tried[tKey] = true
+        ns.ResolveFullName(first, cls)
       end
     end
   end

@@ -532,8 +532,8 @@ local function CreateWindow()
   tinsert(UISpecialFrames, "ComradeCraftFrame") -- Escape closes it
 
   -- Unified "Obsidian & Patina Gold" sculpted interior inside Blizzard's carved portrait frame:
-  if f.Inset and f.Inset.Bg then f.Inset.Bg:SetAlpha(0) end
-  if f.Bg then f.Bg:SetVertexColor(0.18, 0.22, 0.30, 0.98) end
+  if type(f.Inset) == "table" and f.Inset.Bg then f.Inset.Bg:SetAlpha(0) end
+  if type(f.Bg) == "table" and f.Bg.SetVertexColor then f.Bg:SetVertexColor(0.18, 0.22, 0.30, 0.98) end
 
   local obsCanvas = CreateFrame("Frame", nil, f)
   obsCanvas:SetPoint("TOPLEFT", 6, -58)
