@@ -150,6 +150,18 @@ local function BuildPanel()
     function() return ns.FarmTrackerOn and ns.FarmTrackerOn() or false end,
     function(on) if ns.SetFarmTracker then ns.SetFarmTracker(on) end end)
 
+  MakeCheck(16, -434, L["Auto-price unpriced/stale AH items in background"],
+    function() return ns.AutoPriceEnabled and ns.AutoPriceEnabled() or false end,
+    function(on) if ns.SetAutoPriceEnabled then ns.SetAutoPriceEnabled(on) end end)
+
+  MakeCheck(16, -462, L["Offer 97% AH C.O.D. on missing mats"],
+    function() return ns.Requests and ns.Requests.CodBidsOn and ns.Requests.CodBidsOn() or false end,
+    function(on) if ns.Requests and ns.Requests.SetCodBids then ns.Requests.SetCodBids(on) end end)
+
+  MakeCheck(16, -490, L["Share anonymous recipe & price sketches in party/guild"],
+    function() return ns.ForeverDB and ns.ForeverDB.PartySyncOn and ns.ForeverDB.PartySyncOn() or false end,
+    function(on) if ns.ForeverDB and ns.ForeverDB.SetPartySync then ns.ForeverDB.SetPartySync(on) end end)
+
   panel:SetScript("OnShow", function()
     UpdateScaleText()
     for _, c in ipairs(checks) do c.cb:SetChecked(c.get() and true or false) end

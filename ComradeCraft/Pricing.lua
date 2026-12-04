@@ -11,12 +11,47 @@ ns.VENDOR_ITEMS = {
   [2678] = true, [2692] = true, [3713] = true, [159] = true, [1179] = true,   -- cooking
   [3371] = true, [3372] = true, [8925] = true, [18256] = true,                -- vials
   [2880] = true, [3466] = true, [3857] = true, [4289] = true, [4470] = true,  -- flux, coal, salt, wood
-  [6217] = true, [814] = true, [4399] = true, [4400] = true,                  -- rod, oil, stocks
-  [2928] = true, [2930] = true, [8923] = true, [8924] = true, [5173] = true,  -- poison reagents
-  [249409] = true, [249430] = true, [249431] = true, [18567] = true, [11291] = true, -- dyes, flux, wood (1.60.1.71139)
+  [6217] = true, [4399] = true, [4400] = true,                         -- rod, stocks
+  [2928] = true, [2930] = true, [8923] = true, [8924] = true, [5173] = true,  -- poison reagents (Rogue vendors)
+  [18567] = true, [11291] = true,                                      -- elemental flux, star wood (1.60.1.71139)
+}
+
+-- Crafted Forever 1.60.1 Alchemy/Eng dyes, gathered herbs & mob-dropped oils (NEVER unlimited NPC vendor items, even if stale in vendorSeen):
+ns.NOT_VENDOR_ITEMS = {
+  [814] = true,    -- Flask of Oil (Harvest Watcher mob drop, 0 vendors)
+  [8153] = true,   -- Wildvine (gathered/mob drop, never unlimited vendor)
+  [17056] = true,  -- Light Feather (mob drop, never unlimited vendor)
+  [17057] = true,  -- Shiny Fish Scales (fish drop)
+  [17058] = true,  -- Fish Oil (fish drop)
+  [249409] = true, -- Cerulean Dye (Alchemy #1249630: 2x Frilled Lichen + Empty Vial)
+  [249410] = true, -- Golden/Amber Dye (Alchemy #1249633)
+  [249430] = true, -- Magenta Dye (Alchemy #1249631: 2x Rosecap + Leaded Vial)
+  [249431] = true, -- Viridian Dye (Alchemy #1249632)
+  [249432] = true, -- Custom Engineering pigment (#1249634)
+}
+
+-- High-demand 1-stock limited vendor recipe scrolls camped on Forever (use AH price when > 2x NPC):
+ns.LIMITED_VENDOR_SCROLLS = {
+  [5642] = true,  -- Recipe: Free Action Potion
+  [6056] = true,  -- Recipe: Frost Protection Potion
+  [6057] = true,  -- Recipe: Nature Protection Potion
+  [13480] = true, -- Recipe: Major Healing Potion
+  [14468] = true, -- Pattern: Runecloth Bag (Qia, Winterspring 1-stock)
+  [14472] = true, -- Pattern: Runecloth Cloak
+  [14481] = true, -- Pattern: Runecloth Gloves
+  [14526] = true, -- Pattern: Mooncloth (Qia, Winterspring 1-stock)
+  [16046] = true, -- Schematic: Masterwork Target Dummy
+}
+local ROGUE_ONLY_VENDOR_ITEMS = {
+  [2928] = true, [2930] = true, [5173] = true, [8923] = true, [8924] = true,
 }
 
 function ns.IsVendorItem(id)
+  if not id or ns.NOT_VENDOR_ITEMS[id] then return false end
+  if ROGUE_ONLY_VENDOR_ITEMS[id] and UnitClass then
+    local _, cls = UnitClass("player")
+    if cls and cls ~= "ROGUE" then return false end
+  end
   return ns.VENDOR_ITEMS[id] or (ComradeCraftDB and ComradeCraftDB.vendorSeen
     and ComradeCraftDB.vendorSeen[id]) or false
 end
@@ -38,9 +73,26 @@ ns.On("AUCTION_HOUSE_CLOSED", function() neutralAH = false end)
 function ns.IsNeutralAH() return neutralAH end
 local AH_REF_TTL = 7 * 86400 -- scanned prices kept this long as deal benchmarks (ns.ReferencePrice)
 
-function ns.LiveAHPrice(item)
+-- Records live merchant sell price into standalone ComradeCraftDB.vendorSell[itemID].
+function ns.RecordVendorSell(itemID, sellPrice)
+  if not (ComradeCraftDB and type(itemID) == "number" and itemID > 0) then return nil end
+  local sell = tonumber(sellPrice)
+  if not (sell and sell > 0) then
+    local get = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+    sell = get and select(11, get(itemID))
+  end
+  if type(sell) == "number" and sell > 0 then
+    ComradeCraftDB.vendorSell = ComradeCraftDB.vendorSell or {}
+    ComradeCraftDB.vendorSell[itemID] = math.floor(sell)
+    return ComradeCraftDB.vendorSell[itemID]
+  end
+  return nil
+end
+
+local SKETCH_FRESH_LOCAL_TTL = 6 * 3600 -- P2P sketch only used when no local AH scan < 6h or external provider exists
+function ns.LiveAHPrice(item, maxAge)
   local e = ComradeCraftDB and ComradeCraftDB.ahPrices and ComradeCraftDB.ahPrices[item]
-  if type(e) == "table" and e.price and e.price > 0 and (time() - (e.t or 0)) <= AH_PRICE_TTL then return e.price end
+  if type(e) == "table" and e.price and e.price > 0 and (time() - (e.t or 0)) <= (maxAge or AH_PRICE_TTL) then return e.price end
 end
 
 local memo, memoDepth = nil, 0
@@ -137,15 +189,20 @@ function ns.DetectPriceSource(justRecordedLive)
       lastPrunePricesTbl, lastPrunePricesT, lastHasLive = nil, 0, hasLive
     end
   end
-  if hasTSM or hasAuc or hasLive then
+  local hasSketch = ns.ForeverDB and ns.ForeverDB.HasPriceSketch and ns.ForeverDB.HasPriceSketch() or false
+  if hasTSM or hasAuc or hasLive or hasSketch then
     ns.PriceSourceName = hasTSM and hasAuc and "TSM + Auctionator"
-      or hasTSM and "TSM" or hasAuc and "Auctionator" or "AH"
+      or hasTSM and "TSM" or hasAuc and "Auctionator" or hasLive and "AH" or "P2P"
     ns.PriceSource = function(item)
       if memo then
         local c = memo.ps[item]
         if c ~= nil then return c ~= NIL and c or nil end
       end
-      local v = ns.LiveAHPrice(item) or TSMPrice(item) or AucPrice(item)
+      local v = ns.LiveAHPrice(item, SKETCH_FRESH_LOCAL_TTL) or TSMPrice(item) or AucPrice(item)
+      if not v and ns.ForeverDB and ns.ForeverDB.SketchPrice then
+        v = ns.ForeverDB.SketchPrice(item)
+      end
+      if not v then v = ns.LiveAHPrice(item) end
       if memo then memo.ps[item] = v ~= nil and v or NIL end
       return v
     end
@@ -178,6 +235,10 @@ function ns.DetectPriceSource(justRecordedLive)
   ns.ClearPriceMemo()
 end
 ns.On("PLAYER_LOGIN", function()
+  if ComradeCraftDB and type(ComradeCraftDB.vendorSeen) == "table" then
+    for id in pairs(ns.NOT_VENDOR_ITEMS) do ComradeCraftDB.vendorSeen[id] = nil end
+    for id in pairs(ns.LIMITED_VENDOR_SCROLLS) do ComradeCraftDB.vendorSeen[id] = nil end
+  end
   ns.DetectPriceSource()
   ns.RequestRefresh()
 end)
@@ -227,9 +288,9 @@ end
 ns.DEPOSIT_MIN, ns.DEPOSIT_RATIO = 1, 0.05
 ns.AH_MARGIN = 1.1 -- the AH must beat the merchant/disenchant by 10% (time, competition)
 
--- Sales per day on YOUR auction house: ComradeCraftDB.saleRates (an open slot any addon may fill:
--- [itemID] = { perDay, t }, used while under a week old), else TSM's region figure x REALM_SHARE
--- (Forever-US: 12 houses, a big faction house makes ~18-25% of the region's sales). nil if unknown.
+-- Sales per day on YOUR auction house: ComradeCraftDB.saleRates (open slot any addon may fill:
+-- [itemID] = { perDay, t }, used while under a week old), else registered external provider
+-- getSaleRate(item), else TSM's region figure x REALM_SHARE, else standalone LIFO Demand engine.
 ns.SALE_RATE_TTL = 7 * 86400
 ns.REALM_SHARE = 0.18
 function ns.RealmSoldPerDay(item)
@@ -242,9 +303,20 @@ function ns.RealmSoldPerDay(item)
   if type(r) == "table" and type(r.perDay) == "number" and r.perDay >= 0
     and (time() - (r.t or 0)) <= ns.SALE_RATE_TTL then
     found = r.perDay
-  elseif TSM_API and TSM_API.GetCustomPriceValue then
+  elseif ns.GetExternalSaleRate then
+    found = ns.GetExternalSaleRate(item)
+  end
+  if found == nil and TSM_API and TSM_API.GetCustomPriceValue then
     local ok, v = pcall(TSM_API.GetCustomPriceValue, "DBRegionSoldPerDay*1000", "i:" .. item)
     if ok and type(v) == "number" then found = v / 1000 * ns.REALM_SHARE end
+  end
+  if found == nil and ns.Demand and ns.Demand.Rate then
+    local dr = ns.Demand.Rate(item)
+    if type(dr) == "number" and dr > 0 then found = dr end
+  end
+  if found == nil and ns.ForeverDB and ns.ForeverDB.SketchRate then
+    local sr = ns.ForeverDB.SketchRate(item)
+    if type(sr) == "number" and sr > 0 then found = sr end
   end
   if memo then memo.sold[item] = found ~= nil and found or NIL end
   return found
@@ -265,9 +337,11 @@ local function IsGear(item)
   local get = (C_Item and C_Item.GetItemInfo) or GetItemInfo
   local stack = get and select(8, get(item))
   if type(stack) == "number" then return stack <= 1 end
+  local meta = ns.ItemMeta and ns.ItemMeta[item]
+  if meta and type(meta[5]) == "number" and meta[5] > 0 then return meta[5] <= 1 end
   local instant = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
   local cls = instant and select(6, instant(item))
-  return cls == 2 or cls == 4
+  return cls == 1 or cls == 2 or cls == 4
 end
 function ns.SaleCap(item)
   local gear = IsGear(item)
@@ -300,8 +374,9 @@ function ns.IsBoP(item)
   local bind = get and select(14, get(item))
   local meta = bind == nil and ns.ItemMeta and ns.ItemMeta[item]
   if meta then bind = meta[1] end -- cold cache: the client's own data (ItemSparse)
-  if bind == nil then -- not cached yet: unknown, ask the client to load it
-    ns.bindUnknown = ns.bindUnknown or {} -- plans re-run once it loads (UI/Window.lua)
+  if bind == nil then -- not cached yet: ask the client ONCE; never loop on non-existent hotfix/SoD IDs
+    if ns.bindFailed and ns.bindFailed[item] then return nil end
+    ns.bindUnknown = ns.bindUnknown or {} -- plans re-run once settled (UI/Window.lua)
     ns.bindUnknown[item] = true
     if ns.RequestItemData then ns.RequestItemData(item) end
     return nil

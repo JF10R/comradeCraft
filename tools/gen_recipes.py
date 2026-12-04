@@ -143,7 +143,9 @@ def main():
         i = int(r["ID"])
         slots = int(r["ContainerSlots"] or 0)
         if i in items or int(r["TotemCategoryID"] or 0) > 0:  # tools too: the hammer's price
-            prices[i] = (int(r["SellPrice"] or 0), int(r["BuyPrice"] or 0))
+            bp_raw = int(r["BuyPrice"] or 0)
+            vsc = max(1, int(r.get("VendorStackCount") or 1))
+            prices[i] = (int(r["SellPrice"] or 0), max(1, bp_raw // vsc) if bp_raw > 0 else 0)
             if int(r["MinFactionID"] or 0) > 0:
                 reps[i] = (int(r["MinFactionID"]), int(r["MinReputation"] or 0))
         if int(r["TotemCategoryID"] or 0) > 0:

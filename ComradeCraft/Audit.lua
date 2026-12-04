@@ -50,6 +50,7 @@ local function BagSize(item)
   end
 end
 Audit.BagSize = BagSize
+Audit.BAG_SLOTS = BAG_SLOTS
 
 -- Async pre-caching for uncached known-crafter items (capped per session to avoid event floods).
 local requestedItems, requestedCount = {}, 0
@@ -466,8 +467,19 @@ function Audit.Run()
       end
     end
   end
+  local costMemo = {}
+  local allKnown = {}
+  for _, cr in ipairs(crafters) do
+    for s in pairs(cr.spells or {}) do allKnown[s] = true end
+  end
+  for _, b in ipairs(knownBags) do
+    b.unitCost = ns.RecipeMatsCost and ns.RecipeMatsCost(b.spell, allKnown, costMemo) or nil
+  end
   table.sort(knownBags, function(a, b)
     if a.slots ~= b.slots then return a.slots > b.slots end
+    if a.own == b.own and a.unitCost and b.unitCost and a.unitCost ~= b.unitCost then
+      return a.unitCost < b.unitCost
+    end
     return a.prio < b.prio
   end)
 

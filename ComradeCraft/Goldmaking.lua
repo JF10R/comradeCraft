@@ -3,6 +3,7 @@
 -- Prices: ns.PriceSource (live scans, TSM, Auctionator, ComradeCraftDB.ahPrices); sales per day:
 -- ComradeCraftDB.saleRates (open slot any addon may fill) or TSM.
 local _, ns = ...
+local L = ns.L
 
 ns.GOLD_SHARE = 0.30 -- share of an item's daily AH sales you can expect to take
 ns.GOLD_BATCH = 20   -- crafts per day at most, for one recipe
@@ -127,7 +128,93 @@ function ns.CraftEconomics(spell, can, mine, memo)
   end
   e.daily = crafts and e.net * crafts or nil
   e.stackable = Stackable(r[5])
+  local hasBook = (ns.HasExternalBookProvider and ns.HasExternalBookProvider())
+    or (ComradeCraftDB and type(ComradeCraftDB.ahBook) == "table" and next(ComradeCraftDB.ahBook) ~= nil)
+  if ns.Solver and ns.Solver.OptimalBatchQty and hasBook then
+    local opt = ns.Solver.OptimalBatchQty(spell, { known = can, knownOnly = false })
+    if opt and opt.optimalQty and opt.optimalQty > 0 then
+      e.optimalBatch = opt.optimalQty
+      e.optimalProfit = opt.maxNetProfit
+      e.absorbCap = opt.absorbCap
+    end
+  end
   return e
+end
+
+-- Convex-LOB optimal batch economics via ns.Solver (explicit caller entry point).
+function ns.OptimalCraftEconomics(spell, c, opts)
+  if not (ns.Solver and ns.Solver.OptimalBatchQty) then return nil end
+  local o = {}
+  for k, v in pairs(opts or {}) do o[k] = v end
+  if c and c.known and o.known == nil then
+    local can = {}
+    for _, set in pairs(c.known) do for s in pairs(set) do can[s] = true end end
+    o.known = can
+  end
+  return ns.Solver.OptimalBatchQty(spell, o)
+end
+
+-- True when buying intermediate `item` on the AH beats crafting `subSpell` by >=8% (Make-vs-Buy).
+function ns.ShouldBuyIntermediate(item, subSpell, canMap)
+  if not (ns.PriceSource and item and subSpell and ns.Recipes and ns.Recipes[subSpell]) then return false end
+  local buyU = ns.BuyCost(item, 1)
+  if not (buyU and buyU > 0) then return false end
+  local can = canMap or { [subSpell] = true }
+  local subCost = ns.RecipeMatsCost(subSpell, can, {})
+  local subYield = math.max(1, ns.Recipes[subSpell][6] or 1)
+  if not subCost then return false end
+  local craftU = subCost / subYield
+  return buyU < craftU * 0.92
+end
+
+-- Checks if a craft is strictly dominated by buying the item directly on the AH OR by an equal/larger
+-- plain container bag on the AH/craft (e.g. Red Mageweave Bag 1g80s vs Runecloth Bag 4g94s).
+function ns.EvaluateSmartAlternative(spell, c)
+  local r = spell and ns.Recipes and ns.Recipes[spell]
+  if not (r and r[5] and r[5] ~= 0 and ns.PriceSource) then return nil end
+  local item = r[5]
+  local can = { [spell] = true }
+  for _, set in pairs(c and c.known or {}) do for s in pairs(set) do can[s] = true end end
+  local memo = {}
+  local cost = ns.RecipeMatsCost(spell, can, memo)
+  if not (cost and cost > 0) then return nil end
+  local craftU = math.floor(cost / math.max(1, r[6] or 1) + 0.5)
+  -- 1. Direct AH purchase of the exact same tradeable item saves >=10% and >=5s
+  if ns.IsBoP(item) == false then
+    local buyU = ns.BuyCost(item, 1)
+    if buyU and buyU > 0 and buyU <= craftU * 0.90 and (craftU - buyU) >= 500 then
+      return { kind = "buy_self", item = item, buy = buyU, craft = craftU, save = craftU - buyU }
+    end
+  end
+  -- 2. Cheaper equal-or-larger plain bag (e.g. 14-slot Red Mageweave Bag / Traveler's Backpack vs Runecloth Bag)
+  local slots = ns.Audit and ns.Audit.BagSize and ns.Audit.BagSize(item)
+  local bagTbl = ns.Audit and ns.Audit.BAG_SLOTS
+  if slots and slots >= 10 and bagTbl then
+    local bestItem, bestSlots, bestCost
+    for altId, altSlots in pairs(bagTbl) do
+      if altId ~= item and type(altSlots) == "number" and altSlots >= slots and ns.IsBoP(altId) == false then
+        local altU = ns.UnitCost(altId, can, memo)
+        if altU and altU > 0 and altU <= craftU * 0.75 and (craftU - altU) >= 1500 then
+          if not bestCost or altU < bestCost or (altU == bestCost and altSlots > bestSlots) then
+            bestItem, bestSlots, bestCost = altId, altSlots, math.floor(altU + 0.5)
+          end
+        end
+      end
+    end
+    if bestItem then
+      return { kind = "cheaper_bag", item = bestItem, slots = bestSlots, buy = bestCost, craft = craftU, save = craftU - bestCost }
+    end
+  end
+  return nil
+end
+
+function ns.FormatSmartAlternative(alt)
+  if not alt then return nil end
+  local nm = (ns.ItemName and ns.ItemName(alt.item)) or ("item:" .. tostring(alt.item))
+  if alt.kind == "cheaper_bag" then
+    return L["Cheaper %d-slot bag: %s (%s vs %s)"]:format(alt.slots, nm, ns.Money(alt.buy), ns.Money(alt.craft))
+  end
+  return L["Cheaper on AH: %s (%s vs %s craft)"]:format(nm, ns.Money(alt.buy), ns.Money(alt.craft))
 end
 
 local function Better(a, b)
@@ -287,8 +374,10 @@ function ns.RestockItems(c, spell, crafts)
   return out
 end
 
--- Crafts per click of the Queue and Restock buttons: 20 for a stackable product, else 5.
+-- Crafts per click of the Queue and Restock buttons: convex LOB optimum q* when known,
+-- else 20 for a stackable product or 5 for gear.
 function ns.GoldBatch(e)
+  if e and type(e.optimalBatch) == "number" and e.optimalBatch > 0 then return e.optimalBatch end
   return e.stackable and 20 or 5
 end
 

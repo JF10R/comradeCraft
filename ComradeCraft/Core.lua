@@ -34,6 +34,138 @@ local function Print(msg)
 end
 ns.Print = Print
 
+-- Generic external provider registry (100% standalone: optional companion addons may register
+-- callbacks without hardcoding globals). Supported optional methods on `tbl`:
+--   getBook(itemID, house)          -> { p1, q1, p2, qty, levels = { { price, qty }, ... } } | nil
+--   getVendorSell(itemID)           -> copperNumber | nil
+--   scoreItem(char, itemLinkOrID, offHand) -> scoreNumber[, howString] | nil
+ns.ExternalProviders = {}
+local providerOrder = {}
+
+function ns.RegisterExternalProvider(name, tbl)
+  if type(name) ~= "string" or name == "" or type(tbl) ~= "table" then return false end
+  if not ns.ExternalProviders[name] then
+    providerOrder[#providerOrder + 1] = name
+  end
+  ns.ExternalProviders[name] = tbl
+  if ns.ClearScoreCache then ns.ClearScoreCache() end
+  if ns.ClearPriceMemo then ns.ClearPriceMemo() end
+  return true
+end
+
+function ns.UnregisterExternalProvider(name)
+  if type(name) ~= "string" or not ns.ExternalProviders[name] then return false end
+  ns.ExternalProviders[name] = nil
+  for i = #providerOrder, 1, -1 do
+    if providerOrder[i] == name then table.remove(providerOrder, i) end
+  end
+  if ns.ClearScoreCache then ns.ClearScoreCache() end
+  if ns.ClearPriceMemo then ns.ClearPriceMemo() end
+  return true
+end
+
+function ns.HasExternalBookProvider()
+  for i = 1, #providerOrder do
+    local p = ns.ExternalProviders[providerOrder[i]]
+    if type(p) == "table" and type(p.getBook) == "function" then return true end
+  end
+  return false
+end
+
+function ns.GetExternalBook(itemID, house)
+  if not itemID then return nil end
+  for i = 1, #providerOrder do
+    local p = ns.ExternalProviders[providerOrder[i]]
+    if type(p) == "table" and type(p.getBook) == "function" then
+      local ok, entry = pcall(p.getBook, itemID, house)
+      if ok and type(entry) == "table" and type(entry.p1) == "number" and entry.p1 > 0 then
+        return entry
+      end
+    end
+  end
+  return nil
+end
+
+function ns.GetExternalVendorSell(itemID)
+  if not itemID then return nil end
+  for i = 1, #providerOrder do
+    local p = ns.ExternalProviders[providerOrder[i]]
+    if type(p) == "table" and type(p.getVendorSell) == "function" then
+      local ok, sell = pcall(p.getVendorSell, itemID)
+      if ok and type(sell) == "number" and sell > 0 then
+        return math.floor(sell)
+      end
+    end
+  end
+  return nil
+end
+
+function ns.HasExternalScorer()
+  for i = 1, #providerOrder do
+    local p = ns.ExternalProviders[providerOrder[i]]
+    if type(p) == "table" and type(p.scoreItem) == "function" then return true end
+  end
+  return false
+end
+
+function ns.ScoreItemExternal(char, itemLinkOrID, offHand)
+  if not (char and itemLinkOrID) then return nil end
+  for i = 1, #providerOrder do
+    local p = ns.ExternalProviders[providerOrder[i]]
+    if type(p) == "table" and type(p.scoreItem) == "function" then
+      local ok, score, how = pcall(p.scoreItem, char, itemLinkOrID, offHand)
+      if ok and type(score) == "number" then
+        return score, (type(how) == "string" and how ~= "") and how or "stats"
+      end
+    end
+  end
+  return nil
+end
+
+function ns.GetExternalSaleRate(itemID)
+  if not itemID then return nil end
+  for i = 1, #providerOrder do
+    local p = ns.ExternalProviders[providerOrder[i]]
+    if type(p) == "table" and type(p.getSaleRate) == "function" then
+      local ok, rate = pcall(p.getSaleRate, itemID)
+      if ok and type(rate) == "number" and rate == rate and rate >= 0 then
+        return rate
+      end
+    end
+  end
+  return nil
+end
+
+function ns.SearchAHExternal(itemID, itemName)
+  if not itemID then return false end
+  for i = 1, #providerOrder do
+    local p = ns.ExternalProviders[providerOrder[i]]
+    if type(p) == "table" and type(p.searchAH) == "function" then
+      local ok, handled = pcall(p.searchAH, itemID, itemName)
+      if ok and handled == true then
+        return true
+      end
+    end
+  end
+  return false
+end
+
+function ns.HasExternalAutoPricer()
+  for i = 1, #providerOrder do
+    local p = ns.ExternalProviders[providerOrder[i]]
+    if type(p) == "table" and p.ownsAutoPrice == true then
+      return true
+    end
+  end
+  return false
+end
+
+ComradeCraftAPI = ComradeCraftAPI or {}
+ComradeCraftAPI.RegisterExternalProvider = ns.RegisterExternalProvider
+ComradeCraftAPI.UnregisterExternalProvider = ns.UnregisterExternalProvider
+ComradeCraftAPI.RegisterProvider = ns.RegisterExternalProvider
+ComradeCraftAPI.UnregisterProvider = ns.UnregisterExternalProvider
+
 -- Localized profession display name for a skillLine (translates peers using another WoW client language).
 local PROF_SPELLS = {
   [164] = 2018, [165] = 2108, [171] = 2259, [182] = 2366, [185] = 2550, [186] = 2575,
@@ -1328,7 +1460,15 @@ end
 ns.On("GUILD_ROSTER_UPDATE", CleanSoon)
 ns.On("FRIENDLIST_UPDATE", CleanSoon)
 ns.On("GROUP_ROSTER_UPDATE", CleanSoon)
-ns.On("MAIL_INBOX_UPDATE", ns.InvalidateFullNameCache)
+local mailNameTimer = nil
+ns.On("MAIL_INBOX_UPDATE", function()
+  if not (C_Timer and C_Timer.NewTimer) then return ns.InvalidateFullNameCache() end
+  if mailNameTimer and mailNameTimer.Cancel then mailNameTimer:Cancel() end
+  mailNameTimer = C_Timer.NewTimer(0.25, function()
+    mailNameTimer = nil
+    ns.InvalidateFullNameCache()
+  end)
+end)
 
 -- Favorite characters / preferred crafters (float to top of sidebar, directory, and Upgrades ties).
 function ns.IsFavorite(key)
@@ -1404,6 +1544,7 @@ local commands = {}
 ns.commands = commands
 
 SLASH_COMRADECRAFT1 = "/comrade"
+SLASH_COMRADECRAFT2 = "/cc"
 SlashCmdList.COMRADECRAFT = function(msg)
   local cmd, rest = (msg or ""):match("^%s*(%S*)%s*(.-)%s*$")
   cmd = cmd:lower()
@@ -1419,7 +1560,7 @@ SlashCmdList.COMRADECRAFT = function(msg)
       error(err, 0)
     end
   else
-    Print(ns.L["commands: /comrade (window) | share [off] | list [off] | directory [text] | add NAME | remove NAME | peers | sync | guildping [off] | shop [profession] | tracker [reset] | mail NAME | scan | needs | stats | api | audit | log clear"])
+    Print(ns.L["commands: /comrade (window) | share [off] | list [off] | directory [text] | add NAME | remove NAME | peers | sync | guildping [off] | autoprice [on|off] | shop [profession] | tracker [reset] | mail NAME | scan | needs | stats | api | audit | log clear"])
   end
 end
 

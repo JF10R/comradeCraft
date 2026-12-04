@@ -158,7 +158,7 @@ function AH.ReferencePrice(itemID)
 end
 
 function AH.ObserveListing(itemID, unitPrice)
-  if not (itemID and itemID > 0 and unitPrice and unitPrice > 0) then return end
+  if not (itemID and itemID > 0 and unitPrice and unitPrice > 0) then return false end
   local ref = AH.ReferencePrice(itemID)
   RecordSeenPrice(itemID, unitPrice)
   if ref and ref > 0 then
@@ -167,11 +167,14 @@ function AH.ObserveListing(itemID, unitPrice)
       local prev = liveSeen[itemID]
       if not prev or unitPrice < prev.price then
         liveSeen[itemID] = { price = unitPrice, ref = ref, pct = pct }
+        return true
       end
     end
   end
+  return false
 end
 
+local panelItems = {} -- items on the panel rows: only their info/price updates trigger a redraw
 local drawPending, drawGen = false, 0
 local function ScheduleDraw()
   if not isOpen then return end
@@ -182,17 +185,14 @@ local function ScheduleDraw()
   if drawPending then return end
   drawPending = true
   local gen = drawGen
-  C_Timer.After(0.08, function()
+  C_Timer.After(0.25, function()
     if gen ~= drawGen then return end
     drawPending = false
     if isOpen then Draw() end
   end)
 end
 
--- Pure: group-needed materials & unlearned BoE BiS patterns spotted at >= 20% below market.
--- `patterns`: optional AH.BoEPatterns() result already built for this redraw.
-function AH.Bargains(patterns)
-  if not next(liveSeen) then return {} end
+local function BuildBargainWant(patterns)
   local want = {}
   if ns.GroupPlan then
     for _, row in ipairs(ns.GroupPlan()) do
@@ -205,6 +205,14 @@ function AH.Bargains(patterns)
   for _, p in ipairs(patterns or AH.BoEPatterns()) do
     if not want[p.item] then want[p.item] = { n = 1, forWho = p.forWho } end
   end
+  return want
+end
+
+-- Pure: group-needed materials & unlearned BoE BiS patterns spotted at >= 20% below market.
+-- `patterns`: optional AH.BoEPatterns() result already built for this redraw.
+function AH.Bargains(patterns, cachedWant)
+  if not next(liveSeen) then return {} end
+  local want = cachedWant or BuildBargainWant(patterns)
   local out = {}
   for itemID, info in pairs(liveSeen) do
     local w = want[itemID]
@@ -260,20 +268,27 @@ local function ScanBrowseResults(added)
       end
     end
   end
-  local changed = false
+  local needRedraw = false
   for id, price in pairs(bestByItem) do
-    AH.ObserveListing(id, price)
-    changed = true
+    local newBargain = AH.ObserveListing(id, price)
+    if newBargain or panelItems[id] then
+      needRedraw = true
+    end
   end
-  if changed then ScheduleDraw() end
+  if needRedraw then ScheduleDraw() end
 end
 
--- Searches `itemID` directly in the open Auction House (Blizzard Buy tab, Auctionator Shopping,
--- or legacy Classic AH).
+-- Searches `itemID` directly in the open Auction House (External AH Terminal provider first,
+-- Blizzard Buy tab, Auctionator Shopping when already open, or legacy Classic AH).
 function AH.SearchItem(itemID)
   if not (isOpen and itemID) then return false end
+  if ns.YieldAutoPrice then ns.YieldAutoPrice(4.0) end
   local get = (C_Item and C_Item.GetItemInfo) or GetItemInfo
   local name = get and get(itemID)
+  -- 0. External AH Terminal provider (registered companion AH tab — stays in-tab, 0ms, zero Auctionator freeze).
+  if ns.SearchAHExternal and ns.SearchAHExternal(itemID, name) then
+    return true
+  end
   if not name then
     if C_Item and C_Item.RequestLoadItemDataByID then pcall(C_Item.RequestLoadItemDataByID, itemID) end
     return false
@@ -291,8 +306,10 @@ function AH.SearchItem(itemID)
     end
     return true
   end
-  -- 2. Otherwise, if Auctionator is loaded (e.g. on Auctionator's Shopping tab), run an exact search.
-  if Auctionator and Auctionator.API and Auctionator.API.v1 and Auctionator.API.v1.MultiSearchExact then
+  -- 2. Only delegate to Auctionator if the player is ALREADY viewing Auctionator's Shopping tab
+  --    (calling MultiSearchExact cold from another tab forces a tab switch + synchronous DB unpack hang).
+  local atrShopShown = type(AuctionatorShoppingFrame) == "table" and AuctionatorShoppingFrame.IsShown and AuctionatorShoppingFrame:IsShown()
+  if atrShopShown and Auctionator and Auctionator.API and Auctionator.API.v1 and Auctionator.API.v1.MultiSearchExact then
     local clean = name:gsub('[;^"]', "")
     local ok = pcall(Auctionator.API.v1.MultiSearchExact, "ComradeCraft", { clean })
     if ok then return true end
@@ -506,11 +523,53 @@ local function CreatePanel()
     GameTooltip:Show()
   end)
   panel.priceBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  panel.autoBtn = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+  panel.autoBtn:SetSize(PANEL_W - 20, 20)
+  panel.autoBtn:SetScript("OnClick", function()
+    if ns.SetAutoPriceEnabled then ns.SetAutoPriceEnabled(not ns.AutoPriceEnabled()) end
+  end)
+  panel.autoBtn:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:AddLine(L["Automatically checks unpriced/stale AH items while the Auction House is open (yields when you click or search)."], 1, 1, 1, true)
+    GameTooltip:Show()
+  end)
+  panel.autoBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  panel.autoStatus = panel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  panel.autoStatus:SetWidth(PANEL_W - 20)
+  panel.autoStatus:SetJustifyH("LEFT")
   rows = {}
 end
 
-local panelItems = {} -- items on the panel rows: only their info loads trigger a redraw
 local patIds -- PatternIds() cache: bag/browse redraws reuse it, AH.UpdatePanel (Core refresh) drops it
+function AH.BoEPatternIDs()
+  patIds = patIds or PatternIds()
+  return patIds
+end
+local pinnedMats, cachedPatterns, cachedBargainWant -- pinned row order & group-want cache while AH stays open
+
+local function RepricePinnedMats(list)
+  local total = 0
+  for _, e in ipairs(list) do
+    local unit = ns.PriceSource and ns.PriceSource(e.item)
+    if unit and unit > 0 then
+      e.unit = unit
+      e.cost = unit * e.n
+      total = total + e.cost
+    else
+      e.unit, e.cost = nil, nil
+    end
+  end
+  return list, total
+end
+
+local function RepricePinnedPatterns(list)
+  for _, p in ipairs(list) do
+    local unit = ns.PriceSource and ns.PriceSource(p.item)
+    p.cost = (unit and unit > 0) and unit or nil
+  end
+  return list
+end
+
 function Draw()
   drawPending, drawGen = false, drawGen + 1
   if dismissed or not isOpen or (ns.PanelEnabled and not ns.PanelEnabled("ah")) then
@@ -519,10 +578,23 @@ function Draw()
   end
   if not panel then CreatePanel() end
   if not panel then return end
-  local items, total = AH.Items()
+  local items, total
+  if pinnedMats then
+    items, total = RepricePinnedMats(pinnedMats)
+  else
+    items, total = AH.Items()
+    pinnedMats = items
+  end
   patIds = patIds or PatternIds()
-  local patterns = AH.BoEPatterns(patIds)
-  local bargains = AH.Bargains(patterns)
+  local patterns
+  if cachedPatterns then
+    patterns = RepricePinnedPatterns(cachedPatterns)
+  else
+    patterns = AH.BoEPatterns(patIds)
+    cachedPatterns = patterns
+  end
+  cachedBargainWant = cachedBargainWant or BuildBargainWant(patterns)
+  local bargains = AH.Bargains(patterns, cachedBargainWant)
   if #items == 0 and #patterns == 0 and #bargains == 0 then panel:Hide() return end
   if activeTab == "bargains" and #bargains == 0 then activeTab = #items > 0 and "mats" or "patterns"
   elseif activeTab == "patterns" and #patterns == 0 then activeTab = #items > 0 and "mats" or "bargains"
@@ -601,12 +673,38 @@ function Draw()
   else
     pb:Hide()
   end
+  if panel.autoBtn and C_AuctionHouse and C_AuctionHouse.SendSearchQuery and not ns.IsNeutralAH() then
+    local on = ns.AutoPriceEnabled and ns.AutoPriceEnabled() or false
+    local done, tot = 0, 0
+    if ns.AutoPriceStatus then done, tot = ns.AutoPriceStatus() end
+    panel.autoBtn:ClearAllPoints()
+    panel.autoBtn:SetPoint("TOPLEFT", 10, y - 24)
+    panel.autoBtn:SetText(on and L["Auto-price: ON"] or L["Auto-price: OFF"])
+    panel.autoBtn:Show()
+    y = y - 24
+    if on and tot > 0 then
+      panel.autoStatus:ClearAllPoints()
+      panel.autoStatus:SetPoint("TOPLEFT", 10, y - 4)
+      panel.autoStatus:SetText(L["Background price check: %d/%d"]:format(done, tot))
+      panel.autoStatus:Show()
+      y = y - 16
+    else
+      panel.autoStatus:Hide()
+    end
+  else
+    if panel.autoBtn then panel.autoBtn:Hide() end
+    if panel.autoStatus then panel.autoStatus:Hide() end
+  end
   panel:SetHeight(-y + 30)
   panel:Show()
 end
 
+function AH.NotifyAutoPrice()
+  if isOpen then ScheduleDraw() end
+end
+
 function AH.UpdatePanel()
-  patIds = nil
+  patIds, pinnedMats, cachedPatterns, cachedBargainWant = nil, nil, nil, nil
   Draw()
 end
 
@@ -614,7 +712,8 @@ ns.On("AUCTION_HOUSE_SHOW", function()
   isOpen, dismissed, recorded = true, false, {}
   PruneSeen()
   CreatePanel()
-  AH.UpdatePanel()
+  pinnedMats, cachedPatterns, cachedBargainWant = nil, nil, nil
+  Draw()
   if not panel and C_Timer and C_Timer.After then
     C_Timer.After(0.1, function()
       if isOpen and not panel then Draw() end
@@ -624,6 +723,7 @@ end)
 ns.On("AUCTION_HOUSE_CLOSED", function()
   isOpen, drawPending, drawGen, browseCursor = false, false, drawGen + 1, 0
   liveSeen, priceTried, priceStepping, recorded, patIds = {}, {}, false, {}, nil
+  pinnedMats, cachedPatterns, cachedBargainWant = nil, nil, nil
   if panel then panel:Hide() end
 end)
 ns.On("COMMODITY_SEARCH_RESULTS_UPDATED", OnSearchResult)
@@ -636,7 +736,12 @@ ns.On("AUCTION_HOUSE_BROWSE_RESULTS_ADDED", ScanBrowseResults)
 ns.On("AUCTION_ITEM_LIST_UPDATE", function()
   if not (C_AuctionHouse and C_AuctionHouse.GetBrowseResults) then ScanBrowseResults() end
 end)
-ns.On("BAG_UPDATE_DELAYED", function() if isOpen then ScheduleDraw() end end)
+ns.On("BAG_UPDATE_DELAYED", function()
+  if isOpen then
+    pinnedMats, cachedBargainWant = nil, nil
+    ScheduleDraw()
+  end
+end)
 local infoRefreshPending = false
 ns.On("GET_ITEM_INFO_RECEIVED", function(itemID)
   if not isOpen or infoRefreshPending or not panelItems[itemID] then return end

@@ -710,6 +710,9 @@ local function GoldDetail(e)
     local name = ItemInfo(s.item) or ("#" .. s.item)
     parts[#parts + 1] = (s.known and L["craft the %s yourself"] or L["craft the %s yourself (recipe to learn)"]):format(name)
   end
+  if e.optimalBatch and e.optimalBatch > 0 then
+    parts[#parts + 1] = L["optimal batch q*=%d"]:format(e.optimalBatch)
+  end
   return table.concat(parts, " - ")
 end
 
@@ -720,6 +723,14 @@ function U.RenderGold(key, c, filter, y)
   if not ns.PriceSource then
     local _, h = Label(0, y, "|cff9d9d9d" .. L["No auction prices yet: scan the auction house or install TSM or Auctionator."] .. "|r")
     y = y - h - 6
+  elseif ns.Solver and ns.Solver.EvaluateCooldownPortfolio then
+    local pf = ns.Solver.EvaluateCooldownPortfolio({ skipAltPayback = true })
+    if pf and (pf.readyCount > 0 or pf.soon2hCount > 0 or pf.totalDailyCoupon > 0) then
+      local _, ch = Label(0, y, "|cff40ff80" .. L["Cooldown portfolio: %d ready (%s), %d within 2h, ~%s/day total"]:format(
+        pf.readyCount, ns.Money(math.floor(pf.readyValueCopper + 0.5)),
+        pf.soon2hCount, ns.Money(math.floor(pf.totalDailyCoupon + 0.5))) .. "|r")
+      y = y - ch - 6
+    end
   end
   local shown = 0
   local function Row(e, line1, line2, waypoint, buttons)

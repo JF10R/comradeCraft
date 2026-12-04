@@ -701,7 +701,12 @@ end
 -- any recipe the addon saw on a long cooldown on one of your characters (Alerts.ScanCooldowns).
 ns.COOLDOWN_RECIPES = { [11479] = true, [11480] = true, [17187] = true, [17559] = true, [17560] = true,
   [17561] = true, [17562] = true, [17563] = true, [17564] = true, [17565] = true, [17566] = true,
-  [25146] = true, [18560] = true, [1317279] = true } -- 1317279 Legionite: category 310, 47 h
+  [25146] = true, [18560] = true, [19566] = true, [1317279] = true } -- 19566 Salt Shaker (71h item use), 1317279 Legionite (47h)
+-- Item-use profession cooldowns not present in RecipeCooldowns (e.g. Salt Shaker itemID 15846 -> spell 19566, 71h).
+ns.ITEM_COOLDOWNS = {
+  [15846] = { item = 15846, spell = 19566, length = 255600, line = 165, reqSkill = 250, label = "Salt Shaker" },
+}
+ns.ITEM_COOLDOWN_BY_SPELL = { [19566] = 15846 }
 ns.MIN_COOLDOWN = 600 -- from 10 min on (Elemental Fire), a recipe cannot be ground; Campfire (5 min) can
 local cooldownMemo
 function ns.IsCooldownRecipe(spell)
@@ -726,8 +731,13 @@ function ns.RecipeBuyPrice(spell)
   local lib = LibStub and LibStub("LibProfessionDB-1.0", true)
   local item = lib and lib.GetRecipeItem and lib:GetRecipeItem(spell)
   local v = item and ns.ForeverDB and ns.ForeverDB.Vendor and ns.ForeverDB.Vendor(item)
-  if v and v.cost and v.cost > 0 then return v.cost, true end
   local p = item and ns.ItemPrices and ns.ItemPrices[item]
+  local npcCost = (v and v.cost and v.cost > 0 and v.cost) or (p and p[2] and p[2] > 0 and p[2]) or nil
+  if item and ((v and v.limited) or (ns.LIMITED_VENDOR_SCROLLS and ns.LIMITED_VENDOR_SCROLLS[item])) then
+    local ahP = ns.AuctionRecipePrice and ns.AuctionRecipePrice(spell)
+    if ahP and npcCost and ahP > npcCost * 2 then return ahP, false end
+  end
+  if v and v.cost and v.cost > 0 then return v.cost, true end
   if p and p[2] and p[2] > 0 then return p[2], false end
   return nil
 end

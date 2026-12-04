@@ -9,17 +9,32 @@ ns.ForeverDB = FDB
 
 local MAX_BOUNDS, MAX_DROPS, MAX_VENDORS, MAX_CUSTOM, MAX_DE = 60, 40, 40, 40, 30
 local MAX_STATION_SPOTS, MAX_NPCS = 60, 80
+local MAX_PRICE_SKETCH = 150
 local MAX_SKILL = 450 -- highest valid yellow/grey skill bound
 local PEER_COOLDOWN = 300 -- seconds between P2P ForeverDB syncs to the same peer
+local PARTY_COOLDOWN = 300 -- 5m cooldown between PARTY/INSTANCE_CHAT quorum gossip broadcasts
 local MAX_STORES, STORE_TTL = 200, 60 * 86400 -- peer stores kept (least recently seen dropped first)
 local QUORUM = 2          -- distinct senders that must agree before a peer recipe or bound is used
+local PRICE_QUORUM = 3    -- distinct senders required for trimmed-median P2P price/velocity sketch
+local SKETCH_LOCAL_TTL = 6 * 3600  -- only export local AH scans fresher than 6h
+local SKETCH_PEER_TTL = 24 * 3600  -- peer sketch consensus expires after 24h
 local PEER_KILLS = 100    -- most kills one peer adds to a drop rate
-local lastSentPeer, guildSent = {}, false
+local lastSentPeer, lastSentParty, guildSent = {}, 0, false
+
+function FDB.PartySyncOn()
+  return not (ComradeCraftDB and ComradeCraftDB.settings and ComradeCraftDB.settings.partySync == false)
+end
+
+function FDB.SetPartySync(on)
+  ComradeCraftDB.settings = ComradeCraftDB.settings or {}
+  ComradeCraftDB.settings.partySync = on and true or false
+end
 
 local function DB()
   ComradeCraftDB.foreverDrops = ComradeCraftDB.foreverDrops or {}
   ComradeCraftDB.foreverVendors = ComradeCraftDB.foreverVendors or {}
   ComradeCraftDB.foreverPeers = ComradeCraftDB.foreverPeers or {}
+  ComradeCraftDB.foreverPriceSketch = ComradeCraftDB.foreverPriceSketch or {}
   ComradeCraftDB.recipeBounds = ComradeCraftDB.recipeBounds or {}
   ComradeCraftDB.customRecipes = ComradeCraftDB.customRecipes or {}
   return ComradeCraftDB
@@ -100,16 +115,20 @@ function FDB.ObserveMerchant()
       local isRec = FDB.RecipeSpellForItem(itemID)
         or (ns.Loot and ns.Loot.RankBookInfo and ns.Loot.RankBookInfo(itemID))
       if isRec then
-        local price -- Forever has C_MerchantFrame only; GetMerchantItemInfo on older clients
+        local price, avail -- Forever has C_MerchantFrame only; GetMerchantItemInfo on older clients
         if C_MerchantFrame and C_MerchantFrame.GetItemInfo then
           local info = C_MerchantFrame.GetItemInfo(i)
           price = info and info.price
+          avail = info and info.numAvailable
         elseif GetMerchantItemInfo then
-          price = select(3, GetMerchantItemInfo(i))
+          local _, _, p, _, av = GetMerchantItemInfo(i)
+          price, avail = p, av
         end
+        local avNum = tonumber(Safe(avail))
         db.foreverVendors[itemID] = {
           npc = npcID, name = npcName, map = map, x = x, y = y,
           cost = tonumber(Safe(price)) or 0, t = time(), fac = UnitFactionLetter("npc"),
+          limited = (avNum ~= nil and avNum >= 0) and true or nil,
         }
         changed = true
       end
@@ -289,8 +308,62 @@ local function Pos(v)
   return type(v) == "number" and v > 0 and v or nil
 end
 
+local reagentSet
+local function IsCraftReagent(itemID)
+  if not reagentSet and ns.Recipes then
+    reagentSet = {}
+    for _, r in pairs(ns.Recipes) do
+      if type(r) == "table" then
+        if type(r[5]) == "number" and r[5] > 0 then reagentSet[r[5]] = true end
+        local reag = r[7]
+        if type(reag) == "table" then
+          for i = 1, #reag, 2 do
+            if type(reag[i]) == "number" and reag[i] > 0 then reagentSet[reag[i]] = true end
+          end
+        end
+      end
+    end
+  end
+  return reagentSet and reagentSet[itemID] or false
+end
+
+-- Compact Top-150 crafting reagent price + Demand.lua loRate sketch: { [itemID] = { unitPrice, loRateX10 } }.
+function FDB.BuildPriceSketch(nowOverride)
+  local db = ComradeCraftDB
+  if not (db and type(db.ahPrices) == "table") then return nil, 0 end
+  local now = tonumber(nowOverride) or time()
+  local lots = type(db.ahLots) == "table" and db.ahLots or {}
+  local cand = {}
+  for id, e in pairs(db.ahPrices) do
+    if type(id) == "number" and id > 0 and type(e) == "table"
+      and type(e.price) == "number" and e.price >= 1 and e.price <= 1e9
+      and type(e.t) == "number" and (now - e.t) <= SKETCH_LOCAL_TTL then
+      local le = lots[id]
+      local loR = (type(le) == "table" and (le.n or 0) >= 1 and (le.loRate or le.rate)) or 0
+      if type(loR) ~= "number" or loR < 0 then loR = 0 end
+      local r10 = math.min(1000000, math.floor(loR * 10 + 0.5))
+      cand[#cand + 1] = { id = id, p = math.floor(e.price), r10 = r10, t = e.t, reag = IsCraftReagent(id) and 1 or 0 }
+    end
+  end
+  if #cand == 0 then return nil, 0 end
+  table.sort(cand, function(a, b)
+    if a.reag ~= b.reag then return a.reag > b.reag end
+    if a.t ~= b.t then return a.t > b.t end
+    return a.id < b.id
+  end)
+  local out, n = {}, 0
+  for i = 1, math.min(#cand, MAX_PRICE_SKETCH) do
+    local c = cand[i]
+    out[c.id] = { c.p, c.r10 }
+    n = n + 1
+  end
+  return out, n
+end
+
 -- Compact validated payload for P2P ForeverDB sync (`t = "F"`).
-function FDB.Payload()
+-- When `includeQuorum` is true (2-hop gossip on GUILD/PARTY/INSTANCE_CHAT), also relays
+-- quorum-verified (`QUORUM >= 2` witnesses) recipe bounds (`qb`) and custom recipes (`qcr`).
+function FDB.Payload(includeQuorum)
   local db = DB()
   local b, d, v, cr, de = {}, {}, {}, {}, {}
   local nb, nd, nv, ncr, nde = 0, 0, 0, 0, 0
@@ -351,11 +424,35 @@ function FDB.Payload()
       nnp = nnp + 1
     end
   end
-  if nb == 0 and nd == 0 and nv == 0 and ncr == 0 and nde == 0 and nst == 0 and nnp == 0 then return nil end
+  -- 2-hop witnessed quorum-verified facts (QUORUM >= 2 distinct witnesses).
+  local qb, nqb, qcr, nqcr = {}, 0, {}, 0
+  if includeQuorum then
+    for spell, rec in pairs(db.recipeBounds or {}) do
+      if nqb < MAX_BOUNDS and not b[spell] and type(rec) == "table" and rec.quorum and ns.BoundIsCurrent(rec) then
+        local yv, gv = Pos(rec.y) or Pos(rec[1]), Pos(rec.g) or Pos(rec[2])
+        if (yv or gv) and Pos(rec.b) then
+          qb[spell] = { yv or 0, gv or 0, rec.b }
+          nqb = nqb + 1
+        end
+      end
+    end
+    for spell, r in pairs(db.customRecipes or {}) do
+      if nqcr < MAX_CUSTOM and not cr[spell] and type(r) == "table" and r.quorum and r[1] and type(r[7]) == "table"
+        and #r[7] >= 2 and #r[7] <= 16 then
+        qcr[spell] = { r[1], r[2] or 1, r[3] or 1, r[4] or 1, r[5] or 0, r[6] or 1, r[7] }
+        nqcr = nqcr + 1
+      end
+    end
+  end
+  local ps, nps = FDB.BuildPriceSketch()
+  if nb == 0 and nd == 0 and nv == 0 and ncr == 0 and nde == 0 and nst == 0 and nnp == 0
+    and nqb == 0 and nqcr == 0 and nps == 0 then return nil end
   return { t = "F", v = ns.Sync and ns.Sync.PROTO or 1, id = db.accountId,
     b = nb > 0 and b or nil, d = nd > 0 and d or nil, ve = nv > 0 and v or nil,
     cr = ncr > 0 and cr or nil, de = nde > 0 and de or nil, dv = nde > 0 and ns.DE_KEY_VERSION or nil,
-    st = nst > 0 and st or nil, np = nnp > 0 and np or nil }
+    st = nst > 0 and st or nil, np = nnp > 0 and np or nil,
+    qb = nqb > 0 and qb or nil, qcr = nqcr > 0 and qcr or nil,
+    ps = nps > 0 and ps or nil }
 end
 
 -- Newest build a peer bound may claim: ours or our data's, plus slack for a patch rollout.
@@ -410,13 +507,60 @@ function FDB.MarkLegacy()
   db.consensusV = 2
 end
 
--- Rebuilds the peer-learned rows of customRecipes and recipeBounds from the stores: a value is
--- used only once QUORUM distinct senders agree. Own observations are never touched.
+-- Trimmed interquartile median requiring >= PRICE_QUORUM (3) distinct senders,
+-- so 1-2 Sybil spoofers move the merged median by 0c.
+local function TrimmedMedian(vals)
+  local n = #vals
+  if n < PRICE_QUORUM then return nil end
+  table.sort(vals)
+  local trim = math.floor(n / 4)
+  local lo, hi = 1 + trim, n - trim
+  local m = hi - lo + 1
+  if m <= 0 then lo, hi, m = 1, n, n end
+  local mid = lo + math.floor((m - 1) / 2)
+  if m % 2 == 1 then
+    return math.floor(vals[mid] + 0.5)
+  else
+    return math.floor((vals[mid] + vals[mid + 1]) / 2 + 0.5)
+  end
+end
+
+function FDB.SketchPrice(itemID, nowOverride)
+  local e = ComradeCraftDB and ComradeCraftDB.foreverPriceSketch and ComradeCraftDB.foreverPriceSketch[itemID]
+  if type(e) ~= "table" or not (e.p and e.p > 0) then return nil end
+  local now = tonumber(nowOverride) or time()
+  if (now - (e.t or 0)) > SKETCH_PEER_TTL then return nil end
+  return e.p, e.n
+end
+
+function FDB.SketchRate(itemID, nowOverride)
+  local e = ComradeCraftDB and ComradeCraftDB.foreverPriceSketch and ComradeCraftDB.foreverPriceSketch[itemID]
+  if type(e) ~= "table" or not (e.r and e.r > 0) then return nil end
+  local now = tonumber(nowOverride) or time()
+  if (now - (e.t or 0)) > SKETCH_PEER_TTL then return nil end
+  return e.r, e.n
+end
+
+function FDB.HasPriceSketch(nowOverride)
+  local sk = ComradeCraftDB and ComradeCraftDB.foreverPriceSketch
+  if type(sk) ~= "table" then return false end
+  local now = tonumber(nowOverride) or time()
+  for _, e in pairs(sk) do
+    if type(e) == "table" and e.p and e.p > 0 and (now - (e.t or 0)) <= SKETCH_PEER_TTL then return true end
+  end
+  return false
+end
+
+-- Rebuilds the peer-learned rows of customRecipes, recipeBounds, and foreverPriceSketch from the stores:
+-- recipes/bounds require QUORUM (2) distinct senders; price/velocity sketches require PRICE_QUORUM (3)
+-- distinct senders via trimmed interquartile median. Own observations are never touched.
 function FDB.ApplyConsensus()
   local db = DB()
   FDB.MarkLegacy() -- a sync may arrive before PLAYER_LOGIN
   FDB.Prune() -- expired stores must not vote, including on updates from known players
+  local now = time()
   local crVotes, yVotes, gVotes, recipesChanged = {}, {}, {}, false
+  local psPrices, psRates, psSeen, seenSenders = {}, {}, {}, {}
   local function Vote(t, spell, v, x)
     t[spell] = t[spell] or {}
     local e = t[spell][v] or { n = 0, x = x }
@@ -431,6 +575,20 @@ function FDB.ApplyConsensus()
         if Pos(b.y) then Vote(yVotes, spell, b.y, b.b) end
         if Pos(b.g) then Vote(gVotes, spell, b.g, b.b) end
       end
+      if type(p.ps) == "table" and not seenSenders[p.from] and (now - (p.seen or 0)) <= SKETCH_PEER_TTL then
+        seenSenders[p.from] = true
+        for itemID, entry in pairs(p.ps) do
+          if type(entry) == "table" and type(entry.p) == "number" and entry.p >= 1 then
+            psPrices[itemID] = psPrices[itemID] or {}
+            psPrices[itemID][#psPrices[itemID] + 1] = entry.p
+            if type(entry.r10) == "number" and entry.r10 > 0 then
+              psRates[itemID] = psRates[itemID] or {}
+              psRates[itemID][#psRates[itemID] + 1] = entry.r10
+            end
+            if (p.seen or 0) > (psSeen[itemID] or 0) then psSeen[itemID] = p.seen or now end
+          end
+        end
+      end
     end
   end
   -- Custom recipes: drop peer rows that lost agreement, add the agreed ones.
@@ -444,7 +602,7 @@ function FDB.ApplyConsensus()
   for spell, votes in pairs(crVotes) do
     local _, src = Winner(votes)
     if src and not db.customRecipes[spell] and not (ns.Recipes and ns.Recipes[spell]) then
-      local row = { src[1], src[2], src[3], src[4], src[5], src[6], src[7], peer = true } -- not re-shared
+      local row = { src[1], src[2], src[3], src[4], src[5], src[6], src[7], peer = true, quorum = true }
       db.customRecipes[spell] = row
       if ns.Recipes then ns.Recipes[spell], recipesChanged = row, true end
     end
@@ -454,6 +612,7 @@ function FDB.ApplyConsensus()
     if type(b) == "table" then
       if (b.peer or b.py) and not b.legacyY then b.y, b[1], b.py = nil, nil, nil end
       if (b.peer or b.pg) and not b.legacyG then b.g, b[2], b.pg = nil, nil, nil end
+      b.quorum = nil
       if not (Pos(b.y) or Pos(b[1]) or Pos(b.g) or Pos(b[2])) then db.recipeBounds[spell] = nil end
     end
   end
@@ -467,14 +626,29 @@ function FDB.ApplyConsensus()
       local loc = db.recipeBounds[spell]
       if loc and not ns.BoundIsCurrent(loc) then loc = nil end -- an outdated local bound gives way
       if not loc then
-        db.recipeBounds[spell] = { y = py, g = pg, b = math.max(by or 0, bg or 0), peer = true }
+        db.recipeBounds[spell] = { y = py, g = pg, b = math.max(by or 0, bg or 0), peer = true, quorum = true }
       else
         local ly, lg = Pos(loc.y) or Pos(loc[1]), Pos(loc.g) or Pos(loc[2])
-        if not ly and py and (not lg or py <= lg) then loc.y, loc.py = py, true end
-        if not lg and pg and (not ly or pg >= ly) then loc.g, loc.pg = pg, true end
+        if not ly and py and (not lg or py <= lg) then loc.y, loc.py, loc.quorum = py, true, true end
+        if not lg and pg and (not ly or pg >= ly) then loc.g, loc.pg, loc.quorum = pg, true, true end
       end
     end
   end
+  -- Compact P2P price/velocity sketch consensus (trimmed interquartile median, >= 3 distinct senders).
+  local sketch = {}
+  local hadSketch = next(db.foreverPriceSketch) ~= nil
+  for itemID, vals in pairs(psPrices) do
+    local medP = TrimmedMedian(vals)
+    if medP and medP >= 1 then
+      local rVals = psRates[itemID]
+      local medR10 = rVals and TrimmedMedian(rVals) or nil
+      sketch[itemID] = { p = medP, r = medR10 and (medR10 / 10) or nil, n = #vals, t = psSeen[itemID] or now }
+    end
+  end
+  db.foreverPriceSketch = sketch
+  local hasSketchNow = next(sketch) ~= nil
+  if ns.ClearPriceMemo then ns.ClearPriceMemo() end
+  if (hasSketchNow or hadSketch) and ns.DetectPriceSource then ns.DetectPriceSource() end
   if ns.LoadCustomRecipes then ns.LoadCustomRecipes() end
   if recipesChanged and ns.InvalidateProducers then ns.InvalidateProducers() end
   if ns.ApplyRecipeBounds then ns.ApplyRecipeBounds() end
@@ -498,50 +672,58 @@ function FDB.OnRemote(peerID, msg, sender)
   for id, p in pairs(db.foreverPeers) do
     if sender and id ~= peerID and type(p) == "table" and p.from == sender then db.foreverPeers[id] = nil end
   end
-  local store = { bounds = {}, drops = {}, vendors = {}, de = {}, cr = {}, seen = time(), from = sender }
+  local store = { bounds = {}, drops = {}, vendors = {}, de = {}, cr = {}, ps = {}, seen = time(), from = sender }
   local added = 0
-  -- 0. Custom WoW Forever recipes (used once QUORUM senders agree, see ApplyConsensus).
+  -- 0. Custom WoW Forever recipes (own `cr` + 2-hop quorum-witnessed `qcr`; used once QUORUM senders agree).
   local ncr = 0
-  for spell, x in pairs(type(msg.cr) == "table" and msg.cr or {}) do
-    spell = Num(spell, 1, 2 ^ 24)
-    if spell and type(x) == "table" and ncr < MAX_CUSTOM then
-      local line = Num(x[1], 1, 2 ^ 24)
-      local yv = Num(x[2], 1, MAX_SKILL)
-      local gv = Num(x[3], yv or 1, MAX_SKILL)
-      local gain = Num(x[4], 1, 10) or 1
-      local outItem = Num(x[5], 0, 2 ^ 24) or 0
-      local yield = Num(x[6], 1, 100) or 1
-      local rawR = type(x[7]) == "table" and x[7] or nil
-      if line and yv and gv and rawR and #rawR >= 2 and #rawR <= 16 and (#rawR % 2 == 0) then
-        local reag, okR = {}, true
-        for i = 1, #rawR, 2 do
-          local rid, rq = Num(rawR[i], 1, 2 ^ 24), Num(rawR[i + 1], 1, 1000)
-          if not (rid and rq) then okR = false break end
-          reag[#reag + 1] = rid
-          reag[#reag + 1] = rq
+  local function ParseCustomMap(tbl)
+    for spell, x in pairs(type(tbl) == "table" and tbl or {}) do
+      spell = Num(spell, 1, 2 ^ 24)
+      if spell and not store.cr[spell] and type(x) == "table" and ncr < MAX_CUSTOM then
+        local line = Num(x[1], 1, 2 ^ 24)
+        local yv = Num(x[2], 1, MAX_SKILL)
+        local gv = Num(x[3], yv or 1, MAX_SKILL)
+        local gain = Num(x[4], 1, 10) or 1
+        local outItem = Num(x[5], 0, 2 ^ 24) or 0
+        local yield = Num(x[6], 1, 100) or 1
+        local rawR = type(x[7]) == "table" and x[7] or nil
+        if line and yv and gv and rawR and #rawR >= 2 and #rawR <= 16 and (#rawR % 2 == 0) then
+          local reag, okR = {}, true
+          for i = 1, #rawR, 2 do
+            local rid, rq = Num(rawR[i], 1, 2 ^ 24), Num(rawR[i + 1], 1, 1000)
+            if not (rid and rq) then okR = false break end
+            reag[#reag + 1] = rid
+            reag[#reag + 1] = rq
+          end
+          if okR and #reag >= 2 then
+            store.cr[spell] = { line, yv, gv, gain, outItem, yield, reag }
+            ncr = ncr + 1
+            added = added + 1
+          end
         end
-        if okR and #reag >= 2 then
-          store.cr[spell] = { line, yv, gv, gain, outItem, yield, reag }
-          ncr = ncr + 1
+      end
+    end
+  end
+  ParseCustomMap(msg.cr)
+  ParseCustomMap(msg.qcr)
+  -- 1. Verified Forever skill bounds (own `b` + 2-hop quorum-witnessed `qb`; used once QUORUM senders agree).
+  local nb = 0
+  local function ParseBoundsMap(tbl)
+    for spell, x in pairs(type(tbl) == "table" and tbl or {}) do
+      spell = Num(spell, 1, 2 ^ 24)
+      if spell and not store.bounds[spell] and ((ns.Recipes and ns.Recipes[spell]) or store.cr[spell]) and type(x) == "table" and nb < MAX_BOUNDS then
+        local yv, gv = Num(x[1], 0, MAX_SKILL), Num(x[2], 0, MAX_SKILL) -- 0 = half not observed
+        local bv = Num(x[3], 1, MaxBuild()) -- a far-future build would never go stale
+        if bv and yv and gv and (yv > 0 or gv > 0) and not (gv > 0 and yv > gv) then
+          store.bounds[spell] = { y = yv > 0 and yv or nil, g = gv > 0 and gv or nil, b = bv }
+          nb = nb + 1
           added = added + 1
         end
       end
     end
   end
-  -- 1. Verified Forever skill bounds (used once QUORUM senders agree, see ApplyConsensus).
-  local nb = 0
-  for spell, x in pairs(type(msg.b) == "table" and msg.b or {}) do
-    spell = Num(spell, 1, 2 ^ 24)
-    if spell and ((ns.Recipes and ns.Recipes[spell]) or store.cr[spell]) and type(x) == "table" and nb < MAX_BOUNDS then
-      local yv, gv = Num(x[1], 0, MAX_SKILL), Num(x[2], 0, MAX_SKILL) -- 0 = half not observed
-      local bv = Num(x[3], 1, MaxBuild()) -- a far-future build would never go stale
-      if bv and yv and gv and (yv > 0 or gv > 0) and not (gv > 0 and yv > gv) then
-        store.bounds[spell] = { y = yv > 0 and yv or nil, g = gv > 0 and gv or nil, b = bv }
-        nb = nb + 1
-        added = added + 1
-      end
-    end
-  end
+  ParseBoundsMap(msg.b)
+  ParseBoundsMap(msg.qb)
   -- 2. Observed Forever mob/rare drops.
   local nd = 0
   for itemID, x in pairs(type(msg.d) == "table" and msg.d or {}) do
@@ -632,6 +814,20 @@ function FDB.OnRemote(peerID, msg, sender)
       added = added + 1
     end
   end
+  -- 6. Compact Top-150 crafting reagent price + Demand.lua loRate sketch ({ [itemID] = { unitPrice, loRateX10 } }).
+  local nps = 0
+  for itemID, x in pairs(type(msg.ps) == "table" and msg.ps or {}) do
+    itemID = Num(itemID, 1, 2 ^ 24)
+    if itemID and type(x) == "table" and nps < MAX_PRICE_SKETCH then
+      local up = Num(x[1], 1, 1e9)
+      local r10 = Num(x[2], 0, 1000000) or 0
+      if up then
+        store.ps[itemID] = { p = up, r10 = r10 }
+        nps = nps + 1
+        added = added + 1
+      end
+    end
+  end
   db.foreverPeers[peerID] = store
   FDB.ApplyConsensus()
   if ns.InvalidateDECache then ns.InvalidateDECache() end
@@ -639,12 +835,13 @@ function FDB.OnRemote(peerID, msg, sender)
   return added > 0
 end
 
--- Sends local Forever observations to one peer (cooldown-gated) or to GUILD once per session.
+-- Sends local Forever observations to one peer (cooldown-gated), to GUILD once per session,
+-- or to PARTY/INSTANCE_CHAT (5m cooldown, gated by settings.partySync).
 function FDB.SendToPeer(peerID, targetName)
   if not (ns.Sync and peerID and targetName) then return end
   local now = time()
   if now - (lastSentPeer[peerID] or 0) < PEER_COOLDOWN then return end
-  local payload = FDB.Payload()
+  local payload = FDB.Payload(true)
   if not payload then return end
   lastSentPeer[peerID] = now
   ns.Sync.Send(payload, "WHISPER", targetName)
@@ -654,17 +851,36 @@ end
 function FDB.BroadcastGuild()
   if guildSent or not (ns.Sync and IsInGuild and IsInGuild()) then return end
   if ComradeCraftDB and ComradeCraftDB.settings and ComradeCraftDB.settings.guildPing == false then return end
-  local payload = FDB.Payload()
+  if not FDB.PartySyncOn() then return end
+  local payload = FDB.Payload(true)
   if not payload then return end
   guildSent = true
   ns.Sync.Send(payload, "GUILD")
   return true
 end
 
--- "Share now" (Manage group): guild once per session, each group member once per 5 min.
+function FDB.BroadcastParty(nowOverride)
+  if not (ns.Sync and FDB.PartySyncOn()) then return nil end
+  local now = tonumber(nowOverride) or time()
+  if (now - lastSentParty) < PARTY_COOLDOWN then return nil end
+  local chan
+  if IsInGroup and LE_PARTY_CATEGORY_INSTANCE and IsInGroup(LE_PARTY_CATEGORY_INSTANCE) then
+    chan = "INSTANCE_CHAT"
+  elseif IsInGroup and IsInGroup() then
+    chan = "PARTY"
+  end
+  if not chan then return nil end
+  local payload = FDB.Payload(true)
+  if not payload then return nil end
+  lastSentParty = now
+  ns.Sync.Send(payload, chan)
+  return true, chan
+end
+
+-- "Share now" (Manage group): guild once per session, party/instance once per 5 min, each group member once per 5 min.
 -- Returns how many messages went out, and says so when none did.
 function FDB.ShareNow()
-  local n = FDB.BroadcastGuild() and 1 or 0
+  local n = (FDB.BroadcastGuild() and 1 or 0) + (FDB.BroadcastParty() and 1 or 0)
   for id, p in pairs(ComradeCraftDB and ComradeCraftDB.peers or {}) do
     if p.included and p.name and FDB.SendToPeer(id, p.name) then n = n + 1 end
   end
@@ -700,6 +916,10 @@ ns.On("MERCHANT_SHOW", function() FDB.ObserveNpcFaction() FDB.ObserveMerchant() 
 ns.On("TRAINER_SHOW", function() FDB.ObserveNpcFaction() end)
 ns.On("GOSSIP_SHOW", function() FDB.ObserveNpcFaction() end)
 ns.On("LOOT_READY", function() FDB.ObserveLoot() end)
+ns.On("GROUP_ROSTER_UPDATE", function()
+  if not ComradeCraftDB then return end
+  if C_Timer and C_Timer.After then C_Timer.After(5, FDB.BroadcastParty) else FDB.BroadcastParty() end
+end)
 ns.On("PLAYER_LOGIN", function()
   if not ComradeCraftDB then return end
   FDB.ApplyConsensus()

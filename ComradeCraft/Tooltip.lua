@@ -141,9 +141,11 @@ local function AddNeeds(tooltip, itemID)
 end
 ns.AddNeeds = AddNeeds
 
--- Group needs, recipe-item status, then the guild directory's crafters of this item.
+-- Group needs, peer C.O.D. bids, LIFO demand estimate, recipe-item status, then guild directory crafters.
 local function OnItem(tooltip, id)
   AddNeeds(tooltip, id)
+  if ns.Requests and ns.Requests.AddCodTooltip then ns.Requests.AddCodTooltip(tooltip, id) end
+  if ns.Demand and ns.Demand.AddTooltip then ns.Demand.AddTooltip(tooltip, id) end
   if ns.Loot then ns.Loot.AddTooltip(tooltip, id) end
   if ns.Directory then ns.Directory.AddTooltip(tooltip, id) end
 end
@@ -209,9 +211,10 @@ end
 
 function ns.RequestItemData(id)
   if not (type(id) == "number" and id > 0) then return end
+  if requestedItems[id] then return end
+  requestedItems[id] = true
   if ns.NoteMissingItem then ns.NoteMissingItem(id) end
-  if not requestedItems[id] and C_Item and C_Item.RequestLoadItemDataByID then
-    requestedItems[id] = true
+  if C_Item and C_Item.RequestLoadItemDataByID then
     pcall(C_Item.RequestLoadItemDataByID, id)
   end
 end
@@ -265,8 +268,16 @@ function ns.ReagentText(spell, mult)
   if not (s and s[7]) then return "" end
   for i = 1, #s[7], 2 do
     local item, n = s[7][i], Up(s[7][i + 1] * (mult or 1))
-    list[#list + 1] = ns.IsVendorItem(item) and ns.L["%d %s (vendor)"]:format(n, ItemName(item))
-      or ("%d %s"):format(n, ItemName(item))
+    if ns.IsVendorItem(item) then
+      local vs = ComradeCraftDB and ComradeCraftDB.vendorSpot and ComradeCraftDB.vendorSpot[item]
+      local base = ns.L["%d %s (vendor)"]:format(n, ItemName(item))
+      if type(vs) == "table" and type(vs.npc) == "string" and vs.npc ~= "" then
+        base = base:gsub("%)$", ": " .. vs.npc .. ")")
+      end
+      list[#list + 1] = base
+    else
+      list[#list + 1] = ("%d %s"):format(n, ItemName(item))
+    end
   end
   return table.concat(list, ", ")
 end

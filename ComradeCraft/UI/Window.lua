@@ -841,20 +841,47 @@ end
 
 -- Only redraw on GET_ITEM_INFO_RECEIVED when an item WE actually needed just finished caching
 -- (ignores background item loads from TSM, Auctionator, Questie, tooltips, etc. — zero lag loop!).
-local pending, replan = false, false
+local pending, replan, replanTimer = false, false, nil
+local function FlushSettledReplan()
+  replanTimer = nil
+  if replan and ns.RequestRefresh then
+    replan = false
+    ns.RequestRefresh()
+  end
+end
 ns.On("GET_ITEM_INFO_RECEIVED", function(itemID, success)
-  if not (success and itemID and missingItems[itemID]) then return end
+  if not (itemID and missingItems[itemID]) then return end
   missingItems[itemID] = nil
   local get = (C_Item and C_Item.GetItemInfo) or GetItemInfo
-  local resolved = get and get(itemID)
+  local resolved, _, _, _, _, _, _, _, _, _, _, _, _, bind = nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
+  if success ~= false and get then
+    resolved, _, _, _, _, _, _, _, _, _, _, _, _, bind = get(itemID)
+  end
   if resolved and ns.RememberItemName then ns.RememberItemName(itemID, resolved) end
-  if ns.Audit and ns.Audit.Invalidate then ns.Audit.Invalidate() end
-  if ns.bindUnknown and ns.bindUnknown[itemID] then ns.bindUnknown[itemID], replan = nil, true end
+  if ns.bindUnknown and ns.bindUnknown[itemID] then
+    ns.bindUnknown[itemID] = nil
+    if bind ~= nil then
+      replan = true
+      -- Trailing 1.5s settle timer: coalesces 300+ streaming item loads into ONE single UpdateNeeds()
+      -- instead of firing a ~200 ms DP recompute + list swap every 0.55s!
+      if C_Timer and C_Timer.NewTimer then
+        if replanTimer and replanTimer.Cancel then replanTimer:Cancel() end
+        replanTimer = C_Timer.NewTimer(1.5, FlushSettledReplan)
+      elseif not C_Timer then
+        FlushSettledReplan()
+      end
+    else
+      ns.bindFailed = ns.bindFailed or {}
+      ns.bindFailed[itemID] = true
+    end
+  end
+  if not resolved then return end
   if pending then return end
   pending = true
   local function Redraw()
     pending = false
-    if replan and ns.RequestRefresh then replan = false ns.RequestRefresh() end
+    if replan and not (C_Timer and C_Timer.NewTimer) then FlushSettledReplan() end
+    if ns.Audit and ns.Audit.Invalidate and frame and frame:IsShown() then ns.Audit.Invalidate() end
     if frame and frame:IsShown() then ns.RefreshWindow() end
     if ns.RefreshTracker then ns.RefreshTracker() end
     if ns.Wishlist and ns.Wishlist.RefreshTracker then ns.Wishlist.RefreshTracker() end

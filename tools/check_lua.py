@@ -3,6 +3,7 @@
 Usage: tools/.venv/Scripts/python tools/check_lua.py   (needs: pip install lupa)
 Stubs only cover load-time calls; real API behavior is verified in game.
 """
+import json
 import os
 import re
 import sys
@@ -137,6 +138,19 @@ def main():
     if bad:
         return 1
 
+    # Standalone MIT hygiene: zero occurrences of the private companion name anywhere in ComradeCraft/.
+    forbidden = ("Comrade" + "Goblin").lower()
+    for root_dir, dirs, fnames in os.walk(ADDON):
+        dirs[:] = [d for d in dirs if d not in (".git", ".venv", "__pycache__")]
+        for fn_name in fnames:
+            if not fn_name.endswith((".lua", ".toc", ".xml", ".md", ".py")):
+                continue
+            fpath = os.path.join(root_dir, fn_name)
+            txt = open(fpath, encoding="utf-8", errors="ignore").read().lower()
+            if forbidden in txt:
+                print(f"STANDALONE_VIOLATION {fpath}")
+                return 1
+
     lua.execute(STUBS)
     ns = lua.table()
     for name, fn in chunks:
@@ -260,26 +274,32 @@ def main():
       local up3, gain3, how3 = ns.UpgradeFor(99001, mageFrost)
       assert(up3 and gain3 == 20 and how3 == "pawn", "pawn: score decides (50 vs 30), not item level")
       PawnCommon, PawnGetItemData, PawnGetSingleValueFromItem = nil, nil, nil
-      -- ComradeGoblin's ComradeGearAPI, when present, gives the score (one opinion for both addons).
+      -- Generic ExternalProviders registry: optional external gear scorer via ComradeCraftAPI.
       do (function() -- own function: the outer one is at the 200-locals limit
-      local cgArgs
-      ComradeGearAPI = { GetSpecScore = function(item, class, spec, level, hand)
-        cgArgs = { class, spec, level, hand }
-        if tostring(item):find("99003") then return nil end -- unknown to it
-        return tostring(item):find("99001") and 90 or 40, 0.5
-      end }
+      local extArgs
+      assert(type(ComradeCraftAPI) == "table" and type(ComradeCraftAPI.RegisterExternalProvider) == "function",
+        "api: ComradeCraftAPI.RegisterExternalProvider exported")
+      ComradeCraftAPI.RegisterExternalProvider("test_gear", {
+        scoreItem = function(ch, item, offHand)
+          extArgs = { ch.class, ch.spec, ch.level, offHand }
+          if tostring(item):find("99003") then return nil end -- unknown to provider
+          return tostring(item):find("99001") and 90 or 40, "stats"
+        end,
+      })
       ns.ClearScoreCache()
       local up4, gain4, how4 = ns.UpgradeFor(99001, { class = "MAGE", spec = "Frost", level = 20, equipped = { [5] = 99002 } })
-      assert(up4 and gain4 == 50 and how4 == "stats" and cgArgs[1] == "MAGE" and cgArgs[2] == "frost"
-        and cgArgs[3] == 20, "gear api: its score decides, class/spec/level passed")
+      assert(up4 and gain4 == 50 and how4 == "stats" and extArgs[1] == "MAGE" and extArgs[2] == "Frost"
+        and extArgs[3] == 20, "ext gear provider: score decides, char passed")
       ns.ItemScore(99002, { class = "MAGE", spec = "Frost", level = 20 }, true)
-      assert(cgArgs[4] == 17, "gear api: off-hand passes slot 17")
+      assert(extArgs[4] == true, "ext gear provider: off-hand flag passed")
       local s5, how5 = ns.ItemScore(99003, { class = "MAGE", spec = "Frost", level = 20 })
-      assert(s5 == 20 and how5 == "ilvl", "gear api: nil falls back to our own scoring")
-      ComradeGearAPI = { GetSpecScore = function() error("boom") end }
+      assert(s5 == 20 and how5 == "ilvl", "ext gear provider: nil falls back to standalone scoring")
+      ComradeCraftAPI.RegisterExternalProvider("test_gear", {
+        scoreItem = function() error("boom") end,
+      })
       ns.ClearScoreCache()
-      assert(ns.ItemScore(99001, { class = "MAGE", spec = "Frost", level = 20 }) == 15, "gear api: an error is ignored")
-      ComradeGearAPI = nil
+      assert(ns.ItemScore(99001, { class = "MAGE", spec = "Frost", level = 20 }) == 15, "ext gear provider: error is ignored")
+      ComradeCraftAPI.UnregisterExternalProvider("test_gear")
       ns.ClearScoreCache()
       end)() end
       GetItemInfo = fitsGet
@@ -2033,7 +2053,9 @@ def main():
           "deposit: stored 0 ignored, estimate used")
         ns.LearnDeposit(2589, 1200, 1, 3)
         assert(ComradeCraftDB.deposits[2589] == 100, "deposit: 24 h normalized to 2 h")
-        assert(ns.IsVendorItem(249409) and ns.IsVendorItem(18567) and ns.IsVendorItem(11291), "vendor: new reagents")
+        assert(not ns.IsVendorItem(249409) and not ns.IsVendorItem(249430) and not ns.IsVendorItem(249431) and not ns.IsVendorItem(814),
+          "vendor: Alchemy custom dyes & mob-drop Flask of Oil are NOT unlimited vendor items")
+        assert(ns.IsVendorItem(18567) and ns.IsVendorItem(11291), "vendor: elemental flux & star wood remain vendor reagents")
         ComradeCraftDB.ahPrices, ComradeCraftDB.deposits, C_AuctionHouse = nil, nil, savedAH
         ns.DetectPriceSource()
       end
@@ -2433,6 +2455,22 @@ def main():
         assert(ns.UpgradeFor(99101, frostMage), "frost gloves beat int gloves")
         assert(ns.UpgradeFor(99108, frostMage), "wand upgrades empty ranged slot")
         assert(not ns.UpgradeFor(99109, frostMage), "melee sword is not an upgrade for frost mage")
+
+        -- Shield-tank Paladin/Warrior peer (e.g. Vezareth: Bronze Mace + Outrunner's Shield, no synced spec or early Ret talent):
+        -- auto-infers protection, blocks 2H weapons, and honors explicit specOverride when manually set.
+        items[2848]  = { "Bronze Mace",        21, 16, "INVTYPE_WEAPON",   2, 4, 2, { ITEM_MOD_STRENGTH_SHORT = 4, ITEM_MOD_DAMAGE_PER_SECOND_SHORT = 14.5 } }
+        items[15504] = { "Outrunner's Shield", 22, 17, "INVTYPE_SHIELD",   4, 6, 2, { ITEM_MOD_STAMINA_SHORT = 5, RESISTANCE0_NAME = 410 } }
+        items[99111] = { "Heavy 2H Greatsword",25, 20, "INVTYPE_2HWEAPON", 2, 8, 2, { ITEM_MOD_STRENGTH_SHORT = 12, ITEM_MOD_DAMAGE_PER_SECOND_SHORT = 26.0 } }
+        items[99112] = { "Knightly 1H Mace",   24, 19, "INVTYPE_WEAPON",   2, 4, 2, { ITEM_MOD_STAMINA_SHORT = 6, ITEM_MOD_STRENGTH_SHORT = 4, ITEM_MOD_DAMAGE_PER_SECOND_SHORT = 18.5 } }
+        local vezareth = { class = "PALADIN", level = 20, equipped = { [16] = 2848, [17] = 15504 } }
+        assert(GS.GetSpec(vezareth) == "protection", "shield paladin peer without spec -> protection, got " .. tostring(GS.GetSpec(vezareth)))
+        assert(not GS.ItemFits(99111, vezareth), "shield paladin peer must NOT fit 2H weapon")
+        assert(not ns.UpgradeFor(99111, vezareth), "shield paladin peer must NOT get 2H weapon upgrade")
+        assert(ns.UpgradeFor(99112, vezareth), "shield paladin peer still gets 1H mace upgrade")
+        vezareth.spec = "Retribution" -- e.g. 5 early points in Benediction while tanking with a shield
+        assert(GS.GetSpec(vezareth) == "protection", "shield paladin with auto Ret talent still infers protection")
+        vezareth.specOverride = "retribution" -- explicit manual override wins
+        assert(GS.GetSpec(vezareth) == "retribution" and GS.ItemFits(99111, vezareth), "manual specOverride=retribution allows 2H")
 
         -- 4. Audit end-to-end: Frost Mage with unenchanted dagger + off-hand never gets 2H enchant,
         -- gets Spell Power on dagger, gets self BoP robe & guild directory upgrade!
@@ -3219,11 +3257,12 @@ def main():
           assert(#deals >= 1 and deals[1].item == 77777 and deals[1].pct == 50, "ah bargains: detects 50% underpriced group mat without TSM")
           local aucSearched
           Auctionator = { API = { v1 = { MultiSearchExact = function(_, terms) aucSearched = terms[1] end } } }
+          AuctionatorShoppingFrame = { IsShown = function() return true end }
           f.onEvent(f, "AUCTION_HOUSE_SHOW")
           ns.AuctionPanel.SearchItem(2589)
           assert(aucSearched == "Item2589", "ah search: calls Auctionator.API.v1.MultiSearchExact when Shopping active")
           f.onEvent(f, "AUCTION_HOUSE_CLOSED")
-          Auctionator, me.needs, ComradeCraftDB.ahSeen = nil, savedNeeds, nil
+          Auctionator, AuctionatorShoppingFrame, me.needs, ComradeCraftDB.ahSeen = nil, nil, savedNeeds, nil
 
           -- 4. Multi-profession Craft Chain: resolves missing intermediate Bolt (2996) -> final craft (2385).
           ComradeCraftDB.chars["PeerTailor-Realm"] = { peer = "p-chain", class = "MAGE", known = { [197] = { [2963] = true } }, bags = {} }
@@ -5046,6 +5085,332 @@ def main():
         ns.InvalidateAllChars()
       end)() end
 
+      -- Smart Economics & VendorStackCount regression: vials divided by 5, Wildvine not vendor,
+      -- Wishlist Make-vs-Buy intermediate, and cheaper 14-slot bag alternative.
+      do
+        assert(ns.BuyCost(18256, 1) == 6000, "vials: Imbued Vial per-unit 60s (not 3g stack)")
+        assert(ns.BuyCost(8925, 1) == 500, "vials: Crystal Vial per-unit 5s")
+        assert(ns.BuyCost(3371, 1) == 4, "vials: Empty Vial per-unit 4c")
+        assert(not ns.IsVendorItem(8153), "vendor: Wildvine never vendor")
+        local oPS = ns.PriceSource
+        -- Runecloth Bag (spell 18405 -> item 14046, 5x Bolt 14048 + 2x Rugged 8170 + 1x Rune Thread 14341 + Forever dyes)
+        -- Bolt of Runecloth (spell 18401 -> item 14048, 5x Runecloth 14047)
+        ns.PriceSource = function(id)
+          return ({ [14047] = 1800, [14048] = 6000, [8170] = 5000, [249430] = 1200, [249409] = 1200, [14046] = 55000, [10051] = 18000 })[id]
+        end
+        assert(ns.ShouldBuyIntermediate(14048, 18401), "make-vs-buy: 60s AH bolt beats 5x18s=90s cloth")
+        local alt = ns.EvaluateSmartAlternative(18405, { known = { [197] = { [18401] = true, [18405] = true } } })
+        assert(alt and alt.kind == "cheaper_bag" and alt.item == 10051 and alt.slots == 14,
+          "smart alt: Red Mageweave Bag (1g80s) flagged against Runecloth Bag craft")
+        local txt = ns.FormatSmartAlternative(alt)
+        assert(type(txt) == "string" and txt:find("14", 1, true), "smart alt: formatted warning")
+        ns.PriceSource = oPS
+      end
+
+      -- Anti-flicker & cold-cache stability:
+      -- 1)IsGear uses ItemMeta[5] (maxStack) when GetItemInfo is cold so bags (22248) stay capped at 5.
+      do
+        local oGet = GetItemInfo
+        GetItemInfo = function() return nil end
+        assert(ns.SaleCap(22248) <= 5, "cold cache: bag 22248 must still respect GEAR_SALE_CAP <= 5")
+        -- 2) Non-existent stub item IDs mark bindFailed and never re-arm bindUnknown on later IsBoP calls.
+        assert(ns.IsBoP(999999123) == nil and ns.bindUnknown[999999123] == true, "unknown stub queued once")
+        f.onEvent(f, "GET_ITEM_INFO_RECEIVED", 999999123, false)
+        assert(ns.bindFailed and ns.bindFailed[999999123] == true, "failed stub marked bindFailed")
+        assert(ns.IsBoP(999999123) == nil and not (ns.bindUnknown and ns.bindUnknown[999999123]),
+          "failed stub must never re-arm bindUnknown loop")
+        GetItemInfo = oGet
+      end
+
+      -- Standalone ExternalProviders, ahBook OptimalBatchQty, AutoPriceAH, Demand LIFO, Group C.O.D. Bids.
+      do (function()
+        -- A. ExternalProviders (getBook, getVendorSell, getSaleRate) + standalone ComradeCraftDB.ahBook & vendorSell.
+        local oBook, oVS, oPS = ComradeCraftDB.ahBook, ComradeCraftDB.vendorSell, ns.PriceSource
+        ComradeCraftDB.ahBook = {
+          [999730] = { p1 = 1000, q1 = 20, p2 = 1000, qty = 100, t = time() },
+          [999731] = { p1 = 100, q1 = 20, p2 = 220, qty = 220, t = time(),
+            levels = { { price = 100, qty = 20 }, { price = 220, qty = 200 } } },
+        }
+        ComradeCraftDB.vendorSell = { [999730] = 333 }
+        ns.Recipes[999732] = { 197, 200, 250, 1, 999730, 1, { 999731, 5 } }
+        ns.InvalidateProducers()
+        ns.PriceSource = function(id)
+          return ({ [999730] = 1000, [999731] = 100 })[id]
+        end
+        local econ = ns.CraftEconomics(999732, { [999732] = true }, { [999732] = true }, {})
+        assert(econ and econ.optimalBatch == 4, "standalone OptimalBatchQty via ahBook: expected q*=4, got " .. tostring(econ and econ.optimalBatch))
+        local lp = ns.Solver.LiquidationProfile(999730)
+        assert(lp and lp.vendorSell == 333, "standalone vendorSell fallback from ComradeCraftDB.vendorSell")
+        ComradeCraftAPI.RegisterExternalProvider("ext_demo", {
+          getBook = function(id, h) return (id == 999730 and h == 117) and { p1 = 900, q1 = 5, p2 = 900, qty = 5 } or nil end,
+          getVendorSell = function(id) return id == 999733 and 444 or nil end,
+          getSaleRate = function(id) return id == 999733 and 12.5 or nil end,
+        })
+        assert(ns.Solver.GetBookEntry(999730, 117).p1 == 900, "ext provider getBook")
+        assert(ns.Solver.LiquidationProfile(999733).vendorSell == 444, "ext provider getVendorSell")
+        assert(ns.RealmSoldPerDay(999733) == 12.5, "ext provider getSaleRate")
+        ComradeCraftAPI.UnregisterExternalProvider("ext_demo")
+        ns.Recipes[999732] = nil
+        ns.InvalidateProducers()
+        ComradeCraftDB.ahBook, ComradeCraftDB.vendorSell, ns.PriceSource = oBook, oVS, oPS
+
+        -- B. Zero-Click Background AH Pricer: default ON, slash toggle, throttled + 3s yield + ahBook top-5 capture.
+        local oCAH, oAHF, oGet = C_AuctionHouse, AuctionHouseFrame, GetItemInfo
+        local sentKeys, readyFlag = {}, true
+        C_AuctionHouse = {
+          IsThrottledMessageSystemReady = function() return readyFlag end,
+          MakeItemKey = function(id) return { itemID = id } end,
+          SendSearchQuery = function(k) sentKeys[#sentKeys + 1] = k.itemID end,
+          GetNumCommoditySearchResults = function() return 6 end,
+          GetCommoditySearchResultInfo = function(id, idx)
+            local rows = {
+              { unitPrice = 100, quantity = 10 },
+              { unitPrice = 100, quantity = 5 },
+              { unitPrice = 150, quantity = 20 },
+              { unitPrice = 200, quantity = 30 },
+              { unitPrice = 250, quantity = 40 },
+              { unitPrice = 300, quantity = 50 },
+            }
+            return rows[idx]
+          end,
+        }
+        AuctionHouseFrame = MockWidget()
+        GetItemInfo = function(id)
+          if id == 2589 then return "Linen Cloth", "|Hitem:2589|h", 1, 5, 1, "Trade Goods", "Cloth", 20, "", 0, 13, 7, 5, 0 end
+          return oGet(id)
+        end
+        assert(ns.AutoPriceEnabled() == true, "autoprice: default ON")
+        SlashCmdList.COMRADECRAFT("autoprice off")
+        assert(ns.AutoPriceEnabled() == false, "autoprice: slash off")
+        SlashCmdList.COMRADECRAFT("autoprice on")
+        assert(ns.AutoPriceEnabled() == true, "autoprice: slash on")
+        ComradeCraftDB.ahPrices, ComradeCraftDB.ahBook, ComradeCraftDB.vendorSell = {}, {}, {}
+        f.onEvent(f, "AUCTION_HOUSE_SHOW")
+        local done0, tot0 = ns.AutoPriceStatus()
+        assert(tot0 >= 1 and done0 == 0, "autoprice: queue populated on AH show")
+        readyFlag = false
+        assert(not ns.AutoPriceStep(100), "autoprice: respects IsThrottledMessageSystemReady=false")
+        readyFlag = true
+        ns.YieldAutoPrice(3, 100)
+        assert(not ns.AutoPriceStep(101), "autoprice: yields during 3s player interaction window")
+        assert(ns.AutoPriceStep(104) and #sentKeys == 1, "autoprice: resumes after 3s yield")
+        -- Simulate commodity search result arriving: captures top-5 levels in ahBook + vendorSell.
+        f.onEvent(f, "COMMODITY_SEARCH_RESULTS_UPDATED", 2589)
+        local bk = ComradeCraftDB.ahBook and ComradeCraftDB.ahBook[2589]
+        assert(bk and bk.p1 == 100 and bk.q1 == 15 and bk.p2 == 150 and bk.qty == 155 and #bk.levels == 5,
+          "ahBook: captures aggregated top-5 levels")
+        assert(ComradeCraftDB.vendorSell and ComradeCraftDB.vendorSell[2589] == 13,
+          "vendorSell: captures live GetItemInfo sellPrice")
+        f.onEvent(f, "AUCTION_HOUSE_CLOSED")
+        C_AuctionHouse, AuctionHouseFrame, GetItemInfo = oCAH, oAHF, oGet
+
+        -- C. Standalone Demand.lua (LIFO vanished-lot + commodity buckets + WP6 single-unit guard + <=120 cap + Sync + Tooltip).
+        local oLots, oPD, oTSM, oSR = ComradeCraftDB.ahLots, ComradeCraftDB.peerDemand, TSM_API, ComradeCraftDB.saleRates
+        ComradeCraftDB.ahLots, ComradeCraftDB.peerDemand, TSM_API, ComradeCraftDB.saleRates = {}, {}, nil, nil
+        -- C1. Commodity bucket partial fill + swept level on stackable item 2589.
+        local tNow = time()
+        ns.Demand.ObserveCommodity(2589, { { unitPrice = 100, quantity = 10 }, { unitPrice = 120, quantity = 20 } }, tNow - 3600)
+        ns.Demand.ObserveCommodity(2589, { { unitPrice = 120, quantity = 14 } }, tNow) -- 1h later: 10 swept + 6 partial = 16/h = 384/d
+        local r2589, single2589, src2589 = ns.Demand.Rate(2589, tNow)
+        assert(r2589 and math.abs(r2589 - 384) < 1 and not single2589 and src2589 == "local",
+          "demand commodity: expected ~384/d, got " .. tostring(r2589))
+        assert(ns.RealmSoldPerDay(2589) and math.abs(ns.RealmSoldPerDay(2589) - r2589) < 1e-6,
+          "pricing: RealmSoldPerDay falls back to Demand.Rate")
+        -- C2. WP6 Guard: single-unit item (1-unit lots) ignores unreached head disappearance, counts only reached/certain!
+        local oG2 = GetItemInfo
+        GetItemInfo = function(id)
+          if id == 88001 then return "BoE Sword", "|Hitem:88001|h", 2, 40, 35, "Weapon", "Sword", 1, "INVTYPE_WEAPON", 0, 500, 2, 7, 0 end
+          return oG2(id)
+        end
+        ns.Demand.ObserveItemLots(88001, {
+          { auctionID = 200, unitPrice = 5000, quantity = 1, timeLeft = 3 },
+          { auctionID = 100, unitPrice = 5000, quantity = 1, timeLeft = 3 },
+        }, 20000)
+        -- Lot 200 vanishes at same price (unreached head disappearance on single-unit item): WP6 guard => visible_lo == 0!
+        ns.Demand.ObserveItemLots(88001, {
+          { auctionID = 100, unitPrice = 5000, quantity = 1, timeLeft = 3 },
+        }, 23600)
+        assert(ns.Demand.Rate(88001, 23600) == nil, "WP6 guard: unreached 1-unit disappearance emits 0 (no inflation)")
+        -- Now price sweeps strictly above 5000 (lot 100 cleared at non-expired timeLeft=3 -> visible_lo = 1 unit/h = 24/d)
+        ns.Demand.ObserveItemLots(88001, {
+          { auctionID = 300, unitPrice = 6000, quantity = 1, timeLeft = 3 },
+        }, 27200)
+        local rSingle, isS = ns.Demand.Rate(88001, 27200)
+        assert(isS == true and rSingle and rSingle > 0, "WP6 guard: reached sweep on 1-unit item reports conservative visible_lo")
+        -- C3. Expiry-clock guard: Short timeLeft=0 lot vanishing is NOT counted as a sale.
+        ns.Demand.ObserveItemLots(88002, {
+          { auctionID = 400, unitPrice = 1000, quantity = 5, timeLeft = 0 },
+          { auctionID = 401, unitPrice = 1500, quantity = 5, timeLeft = 3 },
+        }, 30000)
+        ns.Demand.ObserveItemLots(88002, {
+          { auctionID = 401, unitPrice = 1500, quantity = 5, timeLeft = 3 },
+        }, 31200)
+        assert(ns.Demand.Rate(88002, 31200) == nil, "expiry guard: timeLeft=0 Short lot vanishing not counted as sale")
+        -- C4. Tooltip wording check (exact required wording, zero forbidden claims).
+        local dLines = {}
+        local dtt = { AddLine = function(_, s) dLines[#dLines + 1] = s end, Show = function() end }
+        ns.Demand.AddTooltip(dtt, 2589)
+        assert(#dLines == 1 and dLines[1]:find("Est. sales/day:", 1, true)
+          and dLines[1]:find("(LIFO rule, validated on stacks)", 1, true),
+          "demand tooltip: exact LIFO wording, got " .. tostring(dLines[1]))
+        -- C5. Peer demand summary sync & Exclude cleanup.
+        local payload = ns.Demand.SyncPayload(tNow)
+        assert(payload and payload[2589] and payload[2589][1] > 0, "demand sync: compact payload built")
+        ComradeCraftDB.peers = ComradeCraftDB.peers or {}
+        ComradeCraftDB.peers["p-demand"] = { included = true, name = "Friend" }
+        ns.Demand.OnPeerRates("p-demand", { [77701] = { 45, time(), 0 } })
+        assert(math.abs((ns.Demand.Rate(77701) or 0) - 4.5) < 1e-6, "demand sync: included peer rate used")
+        ns.Demand.ForgetPeer("p-demand")
+        assert(ns.Demand.Rate(77701) == nil, "demand sync: ForgetPeer clears rates")
+        ComradeCraftDB.peers["p-demand"] = nil
+        -- C6. Memory cap <= 120 tracked items.
+        for k = 1, 140 do
+          ns.Demand.ObserveCommodity(900000 + k, { { unitPrice = 100, quantity = 5 } }, 40000 + k)
+        end
+        local lotCount = 0
+        for _ in pairs(ComradeCraftDB.ahLots) do lotCount = lotCount + 1 end
+        assert(lotCount <= 120, "demand memory cap: expected <= 120, got " .. tostring(lotCount))
+        GetItemInfo = oG2
+        ComradeCraftDB.ahLots, ComradeCraftDB.peerDemand, TSM_API, ComradeCraftDB.saleRates = oLots, oPD, oTSM, oSR
+
+        -- D. Opt-In Group Standing C.O.D. Buy Bids (default OFF, 97% AH math, 48h expiry, Tooltip, Mail.PrepareCod).
+        local oPS2 = ns.PriceSource
+        local meC = ComradeCraftDB.chars[ns.CharKey()]
+        local oNeeds, oBags = meC.needs, meC.bags
+        meC.needs = { [197] = { name = "Tailoring", items = { [2589] = 15 } } }
+        meC.bags = { [2589] = 20 }
+        ns.PriceSource = function(id) return id == 2589 and 1000 or nil end
+        assert(ns.Requests.CodBidsOn() == false, "cod bids: default OFF")
+        assert(ns.Requests.BuildLocalCodBids(ns.CharKey()) == nil, "cod bids: none advertised when OFF")
+        assert(ns.Requests.CodBidUnitPrice(2589) == 970, "cod bids: exact 97% AH math (1000 -> 970)")
+        ns.Requests.SetCodBids(true)
+        assert(ns.Requests.CodBidsOn() == true, "cod bids: opt-in toggle ON")
+        local myBids = ns.Requests.BuildLocalCodBids(ns.CharKey(), time())
+        assert(myBids and myBids[2589] and myBids[2589].p == 970 and myBids[2589].q == 15, "cod bids: built when opted in")
+        ns.Requests.SetCodBids(false)
+        -- Peer C.O.D. bids: active (<48h) shown in Tooltip & Mail, expired (>48h) ignored!
+        local nowCod = time()
+        ComradeCraftDB.peers = ComradeCraftDB.peers or {}
+        ComradeCraftDB.peers["p-cod"] = { included = true, name = "Buddy Stone-Realm" }
+        ComradeCraftDB.remote = ComradeCraftDB.remote or {}
+        ComradeCraftDB.remote["Buddy Stone-Realm"] = {
+          peer = "p-cod", class = "MAGE", updated = nowCod,
+          codBids = {
+            [2589] = { qty = 10, unit = 970, t = nowCod - 3600 },        -- 1h old: ACTIVE
+            [2592] = { qty = 5, unit = 500, t = nowCod - (49 * 3600) },  -- 49h old: EXPIRED!
+          },
+        }
+        ns.InvalidateAllChars()
+        local active2589 = ns.Requests.PeerCodBids(2589, nowCod)
+        local expired2592 = ns.Requests.PeerCodBids(2592, nowCod)
+        assert(#active2589 == 1 and active2589[1].unit == 970, "cod bids: active peer bid visible")
+        assert(#expired2592 == 0, "cod bids: >48h stale bid expired")
+        -- Tooltip displays "Group C.O.D. Bid: <Peer> @ 97% AH"
+        local cLines = {}
+        local ctt = { AddLine = function(_, s) cLines[#cLines + 1] = s end, Show = function() end }
+        ns.Requests.AddCodTooltip(ctt, 2589)
+        assert(#cLines == 1 and cLines[1]:find("Group C.O.D. Bid: Buddy Stone @ 97% AH", 1, true),
+          "cod tooltip: expected Group C.O.D. Bid line, got " .. tostring(cLines[1]))
+        -- Mail.PrepareCod sets recipient, queues attachments, fills C.O.D. copper box, NEVER calls SendMail!
+        local codCopperSet, codClicked, sendCalled = 0, false, false
+        local oSM, oMIFC, oCODB, oSMM, oNameBox, oSubjBox = SendMail, MoneyInputFrame_SetCopper, SendMailCODButton, SendMailMoney, SendMailNameEditBox, SendMailSubjectEditBox
+        local oCSMI, oGSMI, oPCI, oSCI = ClickSendMailItemButton, GetSendMailItem, C_Container.PickupContainerItem, C_Container.SplitContainerItem
+        SendMail = function() sendCalled = true end
+        MoneyInputFrame_SetCopper = function(_, c) codCopperSet = c end
+        SendMailCODButton = { Click = function() codClicked = true end }
+        SendMailMoney = {}
+        SendMailNameEditBox = MockWidget()
+        SendMailSubjectEditBox = MockWidget()
+        ClickSendMailItemButton = function() end
+        GetSendMailItem = function() return nil end
+        C_Container.PickupContainerItem = function() end
+        C_Container.SplitContainerItem = function() end
+        f.onEvent(f, "MAIL_SHOW")
+        local okCod, totCopper, sentQty = ns.Mail.PrepareCod("Buddy Stone-Realm", 2589, 10, 970)
+        assert(okCod and sentQty == 10 and totCopper == 9700, "mail cod: expected 10x970=9700c, got " .. tostring(totCopper))
+        assert(codClicked and codCopperSet == 9700 and not sendCalled, "mail cod: fills C.O.D. box, NEVER auto-sends")
+        f.onEvent(f, "MAIL_CLOSED")
+        SendMail, MoneyInputFrame_SetCopper, SendMailCODButton, SendMailMoney, SendMailNameEditBox, SendMailSubjectEditBox =
+          oSM, oMIFC, oCODB, oSMM, oNameBox, oSubjBox
+        ClickSendMailItemButton, GetSendMailItem, C_Container.PickupContainerItem, C_Container.SplitContainerItem = oCSMI, oGSMI, oPCI, oSCI
+        ComradeCraftDB.remote["Buddy Stone-Realm"], ComradeCraftDB.peers["p-cod"] = nil, nil
+        meC.needs, meC.bags = oNeeds, oBags
+        ns.InvalidateAllChars()
+        ns.PriceSource = oPS2
+
+        -- E. Value-Balanced Top Trading Cycles (BarterTTC): 3-player A->B->C->A where pairwise swaps find 0.
+        local oPSB = ns.PriceSource
+        ns.PriceSource = function(id)
+          return ({ [2589] = 100, [2592] = 200, [4306] = 500 })[id]
+        end
+        local barterChars = {
+          ["Alpha-Realm"] = {
+            class = "MAGE",
+            bags = { [2589] = 20 }, -- surplus 20x Linen @ 100c = 2000c
+            needs = { [197] = { items = { [4306] = 4 } } }, -- wants 4x Silk @ 500c = 2000c
+          },
+          ["Beta-Realm"] = {
+            class = "PRIEST",
+            bags = { [2592] = 10 }, -- surplus 10x Wool @ 200c = 2000c
+            needs = { [197] = { items = { [2589] = 20 } } }, -- wants 20x Linen @ 100c = 2000c
+          },
+          ["Gamma-Realm"] = {
+            class = "WARLOCK",
+            bags = { [4306] = 4 }, -- surplus 4x Silk @ 500c = 2000c
+            needs = { [197] = { items = { [2592] = 10 } } }, -- wants 10x Wool @ 200c = 2000c
+          },
+        }
+        local pairOnly = ns.BarterTTC.SolveCycles({ chars = barterChars, maxHops = 2 })
+        assert(#pairOnly == 0, "barter ttc: pairwise swaps must find 0 cycles, got " .. #pairOnly)
+        local cyc3 = ns.BarterTTC.SolveCycles({ chars = barterChars, maxHops = 4 })
+        assert(#cyc3 == 1 and cyc3[1].hops == 3 and cyc3[1].maxImbalance <= 0.15 and cyc3[1].totalValue == 6000,
+          "barter ttc: expected 1 balanced 3-player cycle (6000c), got " .. #cyc3)
+        local legA = ns.BarterTTC.MyLeg(cyc3[1], "Alpha-Realm")
+        assert(legA and legA.to == "Beta-Realm" and legA.item == 2589 and legA.qty == 20,
+          "barter ttc: Alpha sends 20x Linen to Beta")
+        assert(ns.BarterTTC.FormatPath(cyc3[1]):find("->", 1, true), "barter ttc: formatted path")
+        ns.PriceSource = oPSB
+
+        -- F. 2-Hop Witnessed Quorum Gossip + Compact Top-150 Price/Velocity Sketch (trimmed median >= 3 senders).
+        local oPeersF, oSketchF, oAhP, oLotsF, oPSF, oPNF = ComradeCraftDB.foreverPeers, ComradeCraftDB.foreverPriceSketch,
+          ComradeCraftDB.ahPrices, ComradeCraftDB.ahLots, ns.PriceSource, ns.PriceSourceName
+        local oSetParty = ComradeCraftDB.settings and ComradeCraftDB.settings.partySync
+        ComradeCraftDB.foreverPeers, ComradeCraftDB.foreverPriceSketch = {}, {}
+        ComradeCraftDB.ahPrices, ComradeCraftDB.ahLots = {}, {}
+        ns.PriceSource, ns.PriceSourceName = nil, nil
+        assert(ns.ForeverDB.PartySyncOn() == true, "partySync: default ON")
+        ns.ForeverDB.SetPartySync(false)
+        assert(ns.ForeverDB.PartySyncOn() == false, "partySync: toggle OFF")
+        ns.ForeverDB.SetPartySync(true)
+        -- 2 honest senders (< 3 quorum): rejected (nil).
+        ns.ForeverDB.OnRemote("p1", { ps = { [2589] = { 100, 50 } } }, "Honest1-Realm")
+        ns.ForeverDB.OnRemote("p2", { ps = { [2589] = { 100, 50 } } }, "Honest2-Realm")
+        assert(ns.ForeverDB.SketchPrice(2589) == nil, "price sketch: <3 senders must not activate")
+        -- 3 honest senders + 1 attacker spoofing 9999999c -> trimmed interquartile median stays exact 100c (0c drift!).
+        ns.ForeverDB.OnRemote("p3", { ps = { [2589] = { 100, 50 } } }, "Honest3-Realm")
+        ns.ForeverDB.OnRemote("evil", { ps = { [2589] = { 9999999, 999999 } } }, "Spoofer-Realm")
+        local spP, spN = ns.ForeverDB.SketchPrice(2589)
+        local spR = ns.ForeverDB.SketchRate(2589)
+        assert(spP == 100 and spN == 4, "price sketch: 9999999c spoof must cause 0c drift, got " .. tostring(spP))
+        assert(spR == 5.0, "price sketch: trimmed velocity rate expected 5.0, got " .. tostring(spR))
+        -- Fallback in Pricing.lua ONLY when no fresh (<6h) local AH scan exists.
+        ns.DetectPriceSource()
+        assert(ns.PriceSource and ns.PriceSource(2589) == 100, "pricing: falls back to P2P sketch when no local AH scan")
+        assert(ns.RealmSoldPerDay(2589) == 5.0, "pricing: RealmSoldPerDay falls back to P2P sketch")
+        ComradeCraftDB.ahPrices[2589] = { price = 135, t = time() - 60 } -- 1m old (< 6h) local scan wins!
+        ns.ClearPriceMemo()
+        assert(ns.PriceSource(2589) == 135, "pricing: fresh (<6h) local AH scan overrides P2P sketch")
+        ComradeCraftDB.ahPrices[2589] = { price = 135, t = time() - (7 * 3600) } -- 7h old (> 6h) stale scan -> P2P sketch wins!
+        ns.ClearPriceMemo()
+        assert(ns.PriceSource(2589) == 100, "pricing: stale (>6h) local AH scan defers to fresh P2P sketch")
+        -- Restore cleanly.
+        ComradeCraftDB.foreverPeers, ComradeCraftDB.foreverPriceSketch = oPeersF, oSketchF
+        ComradeCraftDB.ahPrices, ComradeCraftDB.ahLots = oAhP, oLotsF
+        if ComradeCraftDB.settings then ComradeCraftDB.settings.partySync = oSetParty end
+        ns.DetectPriceSource()
+        ns.PriceSource, ns.PriceSourceName = oPSF, oPNF
+      end)() end
+
       -- Log: commands and their output are kept, colors stripped; errors logged then re-raised.
       local log = ComradeCraftDB.log
       local joined = table.concat(log, " / ")
@@ -5067,10 +5432,36 @@ def main():
             consensus_cases = lua.execute(tests.read(), ns, name="@tools/check_consensus.lua")
         with open(os.path.join(ROOT, "tools", "check_audit.lua"), encoding="utf-8") as tests:
             audit_cases = lua.execute(tests.read(), ns, name="@tools/check_audit.lua")
+        live_ah_lua = None
+        tel_path = os.environ.get("COMRADECRAFT_TELEMETRY_JSON") or os.path.join(ROOT, "tools", "fixtures", "live_telemetry.json")
+        if tel_path and os.path.exists(tel_path):
+            tel = json.load(open(tel_path, encoding="utf-8"))
+            lah_src = tel.get("liveAH", {})
+            live_ah_lua = lua.table()
+            for hid in ("111", "117"):
+                hmap = lah_src.get(hid)
+                if isinstance(hmap, dict) and hmap:
+                    ht = lua.table()
+                    for k, v in hmap.items():
+                        if not isinstance(v, dict) or not v.get("p1"):
+                            continue
+                        e = lua.table(p1=v["p1"], q1=v.get("q1", 1), p2=v.get("p2", v["p1"]), qty=v.get("qty", 1))
+                        if isinstance(v.get("levels"), list) and v["levels"]:
+                            lvs = lua.table()
+                            for idx, lv in enumerate(v["levels"], 1):
+                                lvs[idx] = lua.table(price=lv["price"], qty=lv["qty"])
+                            e["levels"] = lvs
+                        try:
+                            ht[int(k)] = e
+                        except ValueError:
+                            ht[k] = e
+                    live_ah_lua[int(hid)] = ht
+        with open(os.path.join(ROOT, "tools", "check_solver.lua"), encoding="utf-8") as tests:
+            solver_cases, bench = lua.execute(tests.read(), ns, live_ah_lua, name="@tools/check_solver.lua")
     except lupa.LuaError as e:
         print(f"RUN {e}")
         return 1
-    print(f"OK: {len(files)} files, {n} recipes, smoke test passed, {consensus_cases} consensus migration cases passed, {audit_cases} audit regression cases passed")
+    print(f"OK: {len(files)} files, {n} recipes, smoke test passed, {consensus_cases} consensus migration cases passed, {audit_cases} audit regression cases passed, {solver_cases} solver cases passed (Tailoring 1->231: {bench['pathMs']:.1f}ms, gross {bench['grossGold']:.2f}g, liq {bench['liqGold']:.2f}g [AH {bench['liqAHGold']:.2f}g / DE {bench['liqDEGold']:.2f}g / vend {bench['liqVendGold']:.2f}g], net {bench['netGold']:.2f}g; Mooncloth @0.89 exit={bench['mcCouponGold']:.2f}g/d -> simple {bench['simpleDays']:.2f}d | swap+time {bench['swapTimeDays']:.2f}d | fresh L35 {bench['freshPaybackDays']:.1f}d [DO NOT ROLL]; Bolt q*={bench['boltQStar']})")
     for m in lua.globals().__log.values():
         print("  chat:", re.sub(r"\|c\w{8}|\|r", "", m))
     return 0

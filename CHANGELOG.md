@@ -1,5 +1,37 @@
 # ComradeCraft
 
+## v0.7.0
+
+A major standalone economy, group-trading and polish release: automatic background AH pricing, built-in sales velocity, 0%-tax group barter cycles, smarter goldmaking batches, a refreshed Obsidian & Gold theme, and smoother looting and bag performance.
+
+### Automatic AH Pricing & Built-In Market Data (100% Standalone)
+- **Background AH Pricer (zero clicks)**: while the Auction House is open, ComradeCraft quietly prices unpriced or stale (>30 min) materials, crafted outputs, and unlearned BoE patterns in the background — strictly respecting Blizzard's throttle and pausing immediately whenever you click, type, search, buy, or post. Toggle anytime in Options or with `/comrade autoprice [on|off]`.
+- **Built-in Sales Velocity & Orderbook Depth**: ComradeCraft now tracks the top 5 AH price levels and measures how fast items actually sell on your realm directly from your AH visits — no TSM or external tool needed. Estimated daily sales appear right in item tooltips and share compactly with your accepted group peers.
+- **Smarter Batch Sizing**: the **Queue** and **Restock** buttons in `Goldmaking` now check real AH depth so you stop crafting before buying out cheap reagents pushes your batch into a loss.
+
+### Group Barter & Optional C.O.D. Offers (0% AH Tax)
+- **Group Barter Cycles**: `Group -> Overview` now spots balanced 2-to-4 player material swaps (+/-15% value, 0g needed, 0% AH cut) across everyone's spare mats, plans, Wishlists, and Requests — with 1-click mail preparation for your leg of the swap.
+- **Opt-In 97% AH C.O.D. Standing Bids** (OFF by default): turn on `Offer 97% AH C.O.D. on missing mats` in Options (or per Wishlist item) so accepted group peers can see what you're willing to buy at 97% AH price. Strictly private to your accepted group (never public chat), with 1-click C.O.D. mail fill — you always verify and click Send yourself.
+
+### Smarter Goldmaking, Cooldowns & Upgrades
+- **Cooldown Portfolio & 2-Hour Heads-Up**: tracks `Mooncloth`, `Salt Shaker` (`Cured Rugged Hide`), `Arcanite`, elemental transmutes, and `Legionite` across your characters, showing ready cooldowns, timers coming up within 2 hours, and estimated daily profit in `Plan`, with a 2-hour pre-ready alert.
+- **Make-vs-Buy & Cheaper Alternatives**: flags when buying an intermediate on the AH saves at least 8% over crafting it, when buying a finished item beats crafting it (>= 10% and >= 5s cheaper), or when a cheaper equal-or-larger bag is available (e.g., *Red Mageweave Bag* vs *Runecloth Bag*). Also checks `3x Lesser <-> 1x Greater` enchanting essence conversions automatically.
+- **Shield-Tank Gear Scoring**: Paladins and Warriors wearing a shield are no longer suggested two-handed weapons unless you explicitly choose a 2H spec.
+
+### Visual Refresh, Wider Community Data & Fixes
+- **Obsidian & Gold Theme**: refreshed interior panels, headers, skill progress bars, reagent cards, AH strip, and tracker while preserving Blizzard's outer frame chrome.
+- **Optional Party & Guild Knowledge Sharing**: enable `Share anonymous recipe & price sketches in party/guild` in Options to share verified WoW Forever custom recipes, skill thresholds, and tamper-resistant median reagent prices across your guild and party runs.
+- **Fixed Multi-Day Cooldown Timers After PC Reboot**: `Mooncloth`, `Salt Shaker`, and other multi-day cooldowns no longer jump to ~50 days after restarting your computer, and any already-skewed saved timers repair themselves automatically.
+- **Fixed Vendor Stack Prices**: reagents sold in stacks of 5 by NPCs (such as vials, *Refreshing Spring Water*, *Ice Cold Milk*, and *Moonberry Juice*) now use their true per-unit price, and rare/limited scrolls or mob-dropped Forever reagents are never misread as unlimited vendor stock.
+- **Smoother Looting, Bags & Login**:
+  - Looting grey trash, quest items, or conjured water no longer triggers plan recalculations, bag badge redraws, or guild sync broadcasts.
+  - Bag overlays skip work while your bags are closed, deduplicate Bagnon hooks, and batch login item loads into a single smooth refresh.
+- **Auction House, Zone Radar & Alts**:
+  - Clicking an item in the AH panel no longer causes an Auctionator freeze when you aren't already on Auctionator's Shopping tab.
+  - Zone Radar enforces real L10/L20/L35 profession trainer level gates, stops toasting offline alts, and remembers snoozed alerts across sessions.
+  - Improved disambiguation of two-word alt names across Mail, Shopping, and Sync.
+- **Updated Translations**: all new UI strings translated across English, French, German, Spanish, Italian, Portuguese, and Russian.
+
 ## v0.6.0
 
 A major reliability, data-integrity and performance release: a full codebase audit with an automatic graceful upgrade for existing users.

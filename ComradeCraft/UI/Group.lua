@@ -581,6 +581,34 @@ end
     y = y - 6
   end
 
+  local barterCycles = ns.BarterTTC and ns.BarterTTC.SolveCycles and ns.BarterTTC.SolveCycles() or {}
+  if #barterCycles > 0 then
+    y = y - SectionBar(0, y, LIST_W, "|cff40ff99" .. L["Group Barter Cycles (0% tax)"] .. "|r",
+      L["Value-balanced 2-4 player material swaps (+/-15%, 0g gold required)."]) - 6
+    for i = 1, math.min(#barterCycles, 4) do
+      local cyc = barterCycles[i]
+      local pathTxt = ns.BarterTTC.FormatPath(cyc)
+      local legParts = {}
+      for j = 1, #cyc.legs do
+        local lg = cyc.legs[j]
+        legParts[#legParts + 1] = ("%s: %dx %s"):format(ShortName(lg.from), lg.qty, (ItemInfo(lg.item)) or ("item:" .. lg.item))
+      end
+      local myLeg = ns.BarterTTC.MyLeg(cyc)
+      local valStr = ns.Money and ns.Money(cyc.totalValue) or tostring(cyc.totalValue)
+      local line = ("|cff40ff99%s|r  |cff9d9d9d(%s)|r  %s"):format(pathTxt, valStr, table.concat(legParts, " · "))
+      local _, bh = Label(8, y - 4, line, "GameFontHighlightSmall", LIST_W - (myLeg and 112 or 16))
+      if myLeg then
+        local cRef = cyc
+        local bm = Action(LIST_W - 100, y, L["Prepare Mail"], function()
+          ns.BarterTTC.PrepareMail(cRef)
+        end)
+        bm:SetWidth(96)
+      end
+      y = y - math.max(24, bh + 6)
+    end
+    y = y - 6
+  end
+
   local give = ns.GiveList(ns.CharKey())
   if #give > 0 then
     y = y - SectionBar(0, y, LIST_W, "|cffffd100" .. L["You can give"] .. "|r",

@@ -21,8 +21,10 @@ local function State()
   local a = ComradeCraftDB.alerts
   a.upgradeSeen = a.upgradeSeen or {}
   a.cdAlerted = a.cdAlerted or {}
+  a.cdSoonAlerted = a.cdSoonAlerted or {}
   return a
 end
+local loginCdNotified = {} -- [charKey .. "|" .. spell] notified this session on login
 
 function Alerts.On(kind)
   local s = ComradeCraftDB and ComradeCraftDB.settings and ComradeCraftDB.settings.alerts
@@ -175,6 +177,31 @@ local function Cooldown(spell)
   return start or 0, duration or 0
 end
 
+local function ItemCooldown(itemID)
+  local start, duration
+  if C_Container and C_Container.GetItemCooldown then
+    start, duration = C_Container.GetItemCooldown(itemID)
+  elseif GetItemCooldown then
+    start, duration = GetItemCooldown(itemID)
+  end
+  if Secret(start) or Secret(duration) then return nil end
+  return start or 0, duration or 0
+end
+
+local function CooldownDisplayInfo(spell)
+  local itemID = ns.ITEM_COOLDOWN_BY_SPELL and ns.ITEM_COOLDOWN_BY_SPELL[spell]
+  if itemID then
+    local info = ns.ITEM_COOLDOWNS and ns.ITEM_COOLDOWNS[itemID]
+    local get = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+    local nm, _, _, _, _, _, _, _, _, ic = nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
+    if get then nm, _, _, _, _, _, _, _, _, ic = get(itemID) end
+    if not nm or nm:find("^Item%d+$") then nm = (info and info.label) or nm or ("item:" .. tostring(itemID)) end
+    ic = ic or (GetItemIcon and GetItemIcon(itemID)) or nil
+    return nm, ic, itemID
+  end
+  return ns.SpellName(spell), (C_Spell and C_Spell.GetSpellTexture and C_Spell.GetSpellTexture(spell)) or nil, nil
+end
+
 -- Records, for this character, when each known recipe with a long cooldown is ready again
 -- (server time), so alts' cooldowns can be announced from any character.
 -- Transmutes share one cooldown category with different lengths (10 min to 47 h): every member
@@ -184,6 +211,20 @@ ns.On("UNIT_SPELLCAST_SUCCEEDED", function(unit, _, spell)
   if unit == "player" and spell and GetTime then castAt[spell] = GetTime() end
 end)
 
+local UINT32_ROLLOVER = 4294967.296 -- 2^32 ms in seconds (WoW GetTime() wrap after PC reboot)
+local function RemainingCooldown(start, duration, nowG)
+  if not start or not duration or duration <= 0 then return 0 end
+  local rem = start + duration - nowG
+  -- WoW stores cooldown startTime in uint32 ms; when a multi-day CD started before
+  -- the last OS boot, start wraps near 2^32/1000 (~49.71d) so start > nowG.
+  if start > nowG and rem > duration + 60 then
+    rem = rem - UINT32_ROLLOVER
+  end
+  if rem < 0 then rem = 0 end
+  if rem > duration + 60 then rem = duration end
+  return rem
+end
+
 function Alerts.ScanCooldowns()
   if not (ComradeCraftDB and ComradeCraftDB.chars) then return end
   if InCombatLockdown and InCombatLockdown() then return end -- rescanned on PLAYER_REGEN_ENABLED
@@ -191,17 +232,43 @@ function Alerts.ScanCooldowns()
   c.cooldowns = c.cooldowns or {}
   local long, shared = {}, {}
   local nowS, nowG = Now(), GetTime and GetTime() or 0 -- snapshot once so shared locks never split across a second boundary
+  -- Self-heal any previously stored uint32 rollover timestamps (+49.71d).
+  for sp, readyAt in pairs(c.cooldowns) do
+    if type(readyAt) == "number" and (readyAt - nowS) > 2000000 then
+      local fixed = readyAt
+      while (fixed - nowS) > 2000000 do fixed = fixed - 4294967 end
+      c.cooldowns[sp] = fixed
+    end
+  end
   for _, set in pairs(c.known or {}) do
     for spell in pairs(set) do
       local start, duration = Cooldown(spell)
       if not duration then
         -- unknown now (secret value): keep what we had
       elseif duration > LONG_CD then
-        c.cooldowns[spell] = math.floor(nowS + (start + duration - nowG))
+        c.cooldowns[spell] = math.floor(nowS + RemainingCooldown(start, duration, nowG))
         local k = start .. ":" .. duration
         long[spell], shared[k] = { start, duration, k }, (shared[k] or 0) + 1
       elseif duration == 0 and c.cooldowns[spell] and c.cooldowns[spell] > nowS + 60 then
         c.cooldowns[spell] = nowS -- reset early (a game change): ready
+      end
+    end
+  end
+  -- Scan item-use profession cooldowns (e.g. Salt Shaker #15846 -> spell 19566, 71h).
+  for itemID, info in pairs(ns.ITEM_COOLDOWNS or {}) do
+    local held = (c.bags and (c.bags[itemID] or 0) > 0) or (c.bank and (c.bank[itemID] or 0) > 0)
+      or (GetItemCount and (tonumber(GetItemCount(itemID, true)) or 0) > 0)
+    if held then
+      local start, duration = ItemCooldown(itemID)
+      local sp = info.spell
+      if not duration then
+        -- secret value in combat: keep existing timestamp
+      elseif duration > LONG_CD then
+        c.cooldowns[sp] = math.floor(nowS + RemainingCooldown(start, duration, nowG))
+        local k = "item:" .. itemID .. ":" .. start .. ":" .. duration
+        long[sp], shared[k] = { start, duration, k }, 1
+      elseif duration == 0 and c.cooldowns[sp] and c.cooldowns[sp] > nowS + 60 then
+        c.cooldowns[sp] = nowS
       end
     end
   end
@@ -212,27 +279,111 @@ function Alerts.ScanCooldowns()
     local own = shared[x[3]] == 1 or (castAt[spell] and math.abs(castAt[spell] - x[1]) < 5)
     if own and x[2] > (len[spell] or 0) then len[spell] = math.floor(x[2]) end
   end
+  -- Mirror into unified cross-alt ComradeCraftDB.cooldowns[charKey][spell] = readyAt.
+  local meKey = ns.CharKey and ns.CharKey()
+  if meKey then
+    ComradeCraftDB.cooldowns = ComradeCraftDB.cooldowns or {}
+    if next(c.cooldowns) then
+      local copy = {}
+      for spell, readyAt in pairs(c.cooldowns) do copy[spell] = readyAt end
+      ComradeCraftDB.cooldowns[meKey] = copy
+    else
+      ComradeCraftDB.cooldowns[meKey] = nil
+    end
+  end
 end
 
--- Announces each cooldown that became ready (once per ready time).
-function Alerts.CheckCooldowns()
+local CD_SOON_WINDOW = 7200 -- 2 hours pre-ready heads-up for tracked profession cooldowns
+
+local function CooldownCouponSuffix(spell)
+  if not (ns.Solver and ns.Solver.EvaluateCooldownSpell) then return "" end
+  local val = ns.Solver.EvaluateCooldownSpell(spell)
+  if not (val and val.netPerCast and val.netPerCast > 0 and val.couponPerDay and val.couponPerDay > 0) then return "" end
+  return (" (+%s, ~%s/d)"):format(
+    ns.Money(math.floor(val.netPerCast + 0.5)),
+    ns.Money(math.floor(val.couponPerDay + 0.5)))
+end
+
+-- Announces each cooldown that became ready (once per ready time) OR is within 2h of ready.
+-- When isLogin == true (fired on PLAYER_LOGIN), guarantees a once-per-login reminder for any
+-- currently ready or soon (<2h) tracked profession cooldown across all alts.
+function Alerts.CheckCooldowns(isLogin)
   if not (ComradeCraftDB and ComradeCraftDB.chars and Alerts.On("cooldown")) then return end
   local st = State()
   local seeding = not st.cdSeeded -- first run after the upgrade: past cooldowns are old news
   st.cdSeeded = true
+  local nowS = Now()
+  -- Merge ComradeCraftDB.chars[key].cooldowns (authoritative when present) and ComradeCraftDB.cooldowns.
+  local function NormSpell(id)
+    local icd = ns.ITEM_COOLDOWNS and ns.ITEM_COOLDOWNS[id]
+    return icd and icd.spell or id
+  end
+  local byChar, hasCharCD = {}, {}
   for key, c in pairs(ComradeCraftDB.chars) do
-    local groups = {} -- [readyAt] = lowest spell: spells sharing one lock (transmutes) toast once
-    for spell, readyAt in pairs(c.cooldowns or {}) do
-      local id = key .. "|" .. spell
-      if readyAt <= Now() and st.cdAlerted[id] ~= readyAt then
-        st.cdAlerted[id] = readyAt
-        if not seeding and (not groups[readyAt] or spell < groups[readyAt]) then groups[readyAt] = spell end
+    if type(c) == "table" and type(c.cooldowns) == "table" then
+      hasCharCD[key] = true
+      byChar[key] = {}
+      for spell, readyAt in pairs(c.cooldowns) do
+        if type(spell) == "number" and type(readyAt) == "number" then byChar[key][NormSpell(spell)] = readyAt end
       end
     end
-    for _, spell in pairs(groups) do
-      Alerts.Notify({ title = L["Cooldown ready: %s"]:format(ns.SpellName(spell)),
-        text = L["on %s"]:format(ns.DisplayName(key)),
-        icon = C_Spell and C_Spell.GetSpellTexture and C_Spell.GetSpellTexture(spell) or nil })
+  end
+  for k, v in pairs(type(ComradeCraftDB.cooldowns) == "table" and ComradeCraftDB.cooldowns or {}) do
+    if type(v) == "table" then
+      if type(v.readyAt) == "number" and (type(v.spell) == "number" or type(v.item) == "number") then
+        local ck = v.char or tostring(k)
+        if not hasCharCD[ck] then
+          byChar[ck] = byChar[ck] or {}
+          byChar[ck][NormSpell(v.spell or v.item)] = v.readyAt
+        end
+      elseif not hasCharCD[k] then
+        byChar[k] = byChar[k] or {}
+        for spell, readyAt in pairs(v) do
+          if type(spell) == "number" and type(readyAt) == "number" then
+            byChar[k][NormSpell(spell)] = readyAt
+          end
+        end
+      end
+    end
+  end
+  for key, cdMap in pairs(byChar) do
+    local readyGroups, soonGroups = {}, {}
+    for spell, readyAt in pairs(cdMap) do
+      local id = key .. "|" .. spell
+      if readyAt <= nowS then
+        local fresh = st.cdAlerted[id] ~= readyAt
+        if fresh then st.cdAlerted[id] = readyAt end
+        local shouldFire = (not seeding and fresh) or (isLogin and not loginCdNotified[id])
+        if shouldFire then
+          loginCdNotified[id] = true
+          if not readyGroups[readyAt] or spell < readyGroups[readyAt] then readyGroups[readyAt] = spell end
+        end
+      else
+        local rem = readyAt - nowS
+        local trackedCD = ns.IsCooldownRecipe and ns.IsCooldownRecipe(spell)
+        if trackedCD and rem <= CD_SOON_WINDOW then
+          local freshSoon = st.cdSoonAlerted[id] ~= readyAt
+          if freshSoon then st.cdSoonAlerted[id] = readyAt end
+          local shouldSoon = (not seeding and freshSoon) or (isLogin and not loginCdNotified[id .. ":soon"])
+          if shouldSoon then
+            loginCdNotified[id .. ":soon"] = true
+            if not soonGroups[readyAt] or spell < soonGroups[readyAt] then soonGroups[readyAt] = spell end
+          end
+        end
+      end
+    end
+    for _, spell in pairs(readyGroups) do
+      local dispName, dispIcon, dispItem = CooldownDisplayInfo(spell)
+      Alerts.Notify({ title = L["Cooldown ready: %s"]:format(dispName),
+        text = L["on %s"]:format(ns.DisplayName(key)) .. CooldownCouponSuffix(spell),
+        icon = dispIcon, item = dispItem })
+    end
+    for readyAt, spell in pairs(soonGroups) do
+      local dispName, dispIcon, dispItem = CooldownDisplayInfo(spell)
+      local mins = math.max(1, math.ceil((readyAt - nowS) / 60))
+      Alerts.Notify({ title = L["Cooldown ready soon: %s"]:format(dispName),
+        text = L["on %s (%d min)"]:format(ns.DisplayName(key), mins) .. CooldownCouponSuffix(spell),
+        icon = dispIcon, item = dispItem })
     end
   end
 end
@@ -318,17 +469,21 @@ end
 -- Wiring ----------------------------------------------------------------------------------
 
 local cdPending = false
-ns.On("SPELL_UPDATE_COOLDOWN", function()
+local function ScheduleCooldownScan()
   if cdPending or not C_Timer then return end
   cdPending = true
   C_Timer.After(2, function() cdPending = false Alerts.ScanCooldowns() end)
-end)
+end
+ns.On("SPELL_UPDATE_COOLDOWN", ScheduleCooldownScan)
+ns.On("BAG_UPDATE_COOLDOWN", ScheduleCooldownScan)
 ns.On("PLAYER_REGEN_ENABLED", function() Alerts.ScanCooldowns() end)
 ns.On("PLAYER_LOGIN", function()
   if not C_Timer then return end
-  C_Timer.After(20, function()
+  C_Timer.After(6, function()
     Alerts.ScanCooldowns()
-    Alerts.CheckCooldowns()
+    Alerts.CheckCooldowns(true)
+  end)
+  C_Timer.After(20, function()
     Alerts.CheckUpgrades()
   end)
   if C_Timer.NewTicker then C_Timer.NewTicker(60, Alerts.CheckCooldowns) end

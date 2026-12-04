@@ -251,6 +251,22 @@ function Sync.CleanRecord(r)
     end
   end
   out.reserved = nr > 0 and res or nil
+  -- Opt-in group standing C.O.D. buy bids (max 30, 48h staleness expiry).
+  local cb, ncb = {}, 0
+  local codTTL = (ns.Requests and ns.Requests.COD_BID_TTL) or (48 * 3600)
+  for item, bv in pairs(type(r.codBids) == "table" and r.codBids or {}) do
+    item = Num(item, 1, 2 ^ 31)
+    if item and type(bv) == "table" and ncb < 30 then
+      local q = Num(bv.q or bv.qty, 1, 10000)
+      local p = Num(bv.p or bv.unit, 1, 100000000)
+      local ts = Num(bv.t, 1, nowS + MAX_SKEW)
+      if q and p and ts and (nowS - ts) <= codTTL then
+        cb[item] = { qty = q, unit = p, t = ts }
+        ncb = ncb + 1
+      end
+    end
+  end
+  out.codBids = ncb > 0 and cb or nil
   return out
 end
 
@@ -338,12 +354,13 @@ local function Record(c, key)
       tr[#tr + 1] = { t = e.to, i = e.item, q = e.qty, s = e.sent, a = e.arrives }
     end
   end
+  local codBids = ns.Requests and ns.Requests.BuildLocalCodBids and ns.Requests.BuildLocalCodBids(key) or nil
   return { class = c.class, level = c.level, spec = c.spec, specIcon = c.specIcon,
     specOverride = c.specOverride, bankAlt = c.bankAlt or nil, route = c.route, targets = c.targets, updated = c.updated,
     professions = profs, known = known, owned = owned, equipped = c.equipped, enchants = c.enchants,
     bagSizes = c.bagSizes, farm = nf > 0 and farm or nil, cooldowns = nc > 0 and cds or nil,
     wishlist = #wl > 0 and wl or nil, reserved = nr > 0 and res or nil,
-    inTransit = #tr > 0 and tr or nil }
+    inTransit = #tr > 0 and tr or nil, codBids = codBids }
 end
 
 -- Compact stock-only payload ("S") for fast incremental sync without re-sending recipes/professions.
@@ -373,9 +390,10 @@ local function StockPayload(c, key)
       tr[#tr + 1] = { t = e.to, i = e.item, q = e.qty, s = e.sent, a = e.arrives }
     end
   end
+  local codBids = ns.Requests and ns.Requests.BuildLocalCodBids and ns.Requests.BuildLocalCodBids(key) or nil
   return { u = c.updated or time(), owned = owned, farm = nf > 0 and farm or nil,
     wishlist = #wl > 0 and wl or nil, reserved = nr > 0 and res or nil,
-    inTransit = #tr > 0 and tr or nil }
+    inTransit = #tr > 0 and tr or nil, codBids = codBids }
 end
 
 -- Converts a validated remote record back into wire shape for Mesh Sync relay.
@@ -409,11 +427,24 @@ local function RemoteToWire(rec)
     end
     if #tr == 0 then tr = nil end
   end
+  local cb
+  if type(rec.codBids) == "table" and next(rec.codBids) then
+    local nowS = (GetServerTime and GetServerTime()) or time()
+    local codTTL = (ns.Requests and ns.Requests.COD_BID_TTL) or (48 * 3600)
+    local outCb = {}
+    for item, bv in pairs(rec.codBids) do
+      if type(bv) == "table" and (bv.qty or 0) > 0 and (bv.unit or 0) > 0
+        and type(bv.t) == "number" and (nowS - bv.t) <= codTTL then
+        outCb[item] = { q = bv.qty, p = bv.unit, t = bv.t }
+      end
+    end
+    if next(outCb) then cb = outCb end
+  end
   return { class = rec.class, level = rec.level, spec = rec.spec, specIcon = rec.specIcon,
     specOverride = rec.specOverride, bankAlt = rec.bankAlt or nil, route = rec.route, targets = rec.targets, updated = rec.updated,
     professions = rec.professions, known = known, owned = rec.bags, equipped = rec.equipped,
     enchants = rec.enchants, bagSizes = rec.bagSizes, farm = rec.farm, cooldowns = rec.cooldowns,
-    wishlist = wl, reserved = res, inTransit = tr }
+    wishlist = wl, reserved = res, inTransit = tr, codBids = cb }
 end
 
 local function DB()
@@ -524,7 +555,8 @@ function Sync.Hello(reply)
     end
   end
   return { t = "H", v = PROTO, id = DB().accountId, r = reply or nil, c = chars,
-    m = MeshIndex(), sk = SkillupTotals() }
+    m = MeshIndex(), sk = SkillupTotals(),
+    dr = ns.Demand and ns.Demand.SyncPayload and ns.Demand.SyncPayload() or nil }
 end
 
 -- True when `key` (and optional record/summary) already belongs to one of this account's characters.
@@ -1086,6 +1118,9 @@ function Sync.OnMessage(text, dist, sender)
     local prevChars = peer.chars
     peer.chars = chars
     peer.skillups = peer.included and Sync.CleanSkillups(msg.sk) or nil
+    if peer.included and msg.dr and ns.Demand and ns.Demand.OnPeerRates then
+      ns.Demand.OnPeerRates(id, msg.dr)
+    end
     -- They added us (only added players get HELLOs). Not added back: shown as "wants to
     -- join" + toast so you can accept on the spot. Added: answer once, then fetch changes.
     if not peer.included then
@@ -1165,8 +1200,10 @@ function Sync.OnMessage(text, dist, sender)
     end
     Invalidate()
   elseif msg.t == "F" then
-    -- Shared game data, accepted from any guildmate; ForeverDB keeps one store per sender.
-    if (peer.included or dist == "GUILD") and ns.ForeverDB and ns.ForeverDB.OnRemote then
+    -- Shared game data, accepted from included peers, guildmates, or party/instance when partySync is enabled.
+    local partyOK = (dist == "PARTY" or dist == "INSTANCE_CHAT")
+      and (not ns.ForeverDB or not ns.ForeverDB.PartySyncOn or ns.ForeverDB.PartySyncOn())
+    if (peer.included or dist == "GUILD" or partyOK) and ns.ForeverDB and ns.ForeverDB.OnRemote then
       ns.ForeverDB.OnRemote(id, msg, sender)
     end
   elseif msg.t == "R" then
@@ -1205,6 +1242,7 @@ function Sync.OnMessage(text, dist, sender)
           class = have.class, level = have.level, bankAlt = have.bankAlt,
           updated = s.u, owned = s.owned, farm = s.farm,
           wishlist = s.wishlist, reserved = s.reserved, inTransit = s.inTransit,
+          codBids = s.codBids,
         })
         if clean and (clean.updated or 0) >= (have.updated or 0) then
           have.updated = clean.updated
@@ -1213,6 +1251,7 @@ function Sync.OnMessage(text, dist, sender)
           have.wishlist = clean.wishlist
           have.reserved = clean.reserved
           have.inTransit = clean.inTransit
+          have.codBids = clean.codBids
           RefreshSoon(have)
           if clean.inTransit then
             for _, tr in ipairs(clean.inTransit) do
@@ -1296,6 +1335,7 @@ function Sync.Exclude(id)
   peer.included = false
   peer.chars, peer.skillups = {}, nil
   peer.unshared, peer.helloAt, peer.helloMaxU = nil, nil, nil
+  if ns.Demand and ns.Demand.ForgetPeer then ns.Demand.ForgetPeer(id) end
   requested[id] = nil
   for key, rec in pairs(db.remote) do
     if rec.peer == id then db.remote[key] = nil end

@@ -122,30 +122,86 @@ local function ValidSpec(class, key)
   end
 end
 
--- Resolves canonical spec key for a character: explicit override -> talent tab index -> name -> default.
+local function RefEquipInfo(ref)
+  if not ref or ref == 0 then return nil end
+  local get = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+  if get then
+    local name, _, _, _, _, _, _, _, equipLoc, _, _, classID, subclassID = get(ref)
+    if name and equipLoc and equipLoc ~= "" then
+      return equipLoc, classID, subclassID
+    end
+  end
+  local instant = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+  if instant then
+    local _, _, _, equipLoc, _, classID, subclassID = instant(ref)
+    if equipLoc and equipLoc ~= "" then
+      return equipLoc, classID, subclassID
+    end
+  end
+end
+
+local function EquippedHandSignal(c)
+  if not (c and (c.equipped or c.equippedLinks)) then return nil end
+  local ohRef = (c.equippedLinks and c.equippedLinks[17]) or (c.equipped and c.equipped[17])
+  local ohLoc, ohCls, ohSub = RefEquipInfo(ohRef)
+  if ohLoc == "INVTYPE_SHIELD" or (ohCls == 4 and ohSub == 6) then return "SHIELD" end
+  if ohCls == 2 then return "DW" end
+  local mhRef = (c.equippedLinks and c.equippedLinks[16]) or (c.equipped and c.equipped[16])
+  local mhLoc = RefEquipInfo(mhRef)
+  if mhLoc == "INVTYPE_2HWEAPON" then return "2H" end
+end
+
+local TWO_HAND_DPS_SPECS = { arms = true, fury = true, retribution = true }
+
+-- Resolves canonical spec key for a character: explicit override -> weapon-consistent auto spec -> gear signal -> default.
 function GS.GetSpec(c)
   if not (c and c.class and GS.SPECS[c.class]) then return nil end
   if c.specOverride then
     local v = ValidSpec(c.class, c.specOverride)
     if v then return v end
   end
+  local sig = EquippedHandSignal(c)
+  local autoSpec
   if c.spec then
     local norm = StripAccents(tostring(c.spec))
-    local mapped = ValidSpec(c.class, SPEC_ALIASES[norm] or norm)
-    if mapped then return mapped end
-    -- Partial match for names like "Mage: Frost" or "Feral Combat".
-    for alias, key in pairs(SPEC_ALIASES) do
-      if #alias >= 4 and norm:find(alias, 1, true) then
-        local v = ValidSpec(c.class, key)
-        if v then return v end
+    autoSpec = ValidSpec(c.class, SPEC_ALIASES[norm] or norm)
+    if not autoSpec then
+      -- Partial match for names like "Mage: Frost" or "Feral Combat".
+      for alias, key in pairs(SPEC_ALIASES) do
+        if #alias >= 4 and norm:find(alias, 1, true) then
+          local v = ValidSpec(c.class, key)
+          if v then autoSpec = v break end
+        end
       end
     end
   end
-  if c.specIdx and c.specIdx >= 1 and c.specIdx <= 3 then
+  if not autoSpec and c.specIdx and c.specIdx >= 1 and c.specIdx <= 3 then
     local list = GS.SPECS[c.class]
     -- Map talent tab index 1..3 (Druid tab 3 is restoration, tab 2 is feral).
-    if c.class == "DRUID" and c.specIdx == 3 then return "restoration" end
-    if list[c.specIdx] then return list[c.specIdx] end
+    if c.class == "DRUID" and c.specIdx == 3 then
+      autoSpec = "restoration"
+    elseif list[c.specIdx] then
+      autoSpec = list[c.specIdx]
+    end
+  end
+  if autoSpec then
+    -- Auto-detected 2H/DW DPS spec (e.g. early Benediction/Deflection points) yields to a worn shield on Paladin/Warrior.
+    if sig == "SHIELD" and (c.class == "PALADIN" or c.class == "WARRIOR") and TWO_HAND_DPS_SPECS[autoSpec] then
+      return "protection"
+    end
+    if sig == "2H" and autoSpec == "protection" then
+      return c.class == "PALADIN" and "retribution" or "arms"
+    end
+    return autoSpec
+  end
+  if sig == "SHIELD" and (c.class == "PALADIN" or c.class == "WARRIOR") then
+    return "protection"
+  end
+  if sig == "2H" and c.class == "PALADIN" then
+    return "retribution"
+  end
+  if sig == "DW" and c.class == "WARRIOR" then
+    return "fury"
   end
   return GS.SPECS[c.class][1]
 end
@@ -524,8 +580,10 @@ function GS.ItemFits(item, c, checkLevelFloor, levelAhead)
       local dwLvl = DUAL_WIELD_LEVEL[c.class]
       if not (dwLvl and c.level >= dwLvl) then return false end
     end
-    -- Tank shield specs should not be suggested 2H weapons.
-    if f.equipLoc == "INVTYPE_2HWEAPON" and spec == "protection" then return false end
+    -- Tank shield specs (and shield-wearing Paladins/Warriors without explicit 2H override) should not be suggested 2H weapons.
+    if f.equipLoc == "INVTYPE_2HWEAPON" and (spec == "protection" or ((c.class == "PALADIN" or c.class == "WARRIOR") and not c.specOverride and EquippedHandSignal(c) == "SHIELD")) then
+      return false
+    end
     -- Assassination / Subtlety Rogues (18+) prefer daggers in main hand.
     if c.class == "ROGUE" and (spec == "assassination" or spec == "subtlety") and c.level >= 18
       and f.equipLoc == "INVTYPE_WEAPONMAINHAND" and f.subclassID ~= 15 then

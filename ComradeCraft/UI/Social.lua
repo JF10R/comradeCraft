@@ -44,6 +44,10 @@ function U.RenderWishlist()
   end
   local me = ns.CharKey()
   local chars = ns.AllChars()
+  if ns.Requests and ns.Requests.CodBidsOn then
+    Check(0, y + 1, ns.Requests.CodBidsOn(), function(on) ns.Requests.SetCodBids(on) end)
+    Label(26, y - 4, L["Offer 97% AH C.O.D. on missing mats"], "GameFontHighlightSmall", LIST_W - 270)
+  end
   if Wl and Wl.ShowSaveKitDialog then
     local bKit = Action(LIST_W - 236, y, L["Save as kit"], function() Wl.ShowSaveKitDialog() end)
     bKit:SetWidth(114)
@@ -553,7 +557,13 @@ end
 
 function U.RenderRequests()
   local inc, out = ns.Requests.Lists()
-  local y = Section(0, L["For your characters"],
+  local y = 0
+  if ns.Requests and ns.Requests.CodBidsOn then
+    Check(0, y + 1, ns.Requests.CodBidsOn(), function(on) ns.Requests.SetCodBids(on) end)
+    local _, ch = Label(28, y - 4, L["Offer 97% AH C.O.D. on missing mats"], "GameFontHighlightSmall", LIST_W - 28)
+    y = y - math.max(24, ch + 8)
+  end
+  y = Section(y, L["For your characters"],
     L["Accept, craft, then mark it done; the mail helper attaches the item when you write to them."])
   if #inc == 0 then
     local _, h = Label(0, y, "|cff9d9d9d" .. L["Nobody yet."] .. "|r")

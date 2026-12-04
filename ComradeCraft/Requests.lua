@@ -12,6 +12,11 @@ local RESEND = 60          -- seconds between two resends of unacknowledged chan
 local KEEP_DAYS = 14       -- finished requests are forgotten after this
 local OPEN_DAYS = 60       -- open requests with no change for this long are forgotten too
 local TOMB_DAYS = 35       -- removed ids stay blocked longer than a mail lives (30 days)
+local COD_BID_RATE = 0.97  -- opt-in group standing C.O.D. buy bid (97% AH)
+local COD_BID_TTL = 48 * 3600 -- 48h staleness expiry for group C.O.D. bids
+local MAX_COD_BIDS = 30
+Requests.COD_BID_RATE = COD_BID_RATE
+Requests.COD_BID_TTL = COD_BID_TTL
 local STATUS = { pending = true, accepted = true, crafting = true, shipped = true, declined = true, done = true, cancelled = true }
 local BY_CRAFTER = { accepted = true, crafting = true, shipped = true, declined = true, done = true }
 -- Precedence: a higher rank always wins (a cancel beats a later accept); equal ranks go by time.
@@ -560,7 +565,16 @@ function Requests.ScanInbox()
     if ns.UpdateLDB then ns.UpdateLDB() end
   end
 end
-ns.On("MAIL_INBOX_UPDATE", function() Requests.ScanInbox() end)
+local reqMailTimer = nil
+ns.On("MAIL_INBOX_UPDATE", function()
+  if not (C_Timer and C_Timer.NewTimer) then return Requests.ScanInbox() end
+  if reqMailTimer and reqMailTimer.Cancel then reqMailTimer:Cancel() end
+  reqMailTimer = C_Timer.NewTimer(0.25, function()
+    reqMailTimer = nil
+    if MailFrame and MailFrame.IsShown and not MailFrame:IsShown() then return end
+    Requests.ScanInbox()
+  end)
+end)
 
 -- Pure: builds a multi-profession craft chain for `qty` of `spell` crafted by `targetKey`.
 -- Walks reagents recursively (depth <= 3) and finds any missing intermediate crafted item
@@ -670,6 +684,138 @@ function Requests.SendChain(steps, note)
     ns.Print(L["Craft chain planned (%d steps for %s)."]:format(sent, finalName))
   end
   return sent
+end
+
+-- Opt-in Group Standing Buy Bids (97% AH C.O.D. on missing mats, OFF by default).
+-- Strictly restricted to mutually accepted group peers via Sync.lua (zero public chat/strangers).
+function Requests.CodBidsOn()
+  return ComradeCraftDB ~= nil and type(ComradeCraftDB.settings) == "table"
+    and ComradeCraftDB.settings.groupCodBids == true
+end
+
+function Requests.SetCodBids(on)
+  if not ComradeCraftDB then return false end
+  ComradeCraftDB.settings = ComradeCraftDB.settings or {}
+  ComradeCraftDB.settings.groupCodBids = on and true or nil
+  local c = ComradeCraftDB.chars and ComradeCraftDB.chars[ns.CharKey()]
+  if c then c.updated = time() end
+  if ns.Sync and ns.Sync.MarkDirty then ns.Sync.MarkDirty() end
+  if ns.RefreshWindow then ns.RefreshWindow() end
+  if ns.Mail and ns.Mail.UpdatePanel then ns.Mail.UpdatePanel() end
+  return Requests.CodBidsOn()
+end
+
+function Requests.CodBidUnitPrice(itemID)
+  if not (type(itemID) == "number" and itemID > 0) then return nil end
+  if ns.IsVendorItem and ns.IsVendorItem(itemID) then return nil end
+  if ns.IsBoP and ns.IsBoP(itemID) == true then return nil end
+  local unit = ns.PriceSource and ns.PriceSource(itemID)
+  if type(unit) ~= "number" or unit <= 0 then return nil end
+  return math.max(1, math.floor(unit * COD_BID_RATE + 0.5))
+end
+
+-- Builds standing 97% AH C.O.D. buy bids for local character `charKey` when opted in.
+-- Returns nil when opted out (default) or when no missing priced materials exist.
+function Requests.BuildLocalCodBids(charKey, nowOverride)
+  if not ComradeCraftDB then return nil end
+  charKey = charKey or (ns.CharKey and ns.CharKey())
+  local c = charKey and ComradeCraftDB.chars and ComradeCraftDB.chars[charKey]
+  if not c then return nil end
+  local globalOn = Requests.CodBidsOn()
+  local missing = {}
+  if globalOn then
+    for _, need in pairs(c.needs or {}) do
+      for itemID, qty in pairs(need.items or {}) do
+        if type(itemID) == "number" and qty and qty > 0 then
+          missing[itemID] = (missing[itemID] or 0) + math.floor(qty)
+        end
+      end
+    end
+  end
+  -- Also honor explicit per-item opt-in flags on Wishlist entries (if any).
+  for _, e in ipairs(ComradeCraftDB.wishlist or {}) do
+    if e.char == charKey and (globalOn or e.codBid) and ns.Wishlist and ns.Wishlist.Progress then
+      local prog = ns.Wishlist.Progress(e, c)
+      for _, m in ipairs(prog and prog.mats or {}) do
+        if m.missing and m.missing > 0 and not m.vendor then
+          missing[m.item] = math.max(missing[m.item] or 0, math.floor(m.missing))
+        end
+      end
+    end
+  end
+  if not next(missing) then return nil end
+  local now = tonumber(nowOverride) or Now()
+  local cands = {}
+  for itemID, qty in pairs(missing) do
+    local bidUnit = Requests.CodBidUnitPrice(itemID)
+    if bidUnit and bidUnit > 0 and qty > 0 then
+      local q = math.min(10000, math.floor(qty))
+      cands[#cands + 1] = { item = itemID, q = q, p = bidUnit, total = q * bidUnit }
+    end
+  end
+  if #cands == 0 then return nil end
+  table.sort(cands, function(a, b)
+    if a.total ~= b.total then return a.total > b.total end
+    return a.item < b.item
+  end)
+  local out = {}
+  for i = 1, math.min(#cands, MAX_COD_BIDS) do
+    local x = cands[i]
+    out[x.item] = { q = x.q, p = x.p, t = now }
+  end
+  return out
+end
+
+-- Active (<48h) standing C.O.D. bids from mutually included group peers for `itemID`.
+function Requests.PeerCodBids(itemID, nowOverride)
+  local out = {}
+  if not (ComradeCraftDB and type(itemID) == "number" and itemID > 0) then return out end
+  local now = tonumber(nowOverride) or Now()
+  for key, c in pairs(ns.AllChars and ns.AllChars() or {}) do
+    if c.peer and type(c.codBids) == "table" then
+      local b = c.codBids[itemID]
+      if type(b) == "table" and (b.qty or 0) > 0 and (b.unit or 0) > 0
+        and type(b.t) == "number" and (now - b.t) <= COD_BID_TTL then
+        out[#out + 1] = { key = key, class = c.class, peer = c.peer, item = itemID,
+          qty = b.qty, unit = b.unit, t = b.t }
+      end
+    end
+  end
+  table.sort(out, function(a, b)
+    if a.unit ~= b.unit then return a.unit > b.unit end
+    if a.qty ~= b.qty then return a.qty > b.qty end
+    return a.key < b.key
+  end)
+  return out
+end
+
+-- Active (<48h) standing C.O.D. bids map for a specific mutually included peer character `toKey`.
+function Requests.PeerCodBidsForChar(toKey, nowOverride)
+  local out = {}
+  if not (ComradeCraftDB and toKey) then return out end
+  local c = ns.AllChars and ns.AllChars()[toKey]
+  if not (c and c.peer and type(c.codBids) == "table") then return out end
+  local now = tonumber(nowOverride) or Now()
+  for itemID, b in pairs(c.codBids) do
+    if type(itemID) == "number" and type(b) == "table" and (b.qty or 0) > 0 and (b.unit or 0) > 0
+      and type(b.t) == "number" and (now - b.t) <= COD_BID_TTL then
+      out[itemID] = { qty = b.qty, unit = b.unit, t = b.t }
+    end
+  end
+  return out
+end
+
+-- Tooltip lines for active group peer C.O.D. bids on `itemID` (adds nothing when none exist).
+function Requests.AddCodTooltip(tooltip, itemID)
+  if not (tooltip and itemID and itemID > 0) then return end
+  local bids = Requests.PeerCodBids(itemID)
+  if #bids == 0 then return end
+  for i = 1, math.min(#bids, 3) do
+    local b = bids[i]
+    tooltip:AddLine(L["Group C.O.D. Bid: %s @ 97%% AH (%s/u, x%d)"]:format(
+      ns.DisplayName(b.key), ns.Money(b.unit), b.qty), 1, 0.82, 0.25)
+  end
+  tooltip:Show()
 end
 
 -- Request dialog: quantity + note, from a recipe of a group member's character ------------

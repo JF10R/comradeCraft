@@ -55,8 +55,10 @@ Data\Recipes.lua
 Data\ItemMeta.lua
 Data\Npcs.lua
 Data\DropRates.lua
+Demand.lua
 Pricing.lua
 Goldmaking.lua
+Solver.lua
 Needs.lua
 GroupNeeds.lua
 Reserve.lua
@@ -82,6 +84,7 @@ Tools.lua
 ForeverDB.lua
 Loot.lua
 Synergies.lua
+BarterTTC.lua
 Audit.lua
 ZoneRadar.lua
 FarmAdvice.lua

@@ -210,6 +210,24 @@ function Mail.ItemsFor(to)
       end
     end
   end
+  -- 5. Active (<48h) opt-in Group C.O.D. standing bids from peer `to` matching unbound bag items.
+  local peerBids = ns.Requests and ns.Requests.PeerCodBidsForChar and ns.Requests.PeerCodBidsForChar(to) or {}
+  if next(peerBids) then
+    for _, row in ipairs(out) do
+      local b = peerBids[row.item]
+      if b then row.codUnit = b.unit end
+    end
+    for itemID, b in pairs(peerBids) do
+      local avail = (not bound[itemID]) and not (ns.IsBoP and ns.IsBoP(itemID) == true)
+        and math.max(0, (bags[itemID] or 0) - (already[itemID] or 0)) or 0
+      if avail > 0 then
+        local take = math.min(avail, b.qty)
+        already[itemID] = (already[itemID] or 0) + take
+        out[#out + 1] = { item = itemID, n = take, inBags = take, inBank = 0,
+          step = 2, codBid = true, codUnit = b.unit }
+      end
+    end
+  end
   table.sort(out, function(a, b)
     local ab, bb = (a.inBags or 0) > 0, (b.inBags or 0) > 0
     if ab ~= bb then return ab end
@@ -314,6 +332,22 @@ function Mail.Recipients()
         if inBags > 0 then e.bagItems = e.bagItems + 1 else e.bankItems = e.bankItems + 1 end
         e.bestUrg = 1
         e.hasRequest = true
+      end
+    end
+  end
+  -- 5. Mutually included peers with active (<48h) opt-in Group C.O.D. bids for items in our bags.
+  if ns.Requests and ns.Requests.PeerCodBidsForChar then
+    for pKey, pc in pairs(chars) do
+      if pc.peer and pKey ~= me and type(pc.codBids) == "table" then
+        for itemID, b in pairs(ns.Requests.PeerCodBidsForChar(pKey)) do
+          if (bags[itemID] or 0) > 0 and not bound[itemID] and not (ns.IsBoP and ns.IsBoP(itemID) == true) then
+            local e = Entry(pKey)
+            e.items = e.items + 1
+            e.bagItems = e.bagItems + 1
+            e.bestUrg = math.min(e.bestUrg, 2)
+            e.hasCodBid = true
+          end
+        end
       end
     end
   end
@@ -501,6 +535,121 @@ function Mail.Prepare(to)
   end
 end
 
+-- Active (<48h) Group C.O.D. standing bids from peer `to` that can be filled from our bags.
+function Mail.CodBidsFor(to, nowOverride)
+  local out, grandTotal = {}, 0
+  if not (to and ns.Requests and ns.Requests.PeerCodBidsForChar) then return out, grandTotal end
+  local bids = ns.Requests.PeerCodBidsForChar(to, nowOverride)
+  if not next(bids) then return out, grandTotal end
+  local meData = ns.CharData()
+  local bags = meData and meData.bags or {}
+  local bound = meData and meData.bound or {}
+  for itemID, b in pairs(bids) do
+    local inBags = (not bound[itemID]) and not (ns.IsBoP and ns.IsBoP(itemID) == true) and (bags[itemID] or 0) or 0
+    local sendN = math.min(inBags, b.qty or 0)
+    if sendN > 0 and (b.unit or 0) > 0 then
+      local tot = math.floor(sendN * b.unit)
+      out[#out + 1] = { item = itemID, n = sendN, qtyWanted = b.qty, unit = b.unit, total = tot }
+      grandTotal = grandTotal + tot
+    end
+  end
+  table.sort(out, function(a, b)
+    if a.total ~= b.total then return a.total > b.total end
+    return a.item < b.item
+  end)
+  return out, grandTotal
+end
+
+-- Fills the Blizzard/Postbox C.O.D. copper input box (never auto-sends: 1 human click to Send).
+local function ApplySendMailCodCopper(copper)
+  copper = math.max(0, math.floor(tonumber(copper) or 0))
+  local pb, pbSend = PostboxSend()
+  if pb and pbSend then
+    if pbSend.CODButton then
+      if pbSend.CODButton.SetChecked then pcall(pbSend.CODButton.SetChecked, pbSend.CODButton, true) end
+      if pbSend.CODButton.Click then pcall(pbSend.CODButton.Click, pbSend.CODButton) end
+    end
+    if pbSend.MoneyFrame and MoneyInputFrame_SetCopper then
+      pcall(MoneyInputFrame_SetCopper, pbSend.MoneyFrame, copper)
+    end
+    if pbSend.SubjectBox and (pbSend.SubjectBox:GetText() or "") == "" then
+      pbSend.SubjectBox:SetText("ComradeCraft C.O.D.")
+    end
+    return
+  end
+  if SendMailCODButton then
+    if SendMailCODButton.Click then pcall(SendMailCODButton.Click, SendMailCODButton)
+    elseif SendMailCODButton.SetChecked then pcall(SendMailCODButton.SetChecked, SendMailCODButton, true) end
+  end
+  if SendMailRadioButton_OnClick then pcall(SendMailRadioButton_OnClick, 2) end
+  if SendMailMoney and MoneyInputFrame_SetCopper then
+    pcall(MoneyInputFrame_SetCopper, SendMailMoney, copper)
+  else
+    local g = math.floor(copper / 10000)
+    local s = math.floor(copper / 100) % 100
+    local c = copper % 100
+    if SendMailMoneyGold and SendMailMoneyGold.SetText then SendMailMoneyGold:SetText(tostring(g)) end
+    if SendMailMoneySilver and SendMailMoneySilver.SetText then SendMailMoneySilver:SetText(tostring(s)) end
+    if SendMailMoneyCopper and SendMailMoneyCopper.SetText then SendMailMoneyCopper:SetText(tostring(c)) end
+  end
+  if SendMailSubjectEditBox and (SendMailSubjectEditBox:GetText() or "") == "" then
+    SendMailSubjectEditBox:SetText("ComradeCraft C.O.D.")
+  end
+end
+
+-- 1-click helper: prepares recipient, bag attachments, and fills the C.O.D. copper box
+-- for a mutually synced group peer's active 97% AH bid. Never calls SendMail (human clicks Send).
+function Mail.PrepareCod(to, itemID, qty, unitCopper)
+  if not isOpen then
+    ns.Print(L["Open a mailbox first."])
+    return false
+  end
+  local plan, totalCopper, totalUnits = {}, 0, 0
+  if itemID and itemID > 0 then
+    local meData = ns.CharData()
+    local inBags = (meData and meData.bags and meData.bags[itemID]) or 0
+    local bids = ns.Requests and ns.Requests.PeerCodBidsForChar and ns.Requests.PeerCodBidsForChar(to) or {}
+    local b = bids[itemID]
+    local u = tonumber(unitCopper) or (b and b.unit) or 0
+    local want = tonumber(qty) or (b and b.qty) or 0
+    local take = math.min(inBags, math.max(0, math.floor(want)))
+    if take <= 0 or u <= 0 then return false end
+    plan[1] = { item = itemID, n = take }
+    totalCopper, totalUnits = math.floor(take * u), take
+  else
+    local bids = Mail.CodBidsFor(to)
+    local maxAtt = MaxAttachments()
+    for i = 1, math.min(#bids, maxAtt) do
+      local b = bids[i]
+      plan[#plan + 1] = { item = b.item, n = b.n }
+      totalCopper = totalCopper + b.total
+      totalUnits = totalUnits + b.n
+    end
+  end
+  if #plan == 0 or totalCopper <= 0 then
+    ns.Print(L["Nothing to give to %s."]:format(ns.DisplayName(to)))
+    return false
+  end
+  if not EnsureSendForm(to) then
+    if running then ResetQueue() end
+    return false
+  end
+  if queueTo ~= to then ResetQueue() end
+  queueTo, queueBox = to, Mail.CurrentRecipient() or to
+  for _, p in ipairs(plan) do
+    local dup = false
+    for _, job in ipairs(queue) do if job.item == p.item then dup = true break end end
+    if not dup then queue[#queue + 1] = { item = p.item, n = p.n } end
+  end
+  ApplySendMailCodCopper(totalCopper)
+  if not running then
+    running = true
+    Step()
+  end
+  ns.Print(L["C.O.D. mail prepared for %s (%s): verify and click Send."]:format(ns.DisplayName(to), ns.Money(totalCopper)))
+  return true, totalCopper, totalUnits
+end
+
 -- Attaches a single item stack/amount for `to`.
 function Mail.PrepareItem(to, item, n)
   if not isOpen then
@@ -563,9 +712,11 @@ local function ItemInfo(id)
   return name, link, icon
 end
 
-local function ItemReason(it)
+local function ItemReason(it, toKey)
   local base
-  if it.reserved then
+  if it.codBid then
+    base = L["Group C.O.D. Bid: %s @ 97%% AH"]:format(ns.DisplayName(toKey or ""))
+  elseif it.reserved then
     base = L["Reserved"]
   elseif it.request then
     local sn = it.spell and it.spell > 0 and ns.SpellName and ns.SpellName(it.spell)
@@ -582,6 +733,10 @@ local function ItemReason(it)
   if it.convertsTo then
     local tn = ns.ItemName and ns.ItemName(it.convertsTo) or ("item:" .. it.convertsTo)
     return base ~= "" and (base .. " -> " .. tn) or ("-> " .. tn)
+  end
+  if it.codUnit and not it.codBid then
+    local codTag = L["97%% AH C.O.D.: %s/u"]:format(ns.Money(it.codUnit))
+    return base ~= "" and (base .. " · " .. codTag) or codTag
   end
   return base
 end
@@ -657,6 +812,7 @@ local function UpdatePanel()
   local to = Mail.CurrentRecipient()
   local used = 0 -- rows stay shown across redraws (no tooltip flicker); the tail is hidden below
   if panel.nextBtn then panel.nextBtn:Hide() end
+  if panel.codBtn then panel.codBtn:Hide() end
   local y = -32
   local chars = ns.AllChars()
   if to then
@@ -703,7 +859,7 @@ local function UpdatePanel()
         else
           r.qty:SetText("|cffffd100x" .. inBags .. "|r")
         end
-        r.sub:SetText(ItemReason(it))
+        r.sub:SetText(ItemReason(it, to))
         r:Show()
         if changed and GameTooltip and GameTooltip:IsOwned(r) then r:GetScript("OnEnter")(r) end
         y = y - 30
@@ -723,6 +879,15 @@ local function UpdatePanel()
     button:SetPoint("TOPLEFT", 10, y - 4)
     button:Show()
     y = y - 30
+    local codItems, codTotal = Mail.CodBidsFor(to)
+    if panel.codBtn and #codItems > 0 and codTotal > 0 then
+      panel.codBtn.to = to
+      panel.codBtn:SetText(L["Prepare C.O.D. (%s)"]:format(ns.Money(codTotal)))
+      panel.codBtn:ClearAllPoints()
+      panel.codBtn:SetPoint("TOPLEFT", 10, y - 2)
+      panel.codBtn:Show()
+      y = y - 26
+    end
     local nextKey, nextCount = Mail.NextRecipient(to)
     if nextKey and panel.nextBtn then
       panel.nextBtn.nextKey = nextKey
@@ -777,6 +942,7 @@ local function UpdatePanel()
           or ns.Plural(rec.bagItems, "%d item", "%d items"))
         local sub = table.concat(rec.profs, ", ")
         if rec.hasRequest then sub = sub ~= "" and (sub .. ", " .. L["craft request"]) or L["craft request"] end
+        if rec.hasCodBid then sub = sub ~= "" and (sub .. ", " .. L["Group C.O.D. Bid"]) or L["Group C.O.D. Bid"] end
         if bankOnly then sub = sub ~= "" and (sub .. " (" .. L["in bank"] .. ")") or L["in bank"] end
         r.sub:SetText(sub)
         r:Show()
@@ -901,6 +1067,24 @@ local function CreatePanel()
   button:SetSize(PANEL_W - 20, 22)
   button:SetText(L["Attach what they need"])
   button:SetScript("OnClick", function(self) if self.to then Mail.Prepare(self.to) end end)
+  panel.codBtn = CreateFrame("Button", "ComradeCraftMailCodButton", panel, "UIPanelButtonTemplate")
+  panel.codBtn:SetSize(PANEL_W - 20, 22)
+  panel.codBtn:SetText(L["Prepare C.O.D."])
+  panel.codBtn:SetScript("OnClick", function(self) if self.to then Mail.PrepareCod(self.to) end end)
+  panel.codBtn:SetScript("OnEnter", function(self)
+    if not self.to then return end
+    local bids, tot = Mail.CodBidsFor(self.to)
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:AddLine(L["Group C.O.D. Bid: %s @ 97%% AH"]:format(ns.DisplayName(self.to)), 1, 0.82, 0)
+    for _, b in ipairs(bids) do
+      GameTooltip:AddDoubleLine(("%dx %s"):format(b.n, ns.ItemName and ns.ItemName(b.item) or ("item:" .. b.item)),
+        ns.Money(b.total), 1, 1, 1, 1, 0.82, 0.25)
+    end
+    GameTooltip:AddLine(L["Fills recipient, attachments and C.O.D. copper (you click Send)."], 0.6, 0.85, 1, true)
+    GameTooltip:Show()
+  end)
+  panel.codBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  panel.codBtn:Hide()
   panel.nextBtn = CreateFrame("Button", "ComradeCraftMailNextButton", panel, "UIPanelButtonTemplate")
   panel.nextBtn:SetSize(PANEL_W - 20, 20)
   panel.nextBtn:SetScript("OnClick", function(self)
@@ -985,8 +1169,21 @@ ns.On("MAIL_SEND_SUCCESS", function()
   if C_Timer and C_Timer.After then C_Timer.After(0.25, OnMailChanged) else OnMailChanged() end
 end)
 ns.On("MAIL_FAILED", function() pendingSend = nil end)
-ns.On("MAIL_CLOSED", function() pendingSend = nil OnMailboxHide() end)
-ns.On("BAG_UPDATE_DELAYED", function() if isOpen then OnMailChanged() end end) -- Bags.lua refreshes itself
+local mailBagTimer = nil
+ns.On("MAIL_CLOSED", function()
+  if mailBagTimer and mailBagTimer.Cancel then mailBagTimer:Cancel(); mailBagTimer = nil end
+  pendingSend = nil
+  OnMailboxHide()
+end)
+ns.On("BAG_UPDATE_DELAYED", function()
+  if not isOpen then return end
+  if not (C_Timer and C_Timer.NewTimer) then return OnMailChanged() end
+  if mailBagTimer and mailBagTimer.Cancel then mailBagTimer:Cancel() end
+  mailBagTimer = C_Timer.NewTimer(0.25, function()
+    mailBagTimer = nil
+    if isOpen then OnMailChanged() end
+  end)
+end) -- Bags.lua refreshes itself
 ns.On("MAIL_SEND_INFO_UPDATE", OnMailChanged)
 
 -- Writes a craft request as a mail (opt-in mode): recipient, subject, note. Never sends.

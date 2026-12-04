@@ -457,11 +457,23 @@ end
 -- Last unfiltered AH name search ({ text = lowercase, exact, t }), set by the hooks below.
 local ahQuery
 
+local ahMissingTimer = nil
+local function QueueAHMissingRefresh()
+  if not ns.RequestRefresh then return end
+  if not (C_Timer and C_Timer.NewTimer) then return ns.RequestRefresh() end
+  if ahMissingTimer and ahMissingTimer.Cancel then ahMissingTimer:Cancel() end
+  ahMissingTimer = C_Timer.NewTimer(2.0, function()
+    ahMissingTimer = nil
+    ns.RequestRefresh()
+  end)
+end
+
 -- After a search whose results are complete: a watched recipe item (ns.ahRecipeItems) whose name
 -- matches the search but is absent from `present` is marked unlisted for a day.
 local function MarkAHMissing(present)
   local q = ahQuery
   if not (q and ComradeCraftDB) or time() - q.t > 30 or ns.IsNeutralAH() then return end
+  ahQuery = nil -- consume one-shot search so subsequent addon/background pages never re-match it!
   local get = (C_Item and C_Item.GetItemInfo) or GetItemInfo
   ComradeCraftDB.ahMissing = ComradeCraftDB.ahMissing or {}
   local miss, now, changed = ComradeCraftDB.ahMissing, time(), false
@@ -478,16 +490,55 @@ local function MarkAHMissing(present)
     local match = name and (q.exact and name == q.text or not q.exact and name:find(q.text, 1, true))
     if match and not present[item] and not miss[item] then miss[item], changed = now, true end
   end
-  if changed and ns.RequestRefresh then ns.RequestRefresh() end
+  if changed then QueueAHMissingRefresh() end
 end
+
+-- Standalone L2 depth book (top-5 price/qty levels) bounded to <= 250 items.
+local MAX_AH_BOOK = 250
+local function RecordAHBookLevels(item, levels)
+  if not (ComradeCraftDB and type(item) == "number" and item > 0 and type(levels) == "table" and #levels > 0)
+    or ns.IsNeutralAH() then return end
+  ComradeCraftDB.ahBook = ComradeCraftDB.ahBook or {}
+  local dbBook = ComradeCraftDB.ahBook
+  if not dbBook[item] then
+    local n = 0
+    for _ in pairs(dbBook) do n = n + 1 end
+    while n >= MAX_AH_BOOK do
+      local oldId, oldT
+      for id, e in pairs(dbBook) do
+        local et = type(e) == "table" and tonumber(e.t) or 0
+        if not oldId or et < oldT then oldId, oldT = id, et end
+      end
+      if not oldId then break end
+      dbBook[oldId] = nil
+      n = n - 1
+    end
+  end
+  local top5, totalQty = {}, 0
+  for i = 1, #levels do
+    local lv = levels[i]
+    if lv and lv.price and lv.price > 0 and lv.qty and lv.qty > 0 then
+      totalQty = totalQty + lv.qty
+      if #top5 < 5 then
+        top5[#top5 + 1] = { price = math.floor(lv.price), qty = math.floor(lv.qty) }
+      end
+    end
+  end
+  if #top5 == 0 then return end
+  local p1, q1 = top5[1].price, top5[1].qty
+  local p2 = top5[2] and top5[2].price or p1
+  dbBook[item] = { p1 = p1, q1 = q1, p2 = p2, qty = totalQty, t = time(), levels = top5 }
+end
+ns.RecordAHBookLevels = RecordAHBookLevels
 
 -- n: listings of the item in a browse result (crowding for ns.SaleCap), nil when unknown.
 local function RecordAHPrice(item, unitPrice, exact, n)
   if not (ComradeCraftDB and item and unitPrice and unitPrice > 0) or ns.IsNeutralAH() then return end
+  if ns.RecordVendorSell then ns.RecordVendorSell(item) end
   local miss = ComradeCraftDB.ahMissing
   if miss and miss[item] then
     miss[item] = nil
-    if ns.RequestRefresh then ns.RequestRefresh() end
+    QueueAHMissingRefresh()
   end
   ComradeCraftDB.ahPrices = ComradeCraftDB.ahPrices or {}
   local cur = ComradeCraftDB.ahPrices[item]
@@ -542,31 +593,87 @@ local function ScanAHBrowse(added)
   if recordedAny or not ns.PriceSource then ns.DetectPriceSource(recordedAny) end
 end
 
--- Commodity search: results come sorted by unit price, the first is the lowest buyout.
+-- Commodity search: results come sorted by unit price; capture lowest buyout, top-5 depth levels,
+-- vendor sell price, and feed the standalone LIFO demand engine.
 local function ScanAHCommodity(itemID)
-  local f = C_AuctionHouse and C_AuctionHouse.GetCommoditySearchResultInfo
+  local C = C_AuctionHouse
+  local f = C and C.GetCommoditySearchResultInfo
   if not (f and itemID) then return end
-  local ok, r = pcall(f, itemID, 1)
-  if ok and type(r) == "table" and type(r.unitPrice) == "number" then
-    RecordAHPrice(itemID, r.unitPrice, true)
+  if ns.RecordVendorSell then ns.RecordVendorSell(itemID) end
+  local num = 1
+  if C.GetNumCommoditySearchResults then
+    local okN, n = pcall(C.GetNumCommoditySearchResults, itemID)
+    if okN and type(n) == "number" and n > 0 then num = math.min(n, 200) end
+  end
+  local byPrice, prices, rawBuckets, totalQty, bestPrice = {}, {}, {}, 0, nil
+  for i = 1, num do
+    local ok, r = pcall(f, itemID, i)
+    if ok and type(r) == "table" and type(r.unitPrice) == "number" and r.unitPrice > 0 then
+      local up = math.floor(r.unitPrice)
+      local q = math.max(1, math.floor(tonumber(r.quantity) or 1))
+      if not bestPrice or up < bestPrice then bestPrice = up end
+      if not byPrice[up] then prices[#prices + 1] = up end
+      byPrice[up] = (byPrice[up] or 0) + q
+      totalQty = totalQty + q
+      rawBuckets[#rawBuckets + 1] = { unitPrice = up, quantity = q }
+    end
+  end
+  if bestPrice then
+    table.sort(prices)
+    local levels = {}
+    for i = 1, #prices do
+      local p = prices[i]
+      levels[i] = { price = p, qty = byPrice[p] }
+    end
+    RecordAHPrice(itemID, bestPrice, true, totalQty > 0 and totalQty or nil)
+    RecordAHBookLevels(itemID, levels)
+    if ns.Demand and ns.Demand.ObserveCommodity then
+      ns.Demand.ObserveCommodity(itemID, rawBuckets)
+    end
     ns.DetectPriceSource(true)
   end
 end
 
--- Item search: lowest single-item buyout (bid-only auctions have no buyoutAmount).
+-- Item search: lowest single-item buyout, top-5 depth levels, vendor sell price, and LIFO lot observation.
 local function ScanAHItemSearch(itemKey)
   local C = C_AuctionHouse
   if not (C and C.GetNumItemSearchResults and C.GetItemSearchResultInfo
     and type(itemKey) == "table" and itemKey.itemID) then return end
+  local itemID = itemKey.itemID
+  if ns.RecordVendorSell then ns.RecordVendorSell(itemID) end
   local okN, n = pcall(C.GetNumItemSearchResults, itemKey)
-  local best
+  local best, bestAny, byPrice, prices, lots, totalQty = nil, nil, {}, {}, {}, 0
   for i = 1, (okN and type(n) == "number") and math.min(n, 200) or 0 do
     local ok, r = pcall(C.GetItemSearchResultInfo, itemKey, i)
     local b = ok and type(r) == "table" and r.buyoutAmount
-    if type(b) == "number" and b > 0 and (r.quantity or 1) <= 1 and (not best or b < best) then best = b end
+    if type(b) == "number" and b > 0 then
+      local q = math.max(1, math.floor(tonumber(r.quantity) or 1))
+      local up = math.floor(b / q)
+      if up > 0 then
+        if q <= 1 and (not best or b < best) then best = b end
+        if not bestAny or up < bestAny then bestAny = up end
+        if not byPrice[up] then prices[#prices + 1] = up end
+        byPrice[up] = (byPrice[up] or 0) + q
+        totalQty = totalQty + q
+        if type(r.auctionID) == "number" and r.auctionID > 0 then
+          lots[#lots + 1] = { auctionID = r.auctionID, unitPrice = up, quantity = q, timeLeft = r.timeLeft }
+        end
+      end
+    end
   end
-  if best then
-    RecordAHPrice(itemKey.itemID, best, true)
+  local chosen = best or bestAny
+  if chosen then
+    table.sort(prices)
+    local levels = {}
+    for i = 1, #prices do
+      local p = prices[i]
+      levels[i] = { price = p, qty = byPrice[p] }
+    end
+    RecordAHPrice(itemID, chosen, true, totalQty > 0 and totalQty or nil)
+    RecordAHBookLevels(itemID, levels)
+    if #lots > 0 and ns.Demand and ns.Demand.ObserveItemLots then
+      ns.Demand.ObserveItemLots(itemID, lots)
+    end
     ns.DetectPriceSource(true)
   end
 end
@@ -616,14 +723,225 @@ function ns.BrowseFiltersHide(filters)
   end
   return false, set[AHF("ExactMatch", 3)] or false
 end
+-- Zero-Click Background AH Pricer (read-only SendSearchQuery while AuctionHouseFrame is open,
+-- gated on IsThrottledMessageSystemReady, <= 2.5 queries/sec, yields 3s on player input/search).
+local AUTO_PRICE_INTERVAL = 0.45 -- 2.22 queries/sec (strictly <= 2.5 q/s)
+local AUTO_PRICE_STALE_SEC = 1800 -- 30m staleness refresh threshold
+local AUTO_PRICE_YIELD_SEC = 3.0
+local autoAHOpen, autoYieldUntil, autoInFlight, autoElapsed = false, 0, false, 0
+local autoQueue, autoCursor, autoTotal, autoTried, autoHookedFrame = {}, 0, 0, {}, nil
+
+local function MonoNow(override)
+  return tonumber(override) or (GetTime and GetTime()) or time()
+end
+
+function ns.AutoPriceEnabled()
+  return not (ComradeCraftDB and ComradeCraftDB.settings and ComradeCraftDB.settings.autoPriceAH == false)
+end
+
+function ns.YieldAutoPrice(sec, nowOverride)
+  local t = MonoNow(nowOverride) + (tonumber(sec) or AUTO_PRICE_YIELD_SEC)
+  if t > autoYieldUntil then autoYieldUntil = t end
+end
+
+local function IsAutoPriceStale(itemID, nowEpoch)
+  local ap = ComradeCraftDB and ComradeCraftDB.ahPrices and ComradeCraftDB.ahPrices[itemID]
+  local ab = ComradeCraftDB and ComradeCraftDB.ahBook and ComradeCraftDB.ahBook[itemID]
+  local apFresh = type(ap) == "table" and (ap.price or 0) > 0 and (nowEpoch - (ap.t or 0)) <= AUTO_PRICE_STALE_SEC
+  local abFresh = type(ab) == "table" and (ab.p1 or 0) > 0 and (nowEpoch - (ab.t or 0)) <= AUTO_PRICE_STALE_SEC
+  return not (apFresh and abFresh)
+end
+
+-- Collects unpriced/stale (>30m) active plan reagents, crafted outputs, and visible unlearned BoE patterns.
+function ns.BuildAutoPriceQueue(nowEpoch)
+  nowEpoch = tonumber(nowEpoch) or time()
+  local c = ComradeCraftDB and ComradeCraftDB.chars and ComradeCraftDB.chars[ns.CharKey()]
+  local seen, out = {}, {}
+  local function Push(itemID)
+    if type(itemID) ~= "number" or itemID <= 0 or seen[itemID] then return end
+    if ns.IsVendorItem and ns.IsVendorItem(itemID) then return end
+    if ns.IsBoP and ns.IsBoP(itemID) == true then return end
+    seen[itemID] = true
+    if not autoTried[itemID] and IsAutoPriceStale(itemID, nowEpoch) then
+      out[#out + 1] = itemID
+    end
+  end
+  if c then
+    -- 1. Active plan reagents (all professions + Wishlist line 0).
+    for _, need in pairs(c.needs or {}) do
+      for itemID, qty in pairs(need.items or {}) do
+        if qty > 0 then Push(itemID) end
+      end
+      -- 2. Crafted outputs of active plan steps.
+      for _, st in ipairs(need.plan or {}) do
+        local r = st.spell and ns.Recipes and ns.Recipes[st.spell]
+        if r and r[5] and r[5] > 0 then Push(r[5]) end
+      end
+    end
+    for _, e in ipairs(ComradeCraftDB and ComradeCraftDB.wishlist or {}) do
+      if e.char == ns.CharKey() and e.item and e.item > 0 then Push(e.item) end
+    end
+  end
+  -- 3. Visible unlearned BoE patterns from AuctionPanel.
+  if ns.AuctionPanel and ns.AuctionPanel.BoEPatternIDs then
+    for _, p in ipairs(ns.AuctionPanel.BoEPatternIDs() or {}) do
+      if p and p.item then Push(p.item) end
+    end
+  end
+  return out
+end
+
+function ns.AutoPriceStatus()
+  local done = math.min(autoCursor, autoTotal)
+  return done, autoTotal, autoAHOpen and ns.AutoPriceEnabled() and done < autoTotal
+end
+
+local autoFrame = CreateFrame("Frame")
+autoFrame:Hide()
+
+local function StopAutoPrice()
+  autoFrame:Hide()
+  autoElapsed = 0
+end
+
+local function RefreshAutoPriceQueue()
+  autoQueue = ns.BuildAutoPriceQueue()
+  autoCursor = 0
+  autoTotal = #autoQueue
+  if autoAHOpen and ns.AutoPriceEnabled() and autoTotal > 0 and not ns.IsNeutralAH() then
+    autoElapsed = AUTO_PRICE_INTERVAL
+    autoFrame:Show()
+  else
+    StopAutoPrice()
+  end
+end
+
+-- Executes at most ONE read-only SendSearchQuery step if AH is open, ready, and not yielded.
+function ns.AutoPriceStep(nowOverride)
+  if not (autoAHOpen and ns.AutoPriceEnabled()) then StopAutoPrice() return false end
+  if ns.HasExternalAutoPricer and ns.HasExternalAutoPricer() then StopAutoPrice() return false end
+  if ns.IsNeutralAH and ns.IsNeutralAH() then StopAutoPrice() return false end
+  if InCombatLockdown and InCombatLockdown() then return false end
+  if AuctionHouseFrame and AuctionHouseFrame.IsShown and not AuctionHouseFrame:IsShown() then
+    StopAutoPrice()
+    return false
+  end
+  local nowM = MonoNow(nowOverride)
+  if nowM < autoYieldUntil then return false end
+  local C = C_AuctionHouse
+  if not (C and C.SendSearchQuery) then StopAutoPrice() return false end
+  if C.IsThrottledMessageSystemReady and not C.IsThrottledMessageSystemReady() then return false end
+  while autoCursor < autoTotal do
+    autoCursor = autoCursor + 1
+    local itemID = autoQueue[autoCursor]
+    if itemID and not autoTried[itemID] then
+      autoTried[itemID] = true
+      if ns.RecordVendorSell then ns.RecordVendorSell(itemID) end
+      local key = C.MakeItemKey and C.MakeItemKey(itemID) or { itemID = itemID }
+      local sortPrice = Enum and Enum.AuctionHouseSortOrder and Enum.AuctionHouseSortOrder.Price or 0
+      autoInFlight = true
+      pcall(C.SendSearchQuery, key, { { sortOrder = sortPrice, reverseSort = false } }, false)
+      autoInFlight = false
+      if ns.AuctionPanel and ns.AuctionPanel.NotifyAutoPrice then ns.AuctionPanel.NotifyAutoPrice() end
+      if autoCursor >= autoTotal then StopAutoPrice() end
+      return true
+    end
+  end
+  StopAutoPrice()
+  if ns.AuctionPanel and ns.AuctionPanel.NotifyAutoPrice then ns.AuctionPanel.NotifyAutoPrice() end
+  return false
+end
+
+autoFrame:SetScript("OnUpdate", function(_, elapsed)
+  autoElapsed = autoElapsed + (elapsed or 0)
+  if autoElapsed < AUTO_PRICE_INTERVAL then return end
+  autoElapsed = 0
+  ns.AutoPriceStep()
+end)
+
+function ns.SetAutoPriceEnabled(on)
+  if not ComradeCraftDB then return false end
+  ComradeCraftDB.settings = ComradeCraftDB.settings or {}
+  ComradeCraftDB.settings.autoPriceAH = on and true or false
+  if on and autoAHOpen then
+    RefreshAutoPriceQueue()
+  elseif not on then
+    StopAutoPrice()
+  end
+  if ns.AuctionPanel and ns.AuctionPanel.NotifyAutoPrice then ns.AuctionPanel.NotifyAutoPrice() end
+  return on and true or false
+end
+
+local function HookAHFrameYield()
+  local ahf = AuctionHouseFrame
+  if not (ahf and ahf.HookScript) or autoHookedFrame == ahf then return end
+  autoHookedFrame = ahf
+  pcall(ahf.HookScript, ahf, "OnMouseDown", function() ns.YieldAutoPrice(AUTO_PRICE_YIELD_SEC) end)
+  -- NEVER HookScript("OnKeyDown") on AuctionHouseFrame: WoW enables non-propagating keyboard capture and breaks ESCAPE!
+  local sbar = type(ahf) == "table" and rawget(ahf, "SearchBar") or (type(ahf.SearchBar) == "table" and ahf.SearchBar or nil)
+  local sb = type(sbar) == "table" and (rawget(sbar, "SearchBox") or (type(sbar.SearchBox) == "table" and sbar.SearchBox or nil)) or nil
+  if type(sb) == "table" and sb.HookScript then
+    pcall(sb.HookScript, sb, "OnTextChanged", function(_, userInput)
+      if userInput then ns.YieldAutoPrice(AUTO_PRICE_YIELD_SEC) end
+    end)
+  end
+end
+
+ns.On("GLOBAL_MOUSE_DOWN", function()
+  if autoAHOpen then ns.YieldAutoPrice(AUTO_PRICE_YIELD_SEC) end
+end)
+
+ns.On("AUCTION_HOUSE_SHOW", function()
+  autoAHOpen = true
+  autoTried = {}
+  autoYieldUntil = 0
+  HookAHFrameYield()
+  RefreshAutoPriceQueue()
+end)
+
+ns.On("AUCTION_HOUSE_CLOSED", function()
+  autoAHOpen = false
+  autoQueue, autoCursor, autoTotal, autoTried = {}, 0, 0, {}
+  StopAutoPrice()
+end)
+
+if hooksecurefunc and C_AuctionHouse then
+  for _, fnName in ipairs({ "PlaceBid", "ConfirmCommoditiesPurchase", "PostCommodity", "PostItem", "CancelAuction" }) do
+    if type(C_AuctionHouse[fnName]) == "function" then
+      hooksecurefunc(C_AuctionHouse, fnName, function()
+        if autoAHOpen then ns.YieldAutoPrice(AUTO_PRICE_YIELD_SEC) end
+      end)
+    end
+  end
+end
+
 if hooksecurefunc and C_AuctionHouse and type(C_AuctionHouse.SendBrowseQuery) == "function" then
   hooksecurefunc(C_AuctionHouse, "SendBrowseQuery", function(q)
+    if autoAHOpen then ns.YieldAutoPrice(AUTO_PRICE_YIELD_SEC) end
     local text = type(q) == "table" and type(q.searchString) == "string" and q.searchString:lower() or ""
     local hides, exact = ns.BrowseFiltersHide(type(q) == "table" and q.filters)
     local plain = text ~= "" and not hides and not (q.itemClassFilters and #q.itemClassFilters > 0)
       and (tonumber(q.minLevel) or 0) == 0 and (tonumber(q.maxLevel) or 0) == 0
     ahQuery = plain and { text = text, exact = exact or nil, t = time() } or nil
   end)
+end
+if hooksecurefunc and C_AuctionHouse and type(C_AuctionHouse.SendSearchQuery) == "function" then
+  hooksecurefunc(C_AuctionHouse, "SendSearchQuery", function()
+    if not autoInFlight then
+      ahQuery = nil
+      if autoAHOpen then ns.YieldAutoPrice(AUTO_PRICE_YIELD_SEC) end
+    end
+  end)
+end
+
+ns.commands.autoprice = function(arg)
+  local a = type(arg) == "string" and arg:lower() or ""
+  local on
+  if a == "on" or a == "1" or a == "true" then on = true
+  elseif a == "off" or a == "0" or a == "false" then on = false
+  else on = not ns.AutoPriceEnabled() end
+  ns.SetAutoPriceEnabled(on)
+  Print(on and ns.L["Background AH auto-pricing: ON"] or ns.L["Background AH auto-pricing: OFF"])
 end
 -- Test hook: set the last search as the hooks would.
 function ns.SetAHQueryForTest(text, exact) ahQuery = text and { text = text:lower(), exact = exact, t = time() } or nil end
@@ -817,7 +1135,19 @@ ns.On("BANKFRAME_CLOSED", function()
   -- item data is unloaded, which would overwrite c.bank with {}.
   bankOpen, bankRescanPending = false, false
 end)
-ns.On("MAIL_INBOX_UPDATE", ScanInbox)
+local mailScanTimer = nil
+ns.On("MAIL_INBOX_UPDATE", function()
+  if not (C_Timer and C_Timer.NewTimer) then return ScanInbox() end
+  if mailScanTimer and mailScanTimer.Cancel then mailScanTimer:Cancel() end
+  mailScanTimer = C_Timer.NewTimer(0.25, function()
+    mailScanTimer = nil
+    if MailFrame and MailFrame.IsShown and not MailFrame:IsShown() then return end
+    ScanInbox()
+  end)
+end)
+ns.On("MAIL_CLOSED", function()
+  if mailScanTimer and mailScanTimer.Cancel then mailScanTimer:Cancel(); mailScanTimer = nil end
+end)
 ns.On("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", ScanAHBrowse)
 ns.On("AUCTION_ITEM_LIST_UPDATE", ScanAHClassic)
 -- The event can fire in bursts (filters, crafts): only the last one of a 0.5 s burst scans.
@@ -843,12 +1173,24 @@ ns.On("NEW_RECIPE_LEARNED", function(spell)
   ns.RequestRefresh()
 end)
 
--- Remembers items merchants sell in unlimited supply for gold (never token/extended-cost items).
+-- Remembers items merchants sell in unlimited supply for gold (never token/extended-cost or limited-stock items),
+-- plus the exact NPC name & map coordinates so tooltips can tell you WHICH vendor sells each reagent.
 ns.On("MERCHANT_SHOW", function()
   if not (ComradeCraftDB and GetMerchantNumItems and GetMerchantItemID) then return end
   ComradeCraftDB.vendorSeen = ComradeCraftDB.vendorSeen or {}
+  ComradeCraftDB.vendorSpot = ComradeCraftDB.vendorSpot or {}
+  local npcName = UnitName and UnitName("npc") or nil
+  if issecretvalue and issecretvalue(npcName) then npcName = nil end
+  local map = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player") or nil
+  local pos = map and C_Map and C_Map.GetPlayerMapPosition and C_Map.GetPlayerMapPosition(map, "player") or nil
+  local px, py = nil, nil
+  if pos then
+    if pos.GetXY then px, py = pos:GetXY() else px, py = pos.x, pos.y end
+    if px and py then px, py = math.floor(px * 100 + 0.5), math.floor(py * 100 + 0.5) end
+  end
   for i = 1, GetMerchantNumItems() do
     local id = GetMerchantItemID(i)
+    if id and ns.RecordVendorSell then ns.RecordVendorSell(id) end
     local available, price, extCost, isPurchasable = nil, 0, false, true
     if C_MerchantFrame and C_MerchantFrame.GetItemInfo then
       local info = C_MerchantFrame.GetItemInfo(i)
@@ -863,9 +1205,16 @@ ns.On("MERCHANT_SHOW", function()
       available, price, extCost = av, p or 0, hasExt and true or false
       if purch == false then isPurchasable = false end
     end
-    if id and available == -1 and price > 0 and not extCost and isPurchasable then
+    if id and available == -1 and price > 0 and not extCost and isPurchasable and not (ns.NOT_VENDOR_ITEMS and ns.NOT_VENDOR_ITEMS[id]) then
       ComradeCraftDB.vendorSeen[id] = true
+      if type(npcName) == "string" and npcName ~= "" then
+        ComradeCraftDB.vendorSpot[id] = { npc = npcName, map = map, x = px, y = py, price = price }
+      end
     end
+  end
+  local ch = ComradeCraftDB.chars and ComradeCraftDB.chars[ns.CharKey()]
+  if ch and type(ch.bags) == "table" and ns.RecordVendorSell then
+    for bagItemID in pairs(ch.bags) do ns.RecordVendorSell(bagItemID) end
   end
 end)
 

@@ -128,6 +128,20 @@ function Wishlist.SetPinned(id, on)
   end
 end
 
+function Wishlist.SetCodBid(id, on)
+  for _, e in ipairs(DB()) do
+    if e.id == id then
+      e.codBid = on and true or nil
+      local ch = ComradeCraftDB.chars and ComradeCraftDB.chars[e.char]
+      if ch then ch.updated = time() end
+      if ns.Sync and ns.Sync.MarkDirty then ns.Sync.MarkDirty() end
+      if ns.RefreshWindow then ns.RefreshWindow() end
+      return true
+    end
+  end
+  return false
+end
+
 local function Stock(c, charKey, overrideOwned)
   local owned, bagOwned = {}, {}
   for item, n in pairs(c.bags or {}) do
@@ -210,6 +224,8 @@ local function Compute(entry, c, owned, bagOwned, producers)
   local r = ns.Recipes and ns.Recipes[entry.spell]
   if not r then return { mats = {}, ready = false, missingCount = 0 } end
   producers = producers or BuildProducers(c)
+  local canSpells = {}
+  for _, sp in pairs(producers) do canSpells[sp] = true end
   -- Working copy of owned intermediates so diamond trees don't double-count the same stack.
   local workOwned = {}
   for k, v in pairs(owned) do workOwned[k] = v end
@@ -220,7 +236,8 @@ local function Compute(entry, c, owned, bagOwned, producers)
       local item, need = reag[i], math.ceil(reag[i + 1] * mult - 1e-9)
       local have = workOwned[item] or 0
       local sub = producers[item]
-      if sub and sub ~= spell and depth < 3 and have < need then
+      local buyInstead = sub and ns.ShouldBuyIntermediate and ns.ShouldBuyIntermediate(item, sub, canSpells)
+      if sub and not buyInstead and sub ~= spell and depth < 3 and have < need then
         if have > 0 then
           gross[item] = (gross[item] or 0) + have
           workOwned[item] = 0
@@ -609,7 +626,9 @@ function Wishlist.ShowDialog(spell, crafterKey)
   dialog.crafterKey = crafterKey or ns.CharKey()
   local r = ns.Recipes[spell]
   local name = r[5] ~= 0 and ItemName(r[5]) or ns.SpellName(spell)
-  dialog.recipe:SetText("|cffffd100" .. name .. "|r")
+  local ch = ComradeCraftDB and ComradeCraftDB.chars and ComradeCraftDB.chars[dialog.crafterKey]
+  local altWarn = ns.EvaluateSmartAlternative and ns.FormatSmartAlternative and ns.FormatSmartAlternative(ns.EvaluateSmartAlternative(spell, ch))
+  dialog.recipe:SetText("|cffffd100" .. name .. "|r" .. (altWarn and ("\n|cffff9933" .. altWarn .. "|r") or ""))
   dialog.qty:SetText("1")
   dialog.forWho:SetText("")
   dialog.note:SetText("")
@@ -699,6 +718,9 @@ local function CreateTrackerRow()
     end
     local convTip = ns.FormatConversionHints and ns.FormatConversionHints(prog.convHints)
     if convTip then GameTooltip:AddLine(convTip, 0.4, 0.8, 1, true) end
+    local ch = ComradeCraftDB and ComradeCraftDB.chars and ComradeCraftDB.chars[self.entry.char]
+    local altTip = ns.EvaluateSmartAlternative and ns.FormatSmartAlternative and ns.FormatSmartAlternative(ns.EvaluateSmartAlternative(self.entry.spell, ch))
+    if altTip then GameTooltip:AddLine(altTip, 1, 0.6, 0.2, true) end
     GameTooltip:Show()
   end)
   f:SetScript("OnLeave", function() GameTooltip:Hide() end)
