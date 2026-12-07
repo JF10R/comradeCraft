@@ -284,7 +284,7 @@ function AH.SearchItem(itemID)
   if not (isOpen and itemID) then return false end
   if ns.YieldAutoPrice then ns.YieldAutoPrice(4.0) end
   local get = (C_Item and C_Item.GetItemInfo) or GetItemInfo
-  local name = get and get(itemID)
+  local name = (get and get(itemID)) or (ns.CachedItemName and ns.CachedItemName(itemID)) or nil
   -- 0. External AH Terminal provider (registered companion AH tab — stays in-tab, 0ms, zero Auctionator freeze).
   if ns.SearchAHExternal and ns.SearchAHExternal(itemID, name) then
     return true
@@ -415,6 +415,12 @@ local activeTab = "mats" -- "mats" | "patterns"
 local function ItemInfo(id)
   local get = (C_Item and C_Item.GetItemInfo) or GetItemInfo
   local name = get and get(id)
+  if name then
+    if ns.RememberItemName then ns.RememberItemName(id, name) end
+  elseif id and id ~= 0 then
+    if ns.RequestItemData then ns.RequestItemData(id) end
+    name = (ns.CachedItemName and ns.CachedItemName(id)) or nil
+  end
   local icon = (C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(id))
     or (GetItemIcon and GetItemIcon(id)) or 134400
   return name, icon
@@ -743,7 +749,12 @@ ns.On("BAG_UPDATE_DELAYED", function()
   end
 end)
 local infoRefreshPending = false
-ns.On("GET_ITEM_INFO_RECEIVED", function(itemID)
+ns.On("GET_ITEM_INFO_RECEIVED", function(itemID, success)
+  if success ~= false and type(itemID) == "number" and itemID > 0 and ns.RememberItemName then
+    local get = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+    local nm = get and get(itemID)
+    if nm then ns.RememberItemName(itemID, nm) end
+  end
   if not isOpen or infoRefreshPending or not panelItems[itemID] then return end
   infoRefreshPending = true
   if C_Timer and C_Timer.After then

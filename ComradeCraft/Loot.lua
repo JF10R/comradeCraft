@@ -117,9 +117,11 @@ end
 -- Concise chat hint when a dungeon loot roll starts on a recipe or urgent material.
 function Loot.OnRoll(rollID)
   local link = GetLootRollItemLink and GetLootRollItemLink(rollID)
-  local id = link and tonumber(link:match("item:(%d+)"))
+  if type(link) ~= "string" or (issecretvalue and issecretvalue(link)) then return end
+  local id = tonumber(link:match("item:(%d+)"))
   if not id then return end
   local rollBoP = GetLootRollItemInfo and select(5, GetLootRollItemInfo(rollID)) or false
+  if issecretvalue and issecretvalue(rollBoP) then rollBoP = false end
   local isBoP = rollBoP or (ns.IsBoP and ns.IsBoP(id) == true)
   local me = ns.CharKey and ns.CharKey()
   local st = Loot.RecipeStatus(id)

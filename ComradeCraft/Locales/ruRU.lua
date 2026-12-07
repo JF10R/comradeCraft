@@ -1099,4 +1099,10 @@ ns.Translations[loc] = {
     ["Prepare Mail"] = "Подготовить почту",
     ["No outgoing leg for your current character in this barter cycle."] = "Нет исходящей отправки для вашего текущего персонажа в этом цикле обмена.",
     ["Share anonymous recipe & price sketches in party/guild"] = "Делиться анонимными сводками рецептов и цен в группе/гильдии",
+    ["need %s"] = "нужно: %s",
+    ["Need %s"] = "Нужно: %s",
+    ["Single-use deployable (in bags)"] = "Одноразовая переносная станция (в сумках)",
+    ["Single-use deployable (not in bags)"] = "Одноразовая переносная станция (нет в сумках)",
+    ["Single-use deployable (~%s, not in bags)"] = "Одноразовая переносная станция (~%s, нет в сумках)",
+    ["%s is a single-use deployable station (no fixed map spot)."] = "%s — одноразовая переносная станция (нет постоянной точки на карте).",
 }

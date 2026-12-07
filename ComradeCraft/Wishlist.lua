@@ -157,7 +157,9 @@ local function Stock(c, charKey, overrideOwned)
       for item, n in pairs(src) do owned[item] = (owned[item] or 0) + n end
     end
     for item, rv in pairs(c.reserved or {}) do
-      local rq = type(rv) == "table" and (rv.qty or 0) or 0
+      local isSelfRes = charKey and type(rv) == "table" and rv.to
+        and (rv.to == charKey or (ns.IsSameChar and ns.IsSameChar(rv.to, charKey)))
+      local rq = (not isSelfRes and type(rv) == "table") and (rv.qty or 0) or 0
       if rq > 0 then
         owned[item] = math.max(0, (owned[item] or 0) - rq)
         bagOwned[item] = math.max(0, (bagOwned[item] or 0) - rq)
@@ -173,7 +175,9 @@ local function Stock(c, charKey, overrideOwned)
     end
   end
   for item, rv in pairs(c.reserved or {}) do
-    local rq = type(rv) == "table" and (rv.qty or 0) or 0
+    local isSelfRes = charKey and type(rv) == "table" and rv.to
+      and (rv.to == charKey or (ns.IsSameChar and ns.IsSameChar(rv.to, charKey)))
+    local rq = (not isSelfRes and type(rv) == "table") and (rv.qty or 0) or 0
     if rq > 0 and overrideOwned then
       bagOwned[item] = math.max(0, (bagOwned[item] or 0) - rq)
     end

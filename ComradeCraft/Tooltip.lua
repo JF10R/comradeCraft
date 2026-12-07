@@ -163,7 +163,8 @@ local function IsCompare(t)
   return type(name) == "string" and name:find("ShoppingTooltip", 1, true) ~= nil
 end
 local function Hooked(tooltip, id)
-  if not (tooltip and id) or (tooltip.IsForbidden and tooltip:IsForbidden()) then return end
+  if not tooltip or (tooltip.IsForbidden and tooltip:IsForbidden()) then return end
+  if type(id) ~= "number" or (issecretvalue and issecretvalue(id)) or id <= 0 then return end
   if IsCompare(tooltip) then return end
   if shownOn[tooltip] == nil then
     local function Clear(t) shownOn[t] = false end
@@ -702,12 +703,22 @@ function ns.DescribeNeed(p, c, full)
         if not lastFocus[focus] then
           local place = ns.NearestStation and ns.NearestStation(focus)
           local at = ns.L["Craft at: %s"]:format(ns.StationName(focus))
+          local deployItem = ns.StationDeployItem and ns.StationDeployItem(focus)
           local detail
           if focus == 4 then
             local cf = ns.CampfireName and ns.CampfireName()
             detail = place and (ns.L["Nearest: %s"]:format(ns.StationPlaceText(place))
               .. (cf and (" (" .. cf .. ")") or ""))
               or (cf or "")
+          elseif deployItem then
+            if ns.HasStationItem and ns.HasStationItem(c, focus) then
+              detail = ns.L["Single-use deployable (in bags)"]
+            else
+              local stPrice = ns.PriceSource and ns.PriceSource(deployItem)
+              detail = stPrice and stPrice > 0
+                and ns.L["Single-use deployable (~%s, not in bags)"]:format(ns.Money(stPrice))
+                or ns.L["Single-use deployable (not in bags)"]
+            end
           else
             detail = place and ns.L["Nearest: %s"]:format(ns.StationPlaceText(place))
               or ns.L["Location not known yet: saved the first time someone crafts there."]
@@ -745,6 +756,7 @@ function ns.DescribeNeed(p, c, full)
           detail = ns.L["already in your bags"]
         end
         entries[#entries + 1] = { kind = "craft", spell = sub, item = item, text = text, stock = toMake == 0,
+          fromStock = fromStock, wanted = wanted,
           n = toMake > 0 and toMake or fromStock, crafts = craftsToMake, label = ItemName(item), detail = detail }
       end
     end

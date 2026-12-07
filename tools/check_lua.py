@@ -74,7 +74,7 @@ C_Container = {
 
 def main():
     toc = open(os.path.join(ADDON, "ComradeCraft.toc"), encoding="utf-8").read()
-    files = [l.strip().replace("\\", "/") for l in toc.splitlines()
+    files = [l.split("[", 1)[0].strip().replace("\\", "/") for l in toc.splitlines()
              if l.strip() and not l.startswith("#")]
 
     lua = lupa.LuaRuntime(unpack_returned_tuples=True)
@@ -1593,6 +1593,38 @@ def main():
       assert(ns.GroupObjective() == "solo" and ComradeCraftDB.settings.groupObjective == "solo", "group plan: objective stored")
       ns.SetGroupObjective("group")
       assert(ns.GroupObjective() == "group", "group plan: objective back to group")
+      -- Simplest route counts mats already in bags as free in solo mode too (First Aid 137->150, 15x
+      -- Simple Poultice mats held: 3174 + 2678 + 2723): Simple Poultice (1259342) leads, 0c to buy.
+      do
+        local savedS, oldPSS = ComradeCraftDB.chars, ns.PriceSource
+        local savedObj = ComradeCraftDB.settings.groupObjective
+        ComradeCraftDB.chars = { ["Test-Realm"] = { bags = { [3174] = 15, [2678] = 15, [2723] = 15 } } }
+        ns.PriceSource = function(item)
+          return ({ [3174] = 900, [2723] = 900, [2592] = 120, [3372] = 400, [2692] = 50, [2453] = 400,
+            [1475] = 100, [1288] = 200, [2321] = 100 })[item]
+        end
+        local tS = ComradeCraftDB.chars["Test-Realm"]
+        local faKnown = { [3277] = true, [3278] = true, [7934] = true, [1259342] = true, [1259347] = true, [1244433] = true }
+        tS.professions, tS.known = { ["First Aid"] = { skillLine = 129, rank = 137, max = 150 } }, { [129] = faKnown }
+        ComradeCraftDB.settings.groupObjective = "solo"
+        ns.SetRouteMode("Test-Realm", "simple")
+        ns.UpdateNeeds(tS)
+        local sn = tS.needs[129]
+        assert(sn and sn.mode == "simple" and sn.plan[1], "simplest owned: plan built")
+        local planStr = {}
+        for _, st in ipairs(sn.plan) do planStr[#planStr + 1] = st.spell .. ":" .. st.from .. "-" .. st.to end
+        planStr = table.concat(planStr, ",")
+        assert(sn.plan[1].spell == 1259342, "simplest owned: Simple Poultice first, got " .. planStr)
+        assert(sn.items[3174] == nil and sn.items[2723] == nil, "simplest owned: bag mats not re-bought, plan " .. planStr)
+        -- Cheapest keeps its market-value behavior (owned mats are not free in solo mode).
+        ns.SetRouteMode("Test-Realm", "cheap")
+        ns.UpdateNeeds(tS)
+        assert(tS.needs[129].mode == "cheap" and tS.needs[129].plan[1], "simplest owned: cheap route still built")
+        ns.SetRouteMode("Test-Realm", "cheap")
+        tS.professions, tS.known, tS.needs = nil, nil, nil
+        ComradeCraftDB.settings.groupObjective = savedObj
+        ComradeCraftDB.chars, ns.PriceSource = savedS, oldPSS
+      end
       -- (2) synced farm table: valid entries kept, bad ones dropped, 40 at most.
       local cr = ns.Sync.CleanRecord({ class = "MAGE", farm = { [2589] = 30, [2592] = 0, x = 5, [2593] = -2 } })
       assert(cr.farm and cr.farm[2589] == 30 and cr.farm[2592] == nil and cr.farm.x == nil and cr.farm[2593] == nil,
@@ -3226,11 +3258,13 @@ def main():
           assert(math.abs(pct - 5) < 1e-9 and kills == 40, "foreverdb: DropRate merges per-contributor (2+0)/(29+11)")
           ComradeCraftDB.foreverDrops[88881], ComradeCraftDB.foreverPeers["peer-f1"].drops[88881] = { d = 1, k = 1 }, nil
           assert(ns.ForeverDB.DropRate(88881) == nil, "foreverdb: first drop alone is no rate (was 100%)")
+          assert(ns.ForeverDB.Vendor(16072) == nil, "foreverdb: single peer vendor must not pass QUORUM>=2")
+          assert(ns.ForeverDB.OnRemote("peer-f2", fp, "PeerF2-Realm"), "foreverdb: second peer agrees on vendor")
           local fv = ns.ForeverDB.Vendor(16072)
-          assert(fv and fv.name == "Shandrina" and fv.map == 1440, "foreverdb: peer Vendor lookup")
+          assert(fv and fv.name == "Shandrina" and fv.map == 1440, "foreverdb: peer Vendor lookup (QUORUM>=2)")
           SlashCmdList.COMRADECRAFT("forever")
           ComradeCraftDB.recipeBounds, ComradeCraftDB.foreverDrops, ComradeCraftDB.foreverVendors = savedBounds, savedDrops, savedVend
-          ComradeCraftDB.foreverPeers["peer-f1"] = nil
+          ComradeCraftDB.foreverPeers["peer-f1"], ComradeCraftDB.foreverPeers["peer-f2"] = nil, nil
 
           -- 2. ZoneRadar: surfaces Ashenvale rank vendor (Shandrina) + ForeverDB rare mob drop in map 1440.
           local savedCook = me.professions.Cooking
@@ -5409,6 +5443,99 @@ def main():
         if ComradeCraftDB.settings then ComradeCraftDB.settings.partySync = oSetParty end
         ns.DetectPriceSource()
         ns.PriceSource, ns.PriceSourceName = oPSF, oPNF
+
+        -- G. WoW Forever 1.60.1 deployable single-use profession stations (Iron Oven & all 11 focuses).
+        local oPSG = ns.PriceSource
+        local stPrices = { [13760] = 431, [4603] = 200, [13759] = 500, [159] = 5, [279982] = 6900 }
+        ns.PriceSource = function(id) return stPrices[id] end
+        ns.ClearPriceMemo()
+        -- 1. All 11 Forever deployable focuses map cleanly & ObserveStation never saves them as permanent map spots.
+        local expectedDeploy = {
+          [663] = 279990, [2248] = 279970, [2249] = 279941, [2250] = 279943, [2257] = 279982,
+          [2259] = 279952, [2261] = 279955, [2264] = 279945, [2265] = 279959, [2266] = 279987, [2267] = 279989,
+        }
+        for fid, iid in pairs(expectedDeploy) do
+          assert(ns.StationDeployItem(fid) == iid, "deployable station map mismatch for focus " .. fid)
+          assert(ns.DEPLOYABLE_STATION_ITEMS[iid] == fid, "reverse deployable station map mismatch for item " .. iid)
+        end
+        assert(ns.StationDeployItem(4) == nil and ns.StationDeployItem(1) == nil, "Cooking Fire & Anvil are not deployables")
+        local oStations = ComradeCraftDB.stations
+        ComradeCraftDB.stations = {}
+        ns.ObserveStation(18244) -- Poached Sunscale Salmon (Iron Oven 2257)
+        assert(not ComradeCraftDB.stations[2257], "ObserveStation must never save deployable Iron Oven as permanent spot")
+        ComradeCraftDB.stations = oStations
+
+        -- 2a. Cooking 290->295 with 10x Raw Sunscale Salmon + 20x Spotted Yellowtail, 0x Iron Oven (69s at AH).
+        --     Both 'simple' and 'cheap' pick Spotted Yellowtail (18238, free Cooking Fire) over Poached Sunscale Salmon (18244).
+        local knownCook = { [18244] = true, [18238] = true }
+        local bagsNoOven = { [13760] = 10, [4603] = 20 }
+        for _, mode in ipairs({ "simple", "cheap" }) do
+          local gNo, rNo, pNo = ns.ComputeNeeds(290, 295, knownCook, knownCook, bagsNoOven, {}, mode, bagsNoOven)
+          assert(rNo == 295 and #pNo == 1 and pNo[1].spell == 18238,
+            "deployable (" .. mode .. "): without Iron Oven, must pick Spotted Yellowtail (18238), got " .. tostring(pNo[1] and pNo[1].spell))
+          assert(not gNo[279982], "deployable (" .. mode .. "): must not add Iron Oven when avoiding it")
+        end
+
+        -- 2b. Exact user screenshot band (Cooking 297->300): Nightfin Soup (18243, free fire, 5s mats) vs
+        --     Poached Sunscale Salmon (18244, 10x fish in bags, 0x Iron Oven @ 69s) -> Nightfin Soup wins (~18s < 69s)!
+        local known297 = { [18244] = true, [18243] = true }
+        for _, mode in ipairs({ "simple", "cheap" }) do
+          local gN, rN, pN = ns.ComputeNeeds(297, 300, known297, known297, bagsNoOven, {}, mode, bagsNoOven)
+          assert(rN == 300 and #pN == 1 and pN[1].spell == 18243,
+            "deployable 297 (" .. mode .. "): without Iron Oven, Nightfin Soup (18243) must beat 69s Iron Oven, got " .. tostring(pN[1] and pN[1].spell))
+        end
+
+        -- 3. With 1x Iron Oven (279982) already in bags: StationBuyCost == 0, Poached Sunscale Salmon (18244)
+        --    wins cleanly at 297->300 using the fish already in bags (0c outlay)!
+        local bagsWithOven = { [13760] = 10, [4603] = 20, [279982] = 1 }
+        assert(ns.StationBuyCost(2257, bagsWithOven) == 0, "owned Iron Oven costs 0c")
+        assert(ns.MissingStationItem({ bags = bagsWithOven }, 18244) == nil, "owned Iron Oven not missing")
+        local gOwn, rOwn, pOwn = ns.ComputeNeeds(297, 300, known297, known297, bagsWithOven, {}, "cheap", bagsWithOven)
+        assert(rOwn == 300 and #pOwn == 1 and pOwn[1].spell == 18244,
+          "deployable: with Iron Oven in bags, Poached Sunscale Salmon (18244) wins at 297->300, got " .. tostring(pOwn[1] and pOwn[1].spell))
+
+        -- 4. When Poached Sunscale Salmon is the ONLY known recipe (0x Iron Oven):
+        --    - ComputeNeeds adds 1x Iron Oven (279982) to gross shopping list
+        --    - CraftQueue flags missingStation = 279982, NextCraft blocks instead of offering Craft Next
+        --    - Alerts.CheckMats() suppresses the false "Your bags hold everything" alert!
+        --    - DescribeNeed shows deployable station text instead of "Location not known yet"
+        local knownOnlySalmon = { [18244] = true }
+        local gOnly, rOnly, pOnly, iOnly = ns.ComputeNeeds(297, 300, knownOnlySalmon, knownOnlySalmon, bagsNoOven, {}, "simple", bagsNoOven)
+        assert(rOnly == 300 and gOnly[279982] == 1, "deployable: sole Iron Oven route must add 1x Iron Oven (279982) to gross")
+        local cookChar = {
+          bags = bagsNoOven, bank = {}, mail = {},
+          professions = { Cooking = { skillLine = 185, rank = 297, max = 300 } },
+          known = { [185] = knownOnlySalmon },
+          needs = { [185] = { plan = pOnly, gross = gOnly, items = { [279982] = 1 }, have = { [13760] = 10 }, reached = rOnly, target = 300, mode = "simple", info = iOnly } },
+        }
+        local dCook = ns.DescribeNeed(cookChar.professions.Cooking, cookChar, true)
+        local sawDeployText = false
+        for _, st in ipairs(dCook.steps or {}) do
+          for _, e in ipairs(st.entries or {}) do
+            if e.kind == "station" and e.focus == 2257 and e.detail and e.detail:find("deployable", 1, true) then
+              sawDeployText = true
+            end
+          end
+        end
+        assert(sawDeployText, "deployable: DescribeNeed must describe Iron Oven as single-use deployable")
+        local qCook = ns.CraftQueue(cookChar, cookChar.professions.Cooking, "step", dCook)
+        assert(#qCook == 1 and qCook[1].missingStation == 279982 and qCook[1].missingFocus == 2257,
+          "deployable: CraftQueue must flag missing Iron Oven")
+        local nxtCook, blkCook = ns.NextCraft(qCook)
+        assert(nxtCook == nil and blkCook and blkCook.missingStation == 279982,
+          "deployable: NextCraft must block when Iron Oven is missing")
+        local logBefore = #__log
+        local oMe = ComradeCraftDB.chars[ns.CharKey()]
+        ComradeCraftDB.chars[ns.CharKey()] = cookChar
+        ns.Alerts.CheckMats()
+        ComradeCraftDB.chars[ns.CharKey()] = oMe
+        local emittedFalseReady = false
+        for li = logBefore + 1, #__log do
+          if __log[li]:find("Your bags hold everything", 1, true) then emittedFalseReady = true end
+        end
+        assert(not emittedFalseReady, "deployable: Alerts.CheckMats must NOT claim bags hold everything when Iron Oven is missing!")
+        ns.PriceSource = oPSG
+        ns.ClearPriceMemo()
       end)() end
 
       -- Log: commands and their output are kept, colors stripped; errors logged then re-raised.

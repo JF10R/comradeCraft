@@ -1388,6 +1388,838 @@ function Solver.SolveSkillPath(profIdOrName, sStart, sTarget, opts)
   }
 end
 
+-- Component 1B: RCSP Bellman v2 Working-Capital Solver + P50/P90 Cost Distribution ---------
+-- Resource-Constrained Shortest Path (RCSP) over skill states [sStart .. sTarget]:
+--   1. Enforces PeakDrawdown <= opts.cashCap (ONLY immediate NPC vendorSell recycles working cash;
+--      FX9-capped AH resales and DE lock cash for T_clear and NEVER exceed FX9 eff_day).
+--   2. Supports cooperative <= 2ms/frame slicing via LibComradeBus:RunSliced (async or sync).
+--   3. Computes exact deterministic seeded Monte-Carlo P50 (median) and P90 (tail) copper cost
+--      quantiles over Geometric(p(s, r)) skill-up variance across orange/yellow/green steps.
+do
+  local RCSP_DEFAULT_BUDGET_MS = 2.0
+  local RCSP_DEFAULT_MC_SAMPLES = 200
+  local RCSP_INF = 1e18
+
+  local function NowMs()
+    if type(debugprofilestop) == "function" then
+      local ok, v = pcall(debugprofilestop)
+      if ok and type(v) == "number" then return v end
+    end
+    if type(GetTime) == "function" then
+      local ok, v = pcall(GetTime)
+      if ok and type(v) == "number" then return v * 1000.0 end
+    end
+    if type(os) == "table" and type(os.clock) == "function" then
+      return os.clock() * 1000.0
+    end
+    return 0
+  end
+
+  local function MaybeYield(st)
+    if not st then return end
+    local now = NowMs()
+    local elapsed = now - st.sliceStart
+    if elapsed > st.maxSliceMs then st.maxSliceMs = elapsed end
+    if st.canYield and elapsed >= st.budgetMs then
+      st.slices = st.slices + 1
+      coroutine.yield()
+      st.sliceStart = NowMs()
+    end
+  end
+
+  local function GetBus()
+    if type(LibStub) == "table" and type(LibStub.GetLibrary) == "function" then
+      local lib = LibStub:GetLibrary("LibComradeBus-1.0", true)
+      if lib then return lib end
+    end
+    return type(_G) == "table" and type(_G.LibComradeBus) == "table" and _G.LibComradeBus or nil
+  end
+
+  -- Lookup FX9 daily effective absorption cap for an item (opts.fx9EffDay -> bus price.netExit@1 -> profile).
+  local function EffectiveFX9Cap(itemID, liq, opts)
+    local baseCap = (liq and liq.absorbCap) or 0
+    if baseCap <= 0 then return 0, 0 end
+    local horizon = (opts and tonumber(opts.horizonDays)) or 1
+    if horizon < 0 then horizon = 0 end
+    local fx9Day = nil
+    if opts and type(opts.fx9EffDay) == "table" and type(opts.fx9EffDay[itemID]) == "number" then
+      fx9Day = math.max(0, opts.fx9EffDay[itemID])
+    elseif opts and type(opts.fx9EffDay) == "number" then
+      fx9Day = math.max(0, opts.fx9EffDay)
+    else
+      local bus = GetBus()
+      if bus and bus.HasProvider and bus.HasProvider("price.netExit@1") then
+        local _, rate = bus.Query("price.netExit@1", "get", itemID)
+        if type(rate) == "number" and rate == rate and rate >= 0 then
+          fx9Day = rate
+        end
+      end
+    end
+    if fx9Day ~= nil then
+      local fx9Units = math.floor(fx9Day * horizon + 1e-9)
+      return math.min(baseCap, fx9Units), fx9Day
+    end
+    return baseCap, baseCap / math.max(1, horizon)
+  end
+
+  -- Deterministic LCG seeded Monte-Carlo over exact Geometric(p) skill-up draws.
+  -- Returns p50Gross, p90Gross, p50Net, p90Net, meanGross, stdGross, p50Crafts, p90Crafts.
+  local function ComputeSkillQuantiles(stepDist, learnCost, fixedOffsetNet, nSamples)
+    nSamples = math.max(40, math.min(500, math.floor(tonumber(nSamples) or RCSP_DEFAULT_MC_SAMPLES)))
+    local baseGross = learnCost or 0
+    local baseCrafts = 0
+    local stochPts = {}
+    for i = 1, #stepDist do
+      local pt = stepDist[i]
+      if pt.p >= 0.999999 then
+        baseGross = baseGross + pt.unitCost
+        baseCrafts = baseCrafts + 1
+      else
+        stochPts[#stochPts + 1] = pt
+      end
+    end
+    if #stochPts == 0 then
+      local g = math.floor(baseGross + 0.5)
+      local net = math.floor(baseGross - (fixedOffsetNet or 0) + 0.5)
+      return g, g, net, net, g, 0, baseCrafts, baseCrafts
+    end
+    -- Deterministic LCG (Park-Miller / glibc compatible within 53-bit IEEE-754 mantissa)
+    local seed = 1337421
+    local function NextU()
+      seed = (seed * 1664525 + 1013904223) % 4294967296
+      local u = (seed + 0.5) / 4294967296
+      if u <= 1e-9 then u = 1e-9 elseif u >= 1 - 1e-9 then u = 1 - 1e-9 end
+      return u
+    end
+
+    local grossArr, netArr, craftArr = {}, {}, {}
+    local sumG, sumG2 = 0, 0
+    local logFn = math.log
+    local floorFn = math.floor
+    for s = 1, nSamples do
+      local g = baseGross
+      local cr = baseCrafts
+      local extraVendor = 0
+      for j = 1, #stochPts do
+        local pt = stochPts[j]
+        local log1mp = pt.log1mp
+        local k = 1 + floorFn(logFn(NextU()) / log1mp)
+        if k < 1 then k = 1 elseif k > 200 then k = 200 end
+        g = g + k * pt.unitCost
+        cr = cr + k
+        if k > 1 and pt.extraSalvage > 0 then
+          extraVendor = extraVendor + (k - 1) * pt.extraSalvage
+        end
+      end
+      local net = g - (fixedOffsetNet or 0) - extraVendor
+      grossArr[s] = g
+      netArr[s] = net
+      craftArr[s] = cr
+      sumG = sumG + g
+      sumG2 = sumG2 + g * g
+    end
+    table.sort(grossArr)
+    table.sort(netArr)
+    table.sort(craftArr)
+    local idx50 = math.max(1, math.min(nSamples, math.floor(nSamples * 0.50 + 0.5)))
+    local idx90 = math.max(1, math.min(nSamples, math.floor(nSamples * 0.90 + 0.5)))
+    local meanG = sumG / nSamples
+    local varG = math.max(0, (sumG2 / nSamples) - meanG * meanG)
+    return math.floor(grossArr[idx50] + 0.5),
+      math.floor(grossArr[idx90] + 0.5),
+      math.floor(netArr[idx50] + 0.5),
+      math.floor(netArr[idx90] + 0.5),
+      math.floor(meanG + 0.5),
+      math.floor(math.sqrt(varG) + 0.5),
+      craftArr[idx50],
+      craftArr[idx90]
+  end
+
+  local function RunRCSPCore(profIdOrName, sStart, sTarget, opts, sliceState)
+    opts = opts or {}
+    local line, profName = Solver.ResolveProfession(profIdOrName)
+    if not line then return nil, "unknown profession" end
+    sStart = math.max(1, math.floor(tonumber(sStart) or 1))
+    sTarget = math.min(ns.MAX_SKILL or 300, math.floor(tonumber(sTarget) or 300))
+    local cashCap = (opts.cashCap ~= nil) and math.max(0, tonumber(opts.cashCap) or 0) or RCSP_INF
+
+    if sTarget <= sStart then
+      return {
+        skillLine = line, profession = profName, sStart = sStart, sTarget = sTarget, reached = sStart,
+        steps = {}, shopping = {}, subCrafts = {}, essenceFolds = {}, liquidations = {},
+        byHub = { vendor = 0, home = 0, neutral = 0, postage = 0 },
+        totalGrossMatCost = 0, totalLinearMatCost = 0, totalLearnCost = 0,
+        totalLiquidation = 0, totalLiquidationAH = 0, totalLiquidationDE = 0,
+        totalLiquidationVendor = 0, totalLiquidationSalvage = 0, totalNetCost = 0,
+        totalExpectedCrafts = 0, totalCraftTimeSec = 0,
+        cashCap = cashCap, peakOutlay = 0, peakDrawdown = 0,
+        immediateVendorRecycle = 0, lockedAHCash = 0,
+        cashCapBinding = false, cashCapTruncated = false, lagrangeMu = 0, fx9Capped = true,
+        p50Copper = 0, p90Copper = 0, p50NetCopper = 0, p90NetCopper = 0,
+        meanCopper = 0, stdCopper = 0, p50Crafts = 0, p90Crafts = 0,
+        costSummary = "0c median, 0c P90",
+        sliceBudgetMs = sliceState.budgetMs, sliceCount = sliceState.slices, maxSliceMs = sliceState.maxSliceMs,
+      }
+    end
+
+    local lambdaSec = opts.lambdaSec ~= nil and tonumber(opts.lambdaSec) or 10.0
+    local craftSec = tonumber(opts.craftTimeSec) or DEFAULT_CRAFT_SEC
+    local minGreenProb = tonumber(opts.minGreenProb) or 0.15
+    local candsMap = GatherSkillCandidates(line, sTarget, opts)
+
+    local dagOpts = {
+      liveAH = opts.liveAH, prices = opts.prices, homeHouse = opts.homeHouse, neutralHouse = opts.neutralHouse,
+      allowNeutral = opts.allowNeutral, slippageAlpha = opts.slippageAlpha, outputImpact = opts.outputImpact,
+      exitFactor = opts.exitFactor, hasEnchanter = opts.hasEnchanter, saleCap = opts.saleCap,
+      soldPerDay = opts.soldPerDay, soldCertainPerDay = opts.soldCertainPerDay,
+      horizonDays = opts.horizonDays, fx9EffDay = opts.fx9EffDay, knownOnly = false,
+    }
+    local prodsByItem = GetProducers()
+    local unitCostMemo = {}
+    local function FastUnitCost(itemID, depth, visiting)
+      local cached = unitCostMemo[itemID]
+      if cached ~= nil then return cached or nil end
+      if visiting[itemID] then return nil end
+      local buy = Solver.BestBuyCurve(itemID, 1, dagOpts)
+      local best = buy and buy.totalCost or nil
+      local trans = depth < 4 and ns.ITEM_TRANSFORMS and ns.ITEM_TRANSFORMS[itemID]
+      if trans and not visiting[trans.other] then
+        local oq = trans.isSmall and 1 or trans.ratio
+        local ob = Solver.BestBuyCurve(trans.other, oq, dagOpts)
+        if ob then
+          local eq = trans.isSmall and (ob.totalCost / trans.ratio) or ob.totalCost
+          if not best or eq < best then best = eq end
+        end
+      end
+      if depth < 4 then
+        local prods = prodsByItem[itemID]
+        if prods then
+          visiting[itemID] = true
+          for i = 1, #prods do
+            local sp = prods[i]
+            local sr = ns.Recipes[sp]
+            if sr and not (ns.IsCooldownRecipe and ns.IsCooldownRecipe(sp)) then
+              local sc, ok = 0, true
+              local srg = sr[7]
+              for j = 1, #srg, 2 do
+                local u = FastUnitCost(srg[j], depth + 1, visiting)
+                if not u then ok = false break end
+                sc = sc + u * srg[j + 1]
+              end
+              if ok then
+                local uOut = sc / math.max(1, sr[6] or 1)
+                if not best or uOut < best then best = uOut end
+              end
+            end
+          end
+          visiting[itemID] = nil
+        end
+      end
+      unitCostMemo[itemID] = best or false
+      return best
+    end
+
+    if ns.BeginPriceMemo then ns.BeginPriceMemo() end
+    local cands, liqMemo = {}, {}
+    local candCount = 0
+    for _, c in pairs(candsMap) do
+      candCount = candCount + 1
+      if (candCount % 16) == 0 then MaybeYield(sliceState) end
+      local r = ns.Recipes[c.spell]
+      local reag = r[7]
+      local matCost1, ok = 0, true
+      local outItem = r[5] or 0
+      local visiting = outItem ~= 0 and { [outItem] = true } or {}
+      for j = 1, #reag, 2 do
+        local u = FastUnitCost(reag[j], 0, visiting)
+        if not u then ok = false break end
+        matCost1 = matCost1 + u * reag[j + 1]
+      end
+      if ok then
+        local yield = math.max(1, r[6] or 1)
+        local liq = liqMemo[outItem]
+        if not liq then
+          liq = Solver.LiquidationProfile(outItem, dagOpts)
+          local fx9Units, fx9Day = EffectiveFX9Cap(outItem, liq, opts)
+          liq.fx9Cap = fx9Units
+          liq.fx9EffDay = fx9Day
+          liq.absorbCap = fx9Units
+          liqMemo[outItem] = liq
+        end
+        local ahRecov = math.max(liq.ahNet, liq.deNet, liq.vendorSell) * yield
+        local deRecov = math.max(liq.deNet, liq.vendorSell) * yield
+        local vendRecov = (liq.vendorSell or 0) * yield
+        local window = math.max(5, (r[2] or c.req + 20) - c.req)
+        local amortLearn = c.learn and (c.learnCost / window) or 0
+        cands[#cands + 1] = {
+          spell = c.spell, req = c.req, yellow = r[2], gray = r[3],
+          delta = math.max(1, r[4] or 1), item = outItem, yield = yield,
+          learn = c.learn, learnCost = c.learnCost, amortLearn = amortLearn,
+          matCost1 = matCost1, vendRecov = vendRecov, liq = liq,
+          unitSinkAH = matCost1 - ahRecov,
+          unitSinkDE = matCost1 - deRecov,
+          unitSinkSalv = matCost1 - vendRecov,
+          unitWorkAH = matCost1,
+          unitWorkVend = math.max(0, matCost1 - vendRecov),
+          ahShare = liq.absorbCap > 0 and 1.0 or 0.0,
+          deShare = liq.deAbsorbCap > 0 and 1.0 or 0.0,
+        }
+      end
+    end
+    table.sort(cands, function(a, b) return a.spell < b.spell end)
+
+    local atSkill = {}
+    for s = sStart, sTarget - 1 do atSkill[s] = {} end
+    for i = 1, #cands do
+      local c = cands[i]
+      local lo = math.max(sStart, c.req)
+      local hi = math.min(sTarget - 1, c.gray - 1)
+      for s = lo, hi do
+        local list = atSkill[s]
+        list[#list + 1] = c
+      end
+    end
+
+    -- Evaluate a policy generated for (mu, forceVendorRecycle) with exact forward rollout,
+    -- FX9-capped liquidation, working-capital peak tracking, and optional cash-cap truncation.
+    local function SolvePolicy(goal, mu, forceVendorRecycle)
+      local V, policy = {}, {}
+      for k = sStart, sTarget do V[k], policy[k] = RCSP_INF, nil end
+      V[goal] = 0
+      for s = goal - 1, sStart, -1 do
+        if ((goal - s) % 20) == 0 then MaybeYield(sliceState) end
+        local bestVal, bestCand = RCSP_INF, nil
+        local list = atSkill[s]
+        for i = 1, #list do
+          local c = list[i]
+          local p
+          if s < c.yellow then
+            p = 1.0
+          else
+            local rawP = (c.gray - s) / math.max(1, c.gray - c.yellow)
+            p = rawP < 0.05 and 0.05 or (rawP > 0.99 and 0.99 or rawP)
+          end
+          if p >= minGreenProb then
+            local nextS = math.min(goal, s + c.delta)
+            local vNext = V[nextS]
+            if vNext and vNext < RCSP_INF then
+              local expCrafts = 1.0 / p
+              local ahSh = forceVendorRecycle and 0.0 or c.ahShare
+              local deSh = forceVendorRecycle and 0.0 or ((1.0 - ahSh) * (c.deShare or 0))
+              local vendSh = math.max(0.0, 1.0 - ahSh - deSh)
+              local unitSink = ahSh * c.unitSinkAH + deSh * c.unitSinkDE + vendSh * c.unitSinkSalv
+              local stepSink = unitSink < 0
+                and (math.min(1.0, expCrafts) * unitSink + math.max(0.0, expCrafts - 1.0) * math.max(1.0, c.unitSinkSalv))
+                or (expCrafts * unitSink)
+              local unitWork = ahSh * c.unitWorkAH + deSh * c.unitWorkAH + vendSh * c.unitWorkVend
+              local stepWork = expCrafts * unitWork + c.amortLearn
+              local candVal = stepSink + expCrafts * (lambdaSec * craftSec) + c.amortLearn + mu * stepWork + vNext
+              if candVal < bestVal then
+                bestVal, bestCand = candVal, c
+              end
+            end
+          end
+        end
+        V[s], policy[s] = bestVal, bestCand
+      end
+      if V[sStart] >= RCSP_INF then return nil end
+      return policy, V[sStart]
+    end
+
+    local function RolloutAndMeasure(policy, goal, forceVendorRecycle, enforceCap)
+      local steps, stepDist = {}, {}
+      local learnedSet = {}
+      local totalLearnCost, totalExpectedCrafts = 0, 0
+      local producedPool, producedGross = {}, {}
+      local rawMap, subCraftAgg, foldAgg = {}, {}, {}
+      local cumSpend, cumImmVendor, peakOutlay = 0, 0, 0
+      local ahUsedByItem = {}
+      local curS = sStart
+      local truncated = false
+      local remGlobalDE = (opts.globalDECap ~= nil) and math.max(0, tonumber(opts.globalDECap) or 0) or DEFAULT_GLOBAL_DE_BUDGET
+      local stockAvail = {}
+      if type(opts.stock) == "table" then
+        for id, q in pairs(opts.stock) do stockAvail[id] = q end
+      end
+
+      -- Walk point-by-point so we can both enforce cashCap cleanly and record exact p(s) per point!
+      local ptRecords = {}
+      while curS < goal do
+        local c = policy[curS]
+        if not c then break end
+        local p = Solver.SkillUpProb(c.spell, curS, c.req)
+        if p <= 0 then break end
+        local crafts = 1.0 / p
+        local nextS = math.min(goal, curS + c.delta)
+        ptRecords[#ptRecords + 1] = {
+          s = curS, nextS = nextS, cand = c, p = p, crafts = crafts,
+        }
+        curS = nextS
+      end
+
+      -- Compress consecutive points of the same spell into steps, respecting cashCap if enforceCap=true.
+      local grouped = {}
+      for i = 1, #ptRecords do
+        local pt = ptRecords[i]
+        local last = grouped[#grouped]
+        if last and last.cand.spell == pt.cand.spell and last.to == pt.s then
+          last.to = pt.nextS
+          last.crafts = last.crafts + pt.crafts
+          last.points = last.points + (pt.nextS - pt.s)
+          last.probSum = last.probSum + pt.p
+          last.probN = last.probN + 1
+          last.pts[#last.pts + 1] = pt
+        else
+          grouped[#grouped + 1] = {
+            cand = pt.cand, from = pt.s, to = pt.nextS, crafts = pt.crafts,
+            points = pt.nextS - pt.s, probSum = pt.p, probN = 1, pts = { pt },
+          }
+        end
+      end
+
+      -- Pre-scan which produced items are consumed by a LATER step (so we don't vendor-recycle them).
+      local neededLater = {}
+      for i = 1, #grouped do
+        local g = grouped[i]
+        local r = ns.Recipes[g.cand.spell]
+        local nC = math.ceil(g.crafts - 1e-9)
+        local reag = r and r[7] or {}
+        for j = 1, #reag, 2 do
+          neededLater[reag[j]] = (neededLater[reag[j]] or 0) + reag[j + 1] * nC
+        end
+      end
+
+      local reachedS = sStart
+      for i = 1, #grouped do
+        if (i % 8) == 0 then MaybeYield(sliceState) end
+        local g = grouped[i]
+        local c = g.cand
+        local nCrafts = math.ceil(g.crafts - 1e-9)
+        local isNewLearn = c.learn and not learnedSet[c.spell]
+        local lc = isNewLearn and c.learnCost or 0
+
+        -- Compute incremental mat outlay for this step (accounting for recycled pool & initial stock).
+        local r = ns.Recipes[c.spell]
+        local reag = r[7]
+        local stepRaw, stepSubs, stepFolds = {}, {}, {}
+        local stepUsedPool = 0
+        local tmpPool, tmpStock = {}, {}
+        for j = 1, #reag, 2 do
+          local rItem, rNeed = reag[j], reag[j + 1] * nCrafts
+          local availP = (tmpPool[rItem] ~= nil and tmpPool[rItem]) or (producedPool[rItem] or 0)
+          if availP > 0 then
+            local take = availP < rNeed and availP or rNeed
+            tmpPool[rItem] = availP - take
+            rNeed = rNeed - take
+            stepUsedPool = stepUsedPool + take
+          end
+          if rNeed > 0 then
+            local availS = (tmpStock[rItem] ~= nil and tmpStock[rItem]) or (stockAvail[rItem] or 0)
+            if availS > 0 then
+              local takeS = availS < rNeed and availS or rNeed
+              tmpStock[rItem] = availS - takeS
+              rNeed = rNeed - takeS
+            end
+          end
+          if rNeed > 0 then
+            local node = ResolveItemDAG(rItem, rNeed, dagOpts, 0, { [c.item] = true })
+            if node then
+              CollectDAGLeaves(node, stepRaw, stepSubs, stepFolds)
+            else
+              stepRaw[rItem] = (stepRaw[rItem] or 0) + rNeed
+            end
+          end
+        end
+
+        local stepMatCost = 0
+        for itemID, q in pairs(stepRaw) do
+          local curve = Solver.BestBuyCurve(itemID, math.ceil(q - 1e-9), opts)
+          stepMatCost = stepMatCost + (curve and curve.totalCost or (FastUnitCost(itemID, 0, {}) or 0) * q)
+        end
+
+        -- Immediate vendor recycling for outputs NOT needed by later steps & NOT held for AH/DE.
+        local prodQty = nCrafts * c.yield
+        local keepForLater = (c.item ~= 0) and math.min(prodQty, neededLater[c.item] or 0) or 0
+        local excessOut = math.max(0, prodQty - keepForLater)
+        local liq = c.liq
+        local fx9Cap = liq.fx9Cap or liq.absorbCap or 0
+        local prevAH = ahUsedByItem[c.item] or 0
+        local ahAlloc = 0
+        if not forceVendorRecycle and c.item ~= 0 and (liq.ahNet or 0) > (liq.vendorSell or 0) and fx9Cap > prevAH then
+          ahAlloc = math.min(excessOut, fx9Cap - prevAH)
+        end
+        local remAfterAH = excessOut - ahAlloc
+        local deAlloc = 0
+        if not forceVendorRecycle and c.item ~= 0 and (liq.deNet or 0) > (liq.vendorSell or 0) and (liq.deAbsorbCap or 0) > 0 and remGlobalDE > 0 then
+          deAlloc = math.min(remAfterAH, math.min(liq.deAbsorbCap, remGlobalDE))
+        end
+        local vendAlloc = math.max(0, remAfterAH - deAlloc)
+        local stepImmVend = vendAlloc * (liq.vendorSell or 0)
+
+        -- Peak working-capital drawdown during this step:
+        -- If vendor-recycling unit-by-unit, max working capital is cumSpend - cumImmVendor + stepLearn + single-craft outlay + net step drift.
+        local curOutlayBefore = cumSpend - cumImmVendor
+        local unitGross = nCrafts > 0 and (stepMatCost / nCrafts) or 0
+        local stepEndOutlay = curOutlayBefore + lc + stepMatCost - stepImmVend
+        -- During a vendor-recycled step, at least 1 craft's mats are purchased before vendoring that craft;
+        -- for non-vendor-recycled steps, all step mats are laid out.
+        local stepPeak = vendAlloc > 0
+          and math.max(curOutlayBefore + lc + unitGross, stepEndOutlay)
+          or stepEndOutlay
+
+        if enforceCap and stepPeak > cashCap + 1e-6 then
+          -- Try partial crafts within this step to advance as far as cashCap allows.
+          local remBudget = cashCap - curOutlayBefore - lc
+          local perCraftNetWork = nCrafts > 0 and ((stepMatCost - stepImmVend) / nCrafts) or 0
+          if remBudget >= unitGross and unitGross > 0 and #g.pts > 1 then
+            local fitCrafts = perCraftNetWork <= 0 and nCrafts
+              or math.max(0, math.floor((remBudget - unitGross) / math.max(1, perCraftNetWork)) + 1)
+            local accCrafts, fitPts = 0, {}
+            for pi = 1, #g.pts do
+              if accCrafts + g.pts[pi].crafts <= fitCrafts + 1e-6 then
+                accCrafts = accCrafts + g.pts[pi].crafts
+                fitPts[#fitPts + 1] = g.pts[pi]
+              else
+                break
+              end
+            end
+            if #fitPts > 0 then
+              local frac = math.ceil(accCrafts - 1e-9) / nCrafts
+              nCrafts = math.ceil(accCrafts - 1e-9)
+              stepMatCost = stepMatCost * frac
+              stepImmVend = stepImmVend * frac
+              prodQty = nCrafts * c.yield
+              stepEndOutlay = curOutlayBefore + lc + stepMatCost - stepImmVend
+              stepPeak = math.min(cashCap, math.max(curOutlayBefore + lc + unitGross, stepEndOutlay))
+              g.to = fitPts[#fitPts].nextS
+              g.points = g.to - g.from
+              g.crafts = accCrafts
+              g.pts = fitPts
+              for itemID, q in pairs(stepRaw) do stepRaw[itemID] = q * frac end
+              truncated = true
+            else
+              truncated = true
+              break
+            end
+          else
+            truncated = true
+            break
+          end
+        end
+
+        -- Commit this step!
+        for k, v in pairs(tmpPool) do producedPool[k] = v end
+        for k, v in pairs(tmpStock) do stockAvail[k] = v end
+        if isNewLearn then
+          learnedSet[c.spell] = true
+          totalLearnCost = totalLearnCost + lc
+        end
+        for itemID, q in pairs(stepRaw) do rawMap[itemID] = (rawMap[itemID] or 0) + q end
+        for k = 1, #stepSubs do
+          local sb = stepSubs[k]
+          local agg = subCraftAgg[sb.spell]
+          if not agg then
+            agg = { spell = sb.spell, item = sb.item, crafts = 0, outputQty = 0 }
+            subCraftAgg[sb.spell] = agg
+          end
+          agg.crafts = agg.crafts + sb.crafts
+          agg.outputQty = agg.outputQty + sb.outputQty
+        end
+        for k = 1, #stepFolds do foldAgg[#foldAgg + 1] = stepFolds[k] end
+
+        if c.item ~= 0 then
+          producedPool[c.item] = (producedPool[c.item] or 0) + keepForLater
+          producedGross[c.item] = (producedGross[c.item] or 0) + prodQty
+          ahUsedByItem[c.item] = prevAH + ahAlloc
+        end
+        remGlobalDE = math.max(0, remGlobalDE - deAlloc)
+
+        cumSpend = cumSpend + lc + stepMatCost
+        cumImmVendor = cumImmVendor + stepImmVend
+        if stepPeak > peakOutlay then peakOutlay = stepPeak end
+        totalExpectedCrafts = totalExpectedCrafts + g.crafts
+        reachedS = g.to
+
+        local stepUnitCost = nCrafts > 0 and (stepMatCost / nCrafts) or c.matCost1
+        local extraSalv = (liq.vendorSell or 0) * c.yield
+        for pi = 1, #g.pts do
+          local pt = g.pts[pi]
+          local pp = pt.p
+          stepDist[#stepDist + 1] = {
+            p = pp,
+            log1mp = pp < 0.999999 and math.log(math.max(1e-9, 1 - pp)) or -1e9,
+            unitCost = stepUnitCost,
+            extraSalvage = extraSalv,
+          }
+        end
+
+        steps[#steps + 1] = {
+          spell = c.spell, from = g.from, to = g.to, crafts = nCrafts, craftsExact = g.crafts,
+          points = g.points, avgProb = g.probSum / math.max(1, g.probN),
+          learn = isNewLearn, learnCost = lc, product = c.item, yield = c.yield,
+          productQty = prodQty, recycledInputs = stepUsedPool, matCostEst = stepMatCost,
+          immediateVendorSell = stepImmVend, ahUnits = ahAlloc, deUnits = deAlloc, vendorUnits = vendAlloc,
+          stepOutlayPeak = stepPeak,
+        }
+        if truncated then break end
+      end
+
+      -- Consolidated multi-hub shopping manifest.
+      local shopping, totalGrossMatCost, totalLinearMatCost, byHub = BuildShoppingManifest(rawMap, opts)
+      shopping = shopping or {}
+      totalGrossMatCost = totalGrossMatCost or 0
+      totalLinearMatCost = totalLinearMatCost or 0
+      byHub = byHub or { vendor = 0, home = 0, neutral = 0, postage = 0 }
+
+      -- Aggregate exact FX9-capped liquidation across steps + unconsumed pool.
+      local totalLiq, totalLiqAH, totalLiqDE, totalLiqVendor = 0, 0, 0, 0
+      local byItemAgg = {}
+      for i = 1, #steps do
+        local st = steps[i]
+        if st.product ~= 0 then
+          local a = byItemAgg[st.product]
+          if not a then
+            a = { item = st.product, ah = 0, de = 0, vend = 0 }
+            byItemAgg[st.product] = a
+          end
+          a.ah = a.ah + st.ahUnits
+          a.de = a.de + st.deUnits
+          a.vend = a.vend + st.vendorUnits
+        end
+      end
+      for itemID, leftover in pairs(producedPool) do
+        if leftover > 0 then
+          local a = byItemAgg[itemID]
+          if not a then
+            a = { item = itemID, ah = 0, de = 0, vend = 0 }
+            byItemAgg[itemID] = a
+          end
+          a.vend = a.vend + leftover
+          local prof = liqMemo[itemID] or Solver.LiquidationProfile(itemID, dagOpts)
+          cumImmVendor = cumImmVendor + leftover * (prof.vendorSell or 0)
+        end
+      end
+
+      local liquidations = {}
+      for itemID, a in pairs(byItemAgg) do
+        local prof = liqMemo[itemID] or Solver.LiquidationProfile(itemID, dagOpts)
+        local fx9Cap = prof.fx9Cap or prof.absorbCap or 0
+        local qAH = math.min(a.ah, fx9Cap)
+        local overflowAH = a.ah - qAH
+        local qDE = a.de
+        local qVend = a.vend + overflowAH
+        local rAH = qAH * (prof.ahNet or 0)
+        local rDE = qDE * (prof.deNet or prof.vendorSell or 0)
+        local rVend = qVend * (prof.vendorSell or 0)
+        local rev = rAH + rDE + rVend
+        totalLiq = totalLiq + rev
+        totalLiqAH = totalLiqAH + rAH
+        totalLiqDE = totalLiqDE + rDE
+        totalLiqVendor = totalLiqVendor + rVend
+        liquidations[#liquidations + 1] = {
+          item = itemID, qty = qAH + qDE + qVend, produced = producedGross[itemID] or (qAH + qDE + qVend),
+          totalRev = rev, revAH = rAH, revDE = rDE, revVendor = rVend, revSalvage = rDE + rVend,
+          absorbCap = fx9Cap, fx9Cap = fx9Cap, fx9EffDay = prof.fx9EffDay or fx9Cap,
+          ahUnits = qAH, deUnits = qDE, vendorUnits = qVend,
+        }
+      end
+      table.sort(liquidations, function(a, b) return a.totalRev > b.totalRev end)
+
+      local subCrafts = {}
+      for _, agg in pairs(subCraftAgg) do subCrafts[#subCrafts + 1] = agg end
+      table.sort(subCrafts, function(a, b) return a.crafts > b.crafts or (a.crafts == b.crafts and a.spell < b.spell) end)
+
+      local totalNetCost = totalGrossMatCost + totalLearnCost - totalLiq
+      local finalOutlay = math.max(0, totalGrossMatCost + totalLearnCost - totalLiqVendor)
+      if not enforceCap then
+        peakOutlay = math.max(peakOutlay, finalOutlay)
+      else
+        peakOutlay = math.min(cashCap, math.max(0, peakOutlay))
+      end
+
+      local p50G, p90G, p50N, p90N, meanG, stdG, p50C, p90C =
+        ComputeSkillQuantiles(stepDist, totalLearnCost, totalLiq, opts.mcSamples)
+
+      return {
+        skillLine = line, profession = profName, sStart = sStart, sTarget = sTarget, reached = reachedS,
+        steps = steps, shopping = shopping, byHub = byHub, subCrafts = subCrafts,
+        essenceFolds = foldAgg, liquidations = liquidations,
+        totalGrossMatCost = totalGrossMatCost, totalLinearMatCost = totalLinearMatCost,
+        totalLearnCost = totalLearnCost,
+        totalLiquidation = totalLiq, totalLiquidationAH = totalLiqAH,
+        totalLiquidationDE = totalLiqDE, totalLiquidationVendor = totalLiqVendor,
+        totalLiquidationSalvage = totalLiqDE + totalLiqVendor,
+        totalNetCost = totalNetCost,
+        totalExpectedCrafts = totalExpectedCrafts,
+        totalCraftTimeSec = totalExpectedCrafts * craftSec,
+        cashCap = cashCap,
+        peakOutlay = math.floor(peakOutlay + 0.5),
+        peakDrawdown = math.floor(peakOutlay + 0.5),
+        immediateVendorRecycle = math.floor(totalLiqVendor + 0.5),
+        lockedAHCash = math.floor(totalLiqAH + 0.5),
+        cashCapBinding = false,
+        cashCapTruncated = truncated,
+        lagrangeMu = 0,
+        fx9Capped = true,
+        p50Copper = p50G, p90Copper = p90G,
+        p50NetCopper = p50N, p90NetCopper = p90N,
+        meanCopper = meanG, stdCopper = stdG,
+        p50Crafts = p50C, p90Crafts = p90C,
+        costSummary = (ns.Money and (ns.Money(p50G) .. " median, " .. ns.Money(p90G) .. " P90"))
+          or (tostring(p50G) .. "c median, " .. tostring(p90G) .. "c P90"),
+      }
+    end
+
+    -- Find highest reachable target <= sTarget.
+    local effTarget = sTarget
+    local basePolicy = SolvePolicy(effTarget, 0, false)
+    if not basePolicy then
+      for g = sTarget - 1, sStart + 1, -1 do
+        basePolicy = SolvePolicy(g, 0, false)
+        if basePolicy then effTarget = g break end
+      end
+    end
+    if not basePolicy then
+      if ns.EndPriceMemo then ns.EndPriceMemo() end
+      return nil, "no feasible skill path"
+    end
+
+    -- 2-pass absorption update for basePolicy so ahShare reflects FX9-capped volume.
+    do
+      local plannedOut = {}
+      local s = sStart
+      while s < effTarget do
+        local c = basePolicy[s]
+        if not c then break end
+        local p = Solver.SkillUpProb(c.spell, s, c.req)
+        if p <= 0 then break end
+        if c.item ~= 0 then
+          plannedOut[c.item] = (plannedOut[c.item] or 0) + (1.0 / p) * c.yield
+        end
+        s = math.min(effTarget, s + c.delta)
+      end
+      for i = 1, #cands do
+        local c = cands[i]
+        local qTot = plannedOut[c.item] or 0
+        local capAH = c.liq.fx9Cap or c.liq.absorbCap or 0
+        local capDE = c.liq.deAbsorbCap or 0
+        if qTot <= 0 then
+          c.ahShare = capAH > 0 and 1.0 or 0.0
+          c.deShare = capDE > 0 and 1.0 or 0.0
+        else
+          c.ahShare = math.min(1.0, capAH / qTot)
+          local remQ = math.max(0.0, qTot - capAH)
+          c.deShare = remQ > 0 and math.min(1.0, capDE / remQ) or 0.0
+        end
+      end
+      basePolicy = SolvePolicy(effTarget, 0, false) or basePolicy
+    end
+
+    local bestRes = RolloutAndMeasure(basePolicy, effTarget, false, false)
+    if bestRes.peakOutlay <= cashCap then
+      bestRes.cashCapBinding = false
+      bestRes.lagrangeMu = 0
+    else
+      -- Working-capital constraint is binding: search Lagrangian multiplier mu + vendor-recycle mode!
+      local feasible = nil
+      local function Consider(pol, muVal, forceVend)
+        if not pol then return end
+        local r = RolloutAndMeasure(pol, effTarget, forceVend, false)
+        r.lagrangeMu = muVal
+        r.cashCapBinding = true
+        if r.peakOutlay <= cashCap then
+          if not feasible or r.reached > feasible.reached
+            or (r.reached == feasible.reached and r.totalNetCost < feasible.totalNetCost) then
+            feasible = r
+          end
+        end
+      end
+
+      -- Try immediate vendor-recycling at mu=0 first, then ascending Lagrangian penalties.
+      local muGrid = { 0, 0.25, 1.0, 4.0, 16.0, 64.0 }
+      for mi = 1, #muGrid do
+        local muVal = muGrid[mi]
+        if muVal > 0 then
+          Consider(SolvePolicy(effTarget, muVal, false), muVal, false)
+        end
+        Consider(SolvePolicy(effTarget, muVal, true), muVal, true)
+        MaybeYield(sliceState)
+        if feasible and muVal >= 1.0 then break end
+      end
+
+      if feasible then
+        bestRes = feasible
+      else
+        -- Even minimum-working-capital full path exceeds cashCap: enforce strict cap truncation.
+        local minWorkPol = SolvePolicy(effTarget, 100.0, true) or basePolicy
+        bestRes = RolloutAndMeasure(minWorkPol, effTarget, true, true)
+        bestRes.cashCapBinding = true
+        bestRes.lagrangeMu = 100.0
+      end
+    end
+
+    if ns.EndPriceMemo then ns.EndPriceMemo() end
+    local totalMs = math.max(0, NowMs() - sliceState.startTotal)
+    if (NowMs() - sliceState.sliceStart) > sliceState.maxSliceMs then
+      sliceState.maxSliceMs = NowMs() - sliceState.sliceStart
+    end
+    bestRes.sliceBudgetMs = sliceState.budgetMs
+    bestRes.sliceCount = math.max(1, sliceState.slices)
+    bestRes.maxSliceMs = sliceState.maxSliceMs
+    bestRes.elapsedMs = totalMs
+    return bestRes
+  end
+
+  function Solver.SolveSkillPathRCSP(profIdOrName, sStart, sTarget, opts)
+    opts = opts or {}
+    local budgetMs = math.max(0.2, tonumber(opts.sliceBudgetMs) or RCSP_DEFAULT_BUDGET_MS)
+    if opts.async == true then
+      return Solver.SolveSkillPathRCSPAsync(profIdOrName, sStart, sTarget, opts, opts.onComplete)
+    end
+    local now = NowMs()
+    local sliceState = {
+      budgetMs = budgetMs,
+      canYield = (coroutine.running() ~= nil),
+      slices = 1,
+      sliceStart = now,
+      startTotal = now,
+      maxSliceMs = 0,
+    }
+    return RunRCSPCore(profIdOrName, sStart, sTarget, opts, sliceState)
+  end
+
+  function Solver.SolveSkillPathRCSPAsync(profIdOrName, sStart, sTarget, opts, onComplete)
+    opts = opts or {}
+    local cb = type(onComplete) == "function" and onComplete or opts.onComplete
+    local budgetMs = math.max(0.2, tonumber(opts.sliceBudgetMs) or RCSP_DEFAULT_BUDGET_MS)
+    local taskName = "rcsp:" .. tostring(profIdOrName) .. ":" .. tostring(sStart) .. ":" .. tostring(sTarget)
+    local bus = GetBus()
+    local co = coroutine.create(function()
+      local now = NowMs()
+      local sliceState = {
+        budgetMs = budgetMs,
+        canYield = true,
+        slices = 1,
+        sliceStart = now,
+        startTotal = now,
+        maxSliceMs = 0,
+      }
+      local res, err = RunRCSPCore(profIdOrName, sStart, sTarget, opts, sliceState)
+      if type(cb) == "function" then pcall(cb, res, err) end
+    end)
+    if bus and type(bus.RunSliced) == "function" then
+      bus:RunSliced(taskName, co, budgetMs)
+      return true, taskName
+    end
+    -- Headless fallback if LibComradeBus is absent: step coroutine synchronously.
+    while coroutine.status(co) ~= "dead" do
+      local ok, err = coroutine.resume(co)
+      if not ok then return false, err end
+    end
+    return true, taskName
+  end
+end
+
 -- Component 3: Cooldown Bond Valuation & Portfolio ----------------------------------------
 
 local function EvalSaltShakerCooldown(cdLen, opts)
@@ -1746,8 +2578,37 @@ local function CmdCd()
   end
 end
 
+local function CmdRcsp(rest)
+  local a, b, c, d = (rest or ""):match("^(%S+)%s*(%S*)%s*(%S*)%s*(%S*)$")
+  local profArg = (a and a ~= "") and a or "Tailoring"
+  local sFrom = tonumber(b) or 1
+  local sTo = tonumber(c) or 250
+  local cashG = tonumber(d)
+  if not b or b == "" then
+    local line = Solver.ResolveProfession(profArg)
+    local ch = ns.CharData and ns.CharData()
+    for _, p in pairs(ch and ch.professions or {}) do
+      if p.skillLine == line then sFrom, sTo = math.max(1, p.rank or 1), math.max((p.rank or 1) + 25, p.max or 300) break end
+    end
+  end
+  local opts = cashG and { cashCap = math.floor(cashG * 10000 + 0.5) } or {}
+  local res, err = Solver.SolveSkillPathRCSP(profArg, sFrom, sTo, opts)
+  if not res then
+    ns.Print("RCSP Solver: " .. tostring(err or "no feasible path"))
+    return
+  end
+  ns.Print(("RCSP %s %d->%d: net %s | P50 %s | P90 %s (%d steps)"):format(
+    tostring(res.profession or profArg), tonumber(res.sStart) or sFrom, tonumber(res.reached) or sTo,
+    FormatCopperSigned(res.totalNetCost or 0),
+    FormatCopperSigned(res.p50NetCost or res.totalNetCost or 0),
+    FormatCopperSigned(res.p90NetCost or res.totalNetCost or 0),
+    #(res.steps or {})))
+end
+
 if ns.commands then
   ns.commands.path = CmdPath
+  ns.commands.rcsp = CmdRcsp
+  ns.commands.skillpath = CmdRcsp
   ns.commands.dag = CmdDag
   ns.commands.cd = CmdCd
 end

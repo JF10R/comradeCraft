@@ -146,7 +146,8 @@ function Alerts.CheckMats()
     local line = p.skillLine
     if line and c.needs and c.needs[line] then
       local nxt = ns.NextCraft((ns.CraftQueue(c, p, "step")))
-      local now = nxt and nxt.ready >= nxt.n and nxt.spell or nil
+      local now = nxt and nxt.ready >= nxt.n and not nxt.missingStation and nxt.spell or nil
+      if now and ns.MissingStationItem and ns.MissingStationItem(c, now) then now = nil end
       if primed and now and readyState[line] ~= now then
         local convTxt = ns.ConversionHints and ns.FormatConversionHints
           and ns.FormatConversionHints(ns.ConversionHints(now, nxt.n, c.bags or {}))
@@ -579,5 +580,16 @@ ns.On("MERCHANT_SHOW", function()
   Alerts.CheckBuyback(true) -- earlier sales: no notice
   Alerts.CheckKeep()
 end)
-ns.On("MERCHANT_UPDATE", function() Alerts.CheckBuyback() end)
+local buybackTimer = nil
+ns.On("MERCHANT_UPDATE", function()
+  if C_Timer and C_Timer.NewTimer then
+    if buybackTimer and buybackTimer.Cancel then buybackTimer:Cancel() end
+    buybackTimer = C_Timer.NewTimer(0.25, function()
+      buybackTimer = nil
+      Alerts.CheckBuyback()
+    end)
+  else
+    Alerts.CheckBuyback()
+  end
+end)
 ns.On("AUCTION_HOUSE_SHOW", function() Alerts.CheckKeep() end)

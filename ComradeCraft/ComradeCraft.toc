@@ -13,6 +13,7 @@
 ## X-Curse-Project-ID: 1799561
 ## Version: @project-version@
 ## SavedVariables: ComradeCraftDB
+## LoadSavedVariablesFirst: 1
 ## OptionalDeps: Pawn, TradeSkillMaster, Auctionator, Questie, QuestieDB, TomTom, Baganator, Bagnon, BagBrother, Combuctor, BetterBags, ArkInventory, ElvUI, Postbox, Postal
 ## IconTexture: Interface\AddOns\ComradeCraft\Media\Logo
 ## AddonCompartmentFunc: ComradeCraft_OnAddonCompartmentClick
@@ -20,6 +21,7 @@
 ## AddonCompartmentFuncOnLeave: ComradeCraft_OnAddonCompartmentLeave
 
 Libs\LibStub\LibStub.lua
+Libs\LibComradeBus-1.0.lua
 Libs\CallbackHandler-1.0\CallbackHandler-1.0.lua
 Libs\AceComm-3.0\ChatThrottleLib.lua
 Libs\AceComm-3.0\AceComm-3.0.lua
@@ -44,11 +46,11 @@ Libs\LibProfessionDB-1.0\Data\AcquireMethods.lua
 Libs\LibProfessionDB-1.0\Data\Sources.lua
 Libs\LibProfessionDB-1.0\Data\SourceNames.lua
 
-Locales\deDE.lua
-Locales\esES.lua
-Locales\itIT.lua
-Locales\ptBR.lua
-Locales\ruRU.lua
+Locales\deDE.lua [AllowLoadTextLocale deDE]
+Locales\esES.lua [AllowLoadTextLocale esES, esMX]
+Locales\itIT.lua [AllowLoadTextLocale itIT]
+Locales\ptBR.lua [AllowLoadTextLocale ptBR]
+Locales\ruRU.lua [AllowLoadTextLocale ruRU]
 Locale.lua
 Core.lua
 Data\Recipes.lua
@@ -85,8 +87,15 @@ ForeverDB.lua
 Loot.lua
 Synergies.lua
 BarterTTC.lua
+CRDT.lua
+GuildOrders.lua
+CraftableNowHub.lua
+RaidMRP.lua
 Audit.lua
 ZoneRadar.lua
+WorthGetting.lua
+UnlockGuide.lua
+LoginCanary.lua
 FarmAdvice.lua
 Tracker.lua
 Farm.lua
@@ -97,3 +106,4 @@ UI\Group.lua
 UI\Social.lua
 Options.lua
 UI\Window.lua
+BusRegister.lua

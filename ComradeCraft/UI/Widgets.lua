@@ -444,23 +444,44 @@ local function PlaceStep(x, y, w, e, own, zebra)
     for i, v in ipairs(e.cols) do s.cols[i]:SetText(v) end
     h = 16
   else
-    if zebra then s.bg:SetColorTexture(0.067, 0.094, 0.153, 0.36) s.bg:Show() end
+    if e.stock then
+      s.bg:SetColorTexture(0.08, 0.28, 0.16, 0.45)
+      s.bg:Show()
+      s:SetAlpha(e.dim and 0.40 or 0.82)
+    elseif zebra then
+      s.bg:SetColorTexture(0.067, 0.094, 0.153, 0.36)
+      s.bg:Show()
+    end
     s.icon:Show()
     s.icon:SetTexture(e.kind == "quest" and "Interface\\GossipFrame\\AvailableQuestIcon"
       or e.kind == "trainer" and "Interface\\GossipFrame\\TrainerGossipIcon"
       or e.item and e.item ~= 0 and select(3, ItemInfo(e.item))
       or (C_Spell and C_Spell.GetSpellTexture and C_Spell.GetSpellTexture(e.spell)) or 134400)
-    s.count:SetText(e.n and (e.n .. "x") or "")
+    if e.stock then
+      s.count:SetText(e.n and ("|cff34d399" .. e.n .. "x|r") or "")
+    else
+      s.count:SetText(e.n and (e.n .. "x") or "")
+    end
     s.text:ClearAllPoints()
     s.text:SetPoint("TOPLEFT", 58, -3)
     s.text:SetWidth(w - 62)
-    s.text:SetText(e.kind == "learn" and ("|cff66ccff" .. (e.buy and L["Buy recipe: %s"] or L["Learn %s"]):format(e.label or "") .. "|r")
-      or e.kind == "quest" and ("|cffffd100" .. L["Quest: %s"]:format(e.label or "") .. "|r")
-      or (e.label or e.text))
+    local titleTxt
+    if e.kind == "learn" then
+      titleTxt = "|cff66ccff" .. (e.buy and L["Buy recipe: %s"] or L["Learn %s"]):format(e.label or "") .. "|r"
+    elseif e.kind == "quest" then
+      titleTxt = "|cffffd100" .. L["Quest: %s"]:format(e.label or "") .. "|r"
+    elseif e.stock then
+      titleTxt = "|cff34d399[OK] " .. tostring(e.label or e.text) .. "|r"
+    elseif (e.fromStock or 0) > 0 and (e.wanted or 0) > 0 then
+      titleTxt = tostring(e.label or e.text) .. string.format("  |cff34d399(%d/%d)|r", e.fromStock, e.wanted)
+    else
+      titleTxt = (e.label or e.text)
+    end
+    s.text:SetText(titleTxt)
     s.detail:ClearAllPoints()
     s.detail:SetPoint("TOPLEFT", s.text, "BOTTOMLEFT", 0, -1)
     s.detail:SetWidth(w - 62)
-    s.detail:SetText(e.detail or "")
+    s.detail:SetText(e.stock and ("|cff6ee7b7" .. tostring(e.detail or "") .. "|r") or (e.detail or ""))
     h = 6 + (s.text:GetStringHeight() or 12) + ((e.detail or "") ~= "" and ((s.detail:GetStringHeight() or 12) + 1) or 0)
     h = math.max(STEP_H, h + 2)
   end

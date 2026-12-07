@@ -625,14 +625,26 @@ ns.On("BANKFRAME_CLOSED", function()
   isOpen, queue, running, depQueue, depRunning = false, {}, false, {}, false
   if panel then panel:Hide() end
 end)
-local slotsPending = false -- PLAYERBANKSLOTS_CHANGED fires per slot: one redraw per burst
-ns.On("PLAYERBANKSLOTS_CHANGED", function()
-  if not isOpen or slotsPending then return end
-  if not (C_Timer and C_Timer.After) then return Bank.UpdatePanel() end
-  slotsPending = true
-  C_Timer.After(0.2, function()
-    slotsPending = false
-    if isOpen then Bank.UpdatePanel() end
-  end)
-end)
-ns.On("BAG_UPDATE_DELAYED", function() if isOpen then Bank.UpdatePanel() end end)
+local bankPanelTimer, slotsPending = nil, false
+local function ScheduleBankPanelUpdate()
+  if not isOpen then return end
+  if C_Timer and C_Timer.NewTimer then
+    if bankPanelTimer and bankPanelTimer.Cancel then bankPanelTimer:Cancel() end
+    bankPanelTimer = C_Timer.NewTimer(0.20, function()
+      bankPanelTimer = nil
+      if isOpen then Bank.UpdatePanel() end
+    end)
+    return
+  elseif C_Timer and C_Timer.After then
+    if slotsPending then return end
+    slotsPending = true
+    C_Timer.After(0.20, function()
+      slotsPending = false
+      if isOpen then Bank.UpdatePanel() end
+    end)
+    return
+  end
+  Bank.UpdatePanel()
+end
+ns.On("PLAYERBANKSLOTS_CHANGED", ScheduleBankPanelUpdate)
+ns.On("BAG_UPDATE_DELAYED", ScheduleBankPanelUpdate)

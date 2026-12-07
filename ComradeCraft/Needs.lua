@@ -266,6 +266,9 @@ function ns.ComputeNeeds(rank, target, known, allKnown, owned, learnable, mode, 
     -- a.fixed is per skill point; a.cost (mats, net of resale in "profit") is per craft.
     local price = minRank and ns.RecipeLearnCost and ns.RecipeLearnCost(spell)
     a.fixed = price and price / math.max(5, (r[2] or minRank + 25) - minRank) or 0
+    local focus = ns.RecipeFocus and ns.RecipeFocus[spell]
+    a.stationFocus = focus
+    a.stationItem = focus and ns.StationDeployItem and ns.StationDeployItem(focus) or nil
     a.cost = mode == "profit" and (a.mats - a.resale) or a.mats
     if mode == "simple" then
       a.buyMats = {} -- mats the shopping list would gain (not sold by a merchant)
@@ -277,6 +280,7 @@ function ns.ComputeNeeds(rank, target, known, allKnown, owned, learnable, mode, 
           or (ns.TaughtByItem(spell) and "ah") or "trainer"
       end
     end
+    a.hasSubs = next(a.subs) ~= nil
     if stock then
       -- Flat arrays for the inner loop: raw item ids, counts and values.
       a.ids, a.cnt, a.val = {}, {}, {}
@@ -301,7 +305,7 @@ function ns.ComputeNeeds(rank, target, known, allKnown, owned, learnable, mode, 
   -- Treasury: what the route has spent on mats and recipes, what earlier crafts sold back.
   -- With a budget, a recipe is only taken when the gold at hand covers its next point.
   local budget = ctx and ctx.budget
-  local spent, income, bought, short = 0, 0, {}, nil
+  local spent, income, bought, stationPaid, short = 0, 0, {}, {}, nil
   -- Mats already held (bags, bank, mail, group stock) cost nothing; used up along the route.
   local have = {}
   -- Group stock already counts your own bags/bank/mail (GroupStock): take the larger, not the sum.
@@ -318,6 +322,10 @@ function ns.ComputeNeeds(rank, target, known, allKnown, owned, learnable, mode, 
     if a.learn and not bought[a.spell] then v = v + (ns.RecipeLearnCost and ns.RecipeLearnCost(a.spell) or 0) end
     for _, s in ipairs(a.learnSubs) do
       if not bought[s] then v = v + (ns.RecipeLearnCost and ns.RecipeLearnCost(s) or 0) end
+    end
+    if a.stationItem and not stationPaid[a.stationFocus] and (have[a.stationItem] or 0) <= 0 then
+      v = v + (ns.StationBuyCost and ns.StationBuyCost(a.stationFocus, have) or 0)
+      if consume then stationPaid[a.stationFocus] = true end
     end
     return v
   end
@@ -382,12 +390,105 @@ function ns.ComputeNeeds(rank, target, known, allKnown, owned, learnable, mode, 
     left = {}
     for item, n in pairs(stock) do left[item] = n end
   end
+  local interUnitCostMemo = {}
+  local function InterUnitCost(item)
+    local v = interUnitCostMemo[item]
+    if v ~= nil then return v end
+    local sub = producers[item]
+    if not sub then interUnitCostMemo[item] = ns.ItemValue(item) return interUnitCostMemo[item] end
+    local rawI = {}
+    Expand(sub, producers, 1, rawI, {}, 1 / math.max(1, ns.Recipes[sub][6]))
+    v = Total(rawI)
+    interUnitCostMemo[item] = v
+    return v
+  end
+  -- Walks a recipe tree against `left`, crediting owned intermediates (e.g. crafted Whirring Bronze Gizmos)
+  -- BEFORE expanding into raw mats so crafting an intermediate preserves 100% of its free-stock value!
+  local function WalkStockTree(spell, mult, consume, rawAcc, usedOut)
+    local saved, spent, uncoveredRaw = 0, not consume and {} or nil, not consume and {} or nil
+    local function Recurse(sp, m, depth)
+      local reag = ns.Recipes[sp] and ns.Recipes[sp][7]
+      if not reag then return end
+      for j = 1, #reag, 2 do
+        local item, reqAmt = reag[j], reag[j + 1] * m
+        local sub = producers[item]
+        if sub and sub ~= sp and depth < 4 then
+          local avail = math.max(0, (left[item] or 0) - (spent and (spent[item] or 0) or 0))
+          local take = avail > 0 and (reqAmt < avail and reqAmt or avail) or 0
+          if take > 0 then
+            saved = saved + take * InterUnitCost(item)
+            if consume then
+              left[item] = math.max(0, (left[item] or 0) - take)
+              if usedOut then usedOut[item] = (usedOut[item] or 0) + take end
+            else
+              spent[item] = (spent[item] or 0) + take
+            end
+          end
+          local rem = reqAmt - take
+          if rem > 1e-9 then
+            Recurse(sub, rem / math.max(1, ns.Recipes[sub][6]), depth + 1)
+          end
+        else
+          if consume and rawAcc then rawAcc[item] = (rawAcc[item] or 0) + reqAmt end
+          local avail = math.max(0, (left[item] or 0) - (spent and (spent[item] or 0) or 0))
+          local direct = avail > 0 and (reqAmt < avail and reqAmt or avail) or 0
+          if direct > 0 then
+            saved = saved + direct * ns.ItemValue(item)
+            if consume then
+              left[item] = math.max(0, (left[item] or 0) - direct)
+            else
+              spent[item] = (spent[item] or 0) + direct
+            end
+          end
+          local rem = reqAmt - direct
+          if rem > 1e-9 then
+            local t = ns.ITEM_TRANSFORMS[item]
+            local ol = t and math.max(0, (left[t.other] or 0) - (spent and (spent[t.other] or 0) or 0)) or 0
+            if ol > 0 then
+              local availOther = t.isSmall and (ol * t.ratio) or (ol / t.ratio)
+              local conv = rem < availOther and rem or availOther
+              if conv > 0 then
+                saved = saved + conv * ns.ItemValue(item)
+                local usedOther = t.isSmall and (conv / t.ratio) or (conv * t.ratio)
+                if consume then
+                  left[t.other] = math.max(0, (left[t.other] or 0) - usedOther)
+                else
+                  spent[t.other] = (spent[t.other] or 0) + usedOther
+                end
+                rem = rem - conv
+              end
+            end
+          end
+          if not consume and rem > 1e-9 and uncoveredRaw then uncoveredRaw[item] = true end
+        end
+      end
+    end
+    Recurse(spell, mult, 0)
+    return saved, uncoveredRaw
+  end
+  local function ActionGainLive(a, rankNow)
+    if not (left and a.hasSubs) then return ActionGain(a, line, rankNow) end
+    local r = ns.Recipes[a.spell]
+    local g = ns.SkillUpChance(a.spell, rankNow) * math.max(1, r[4])
+    for sub, crafts in pairs(a.subs) do
+      local s = ns.Recipes[sub]
+      if s and s[1] == line then
+        local needUnits = crafts * math.max(1, s[6])
+        local ownedUnits = left[s[5]] or 0
+        local uncovFrac = needUnits > 0 and math.max(0, 1 - ownedUnits / needUnits) or 1
+        if uncovFrac > 1e-6 then
+          g = g + crafts * uncovFrac * ns.SkillUpChance(sub, rankNow) * math.max(1, s[4])
+        end
+      end
+    end
+    return g
+  end
   local cur = rank
   while cur < target do
     local best, bestCost, bestN, topGain = nil, nil, nil, 0
     local gains = {}
     for i, a in ipairs(actions) do
-      gains[i] = cur >= a.minRank and ActionGain(a, line, cur) or 0
+      gains[i] = cur >= a.minRank and ActionGainLive(a, cur) or 0
       if gains[i] > topGain then topGain = gains[i] end
     end
     -- "profit" only keeps recipes at least half as fast as the fastest one: a slow recipe
@@ -417,23 +518,39 @@ function ns.ComputeNeeds(rank, target, known, allKnown, owned, learnable, mode, 
       end
       if gain >= floor and affordable then
         local n = 1 / gain -- actions for one expected point
-        local cost = a.cost * n + a.fixed
-        if mode == "profit" then cost = a.mats * n + a.fixed - (Marginal(a, n)) end
+        local stationPerPt = 0
+        if a.stationItem and not stationPaid[a.stationFocus] and (have[a.stationItem] or 0) <= 0 then
+          local stPrice = ns.StationBuyCost and ns.StationBuyCost(a.stationFocus, have) or 0
+          if stPrice > 0 then
+            local greyRank = ns.Recipes[a.spell] and ns.Recipes[a.spell][3] or target
+            local span = math.max(1, math.min(target - cur, math.max(1, greyRank - cur)))
+            stationPerPt = stPrice / span
+          end
+        end
+        local cost = a.cost * n + a.fixed + stationPerPt
+        if mode == "profit" then cost = a.mats * n + a.fixed + stationPerPt - (Marginal(a, n)) end
+        local uncovRaw = nil
         if left then
-          for j = 1, #a.ids do
-            local id = a.ids[j]
-            local need = a.cnt[j] * n
-            local l = left[id] or 0
-            local direct = l > 0 and (need < l and need or l) or 0
-            if direct > 0 then cost = cost - direct * a.val[j] end
-            local rem = need - direct
-            if rem > 0 then
-              local t = ns.ITEM_TRANSFORMS[id]
-              local ol = t and left[t.other]
-              if ol and ol > 0 then
-                local avail = t.isSmall and (ol * t.ratio) or (ol / t.ratio)
-                local conv = rem < avail and rem or avail
-                if conv > 0 then cost = cost - conv * a.val[j] end
+          if a.hasSubs then
+            local savedS
+            savedS, uncovRaw = WalkStockTree(a.spell, n, false)
+            cost = cost - savedS
+          else
+            for j = 1, #a.ids do
+              local id = a.ids[j]
+              local need = a.cnt[j] * n
+              local l = left[id] or 0
+              local direct = l > 0 and (need < l and need or l) or 0
+              if direct > 0 then cost = cost - direct * a.val[j] end
+              local rem = need - direct
+              if rem > 0 then
+                local t = ns.ITEM_TRANSFORMS[id]
+                local ol = t and left[t.other]
+                if ol and ol > 0 then
+                  local avail = t.isSmall and (ol * t.ratio) or (ol / t.ratio)
+                  local conv = rem < avail and rem or avail
+                  if conv > 0 then cost = cost - conv * a.val[j] end
+                end
               end
             end
           end
@@ -445,9 +562,13 @@ function ns.ComputeNeeds(rank, target, known, allKnown, owned, learnable, mode, 
           end
           for j = 1, #a.buyMats do
             local item = a.buyMats[j]
-            if not acc[item] and (have[item] or 0) <= 0 then
+            local stillNeeded = (not uncovRaw) or uncovRaw[item]
+            if stillNeeded and not acc[item] and (have[item] or 0) <= 0 then
               cost = cost + math.max(ns.SIMPLE_NEW_MAT * ref, ns.SIMPLE_NEW_MAT_MIN)
             end
+          end
+          if a.stationItem and not stationPaid[a.stationFocus] and not acc[a.stationItem] and (have[a.stationItem] or 0) <= 0 then
+            cost = cost + math.max(ns.SIMPLE_NEW_MAT * ref, ns.SIMPLE_NEW_MAT_MIN)
           end
           if a.learnKind and not bought[a.spell] then
             cost = cost + math.max(ns.SIMPLE_LEARN[a.learnKind] * ref, ns.SIMPLE_LEARN_MIN)
@@ -472,25 +593,34 @@ function ns.ComputeNeeds(rank, target, known, allKnown, owned, learnable, mode, 
       break
     end
     short = nil
+    local needStationAcc = best.stationItem and not stationPaid[best.stationFocus] and (have[best.stationItem] or 0) <= 0
     spent = spent + Outlay(best, bestN, true)
+    if needStationAcc then
+      acc[best.stationItem] = (acc[best.stationItem] or 0) + 1
+      stationPaid[best.stationFocus] = true
+    end
     -- Mats are paid before this point's crafts sell: peak taken before its income.
     if spent - income > (info.peak or 0) then info.peak = spent - income end
     bought[best.spell] = true
     for _, s in ipairs(best.learnSubs) do bought[s] = true end
-    for item, c in pairs(best.raw) do
-      local need = c * bestN
-      acc[item] = (acc[item] or 0) + need
-      if left then
-        local l = left[item] or 0
-        local direct = l > 0 and (need < l and need or l) or 0
-        if direct > 0 then left[item] = l - direct end
-        local rem = need - direct
-        if rem > 0 then
-          local t = ns.ITEM_TRANSFORMS[item]
-          local ol = t and left[t.other]
-          if ol and ol > 0 then
-            local usedOther = t.isSmall and (rem / t.ratio) or (rem * t.ratio)
-            left[t.other] = math.max(0, ol - usedOther)
+    if left and best.hasSubs then
+      WalkStockTree(best.spell, bestN, true, acc, info.used)
+    else
+      for item, c in pairs(best.raw) do
+        local need = c * bestN
+        acc[item] = (acc[item] or 0) + need
+        if left then
+          local l = left[item] or 0
+          local direct = l > 0 and (need < l and need or l) or 0
+          if direct > 0 then left[item] = l - direct end
+          local rem = need - direct
+          if rem > 0 then
+            local t = ns.ITEM_TRANSFORMS[item]
+            local ol = t and left[t.other]
+            if ol and ol > 0 then
+              local usedOther = t.isSmall and (rem / t.ratio) or (rem * t.ratio)
+              left[t.other] = math.max(0, ol - usedOther)
+            end
           end
         end
       end
@@ -529,7 +659,8 @@ function ns.ComputeNeeds(rank, target, known, allKnown, owned, learnable, mode, 
 
   -- Owned intermediates replace the raw mats of their craft, only where that craft (and its own
   -- subs) gives no point at that step; outer ones first so nested subs are not removed twice.
-  if owned then
+  -- (When `left` is active, owned intermediates were already credited and deducted in `WalkStockTree`!)
+  if owned and not left then
     local inter, tree = {}, {}
     local function Points(sp, at) return ns.Recipes[sp][1] == line and ns.SkillUpChance(sp, at) > 0 end
     for _, step in ipairs(plan) do
@@ -573,6 +704,10 @@ function ns.ComputeNeeds(rank, target, known, allKnown, owned, learnable, mode, 
     until not pick
   end
 
+  for item, u in pairs(info.used) do
+    local rounded = math.floor(u + 0.5)
+    info.used[item] = rounded > 0 and rounded or nil
+  end
   local needs = {}
   for item, c in pairs(acc) do
     local n = math.ceil(c - 1e-9)
@@ -958,8 +1093,14 @@ function ns.GroupStock(c)
   for _, src in ipairs({ c.bags or {}, c.bank or {}, c.mail or {} }) do
     for item, n in pairs(src) do Add(item, n) end
   end
+  local selfKey = nil
+  for k, ch in pairs(ns.AllChars and ns.AllChars() or {}) do
+    if ch == c then selfKey = k break end
+  end
   for item, rv in pairs(c.reserved or {}) do
-    local rq = type(rv) == "table" and (rv.qty or 0) or 0
+    local isSelfRes = selfKey and type(rv) == "table" and rv.to
+      and (rv.to == selfKey or (ns.IsSameChar and ns.IsSameChar(rv.to, selfKey)))
+    local rq = (not isSelfRes and type(rv) == "table") and (rv.qty or 0) or 0
     if rq > 0 and stock[item] then
       stock[item] = stock[item] > rq and (stock[item] - rq) or nil
     end
@@ -1130,7 +1271,13 @@ end
 -- in "profit" mode. all: every recipe the character knows (any profession: Mining smelts too).
 function ns.RouteNetCost(gross, plan, all, mode)
   local v = 0
-  for item, k in pairs(gross or {}) do v = v + k * (ns.ItemValue(item) or 0) end
+  for item, k in pairs(gross or {}) do
+    local uv = ns.ItemValue(item) or 0
+    if uv <= 0 and ns.DEPLOYABLE_STATION_ITEMS and ns.DEPLOYABLE_STATION_ITEMS[item] and ns.StationBuyCost then
+      uv = ns.StationBuyCost(ns.DEPLOYABLE_STATION_ITEMS[item])
+    end
+    v = v + k * uv
+  end
   local seen = {}
   for _, st in ipairs(plan or {}) do
     local spells = { st.spell }
@@ -1284,7 +1431,16 @@ end)
 ns.SIMPLE_MERGE_POINTS, ns.SIMPLE_MERGE, ns.SIMPLE_MERGE_MIN = 4, 0.12, 2000
 local MAX_MERGE_TRIES = 4
 function ns.DropShortSteps(rank, target, known, all, owned, learnable, mode, stock, breaks, gross, reached, plan, info)
-  local function Cost(g, pl) return ns.RouteNetCost(g, pl, all or known, mode) end
+  -- Real outlay (toBuy): mats already held cost nothing, so a step running on them is not merged
+  -- away for a route that has to buy new mats.
+  local function Cost(g, pl)
+    local toBuy = {}
+    for item, k in pairs(g or {}) do
+      local h = math.max(owned and owned[item] or 0, stock and stock[item] or 0)
+      if k > h then toBuy[item] = k - h end
+    end
+    return ns.RouteNetCost(toBuy, pl, all or known, mode)
+  end
   local base = Cost(gross, plan)
   local allow = base + math.max(ns.SIMPLE_MERGE_MIN, math.abs(base) * ns.SIMPLE_MERGE)
   local ban, tried, tries, saved = nil, {}, 0, ns.routeBan
@@ -1306,7 +1462,22 @@ function ns.DropShortSteps(rank, target, known, all, owned, learnable, mode, sto
       ns.routeBan = b2
       local g2, r2, p2, i2 = ns.ComputeNeeds(rank, target, known, all, owned, learnable, mode, stock, breaks)
       ns.routeBan = saved
-      if r2 >= reached and #p2 < #plan and Cost(g2, p2) <= allow then
+      -- A step whose mats are all already held is dropped only if the replacement outlay is no higher.
+      local covered, crafts = true, 0
+      for _, st in ipairs(plan) do if st.spell == s then crafts = crafts + (st.crafts or 0) end end
+      local reag = ns.Recipes[s] and ns.Recipes[s][7] or {}
+      for j = 1, #reag, 2 do
+        local h = math.max(owned and owned[reag[j]] or 0, stock and stock[reag[j]] or 0)
+        if reag[j + 1] * crafts - 1e-9 > h then covered = false break end
+      end
+      if covered then
+        local stFocus = ns.RecipeFocus and ns.RecipeFocus[s]
+        local stItem = stFocus and ns.StationDeployItem and ns.StationDeployItem(stFocus)
+        if stItem and math.max(owned and owned[stItem] or 0, stock and stock[stItem] or 0) <= 0 then
+          covered = false
+        end
+      end
+      if r2 >= reached and #p2 < #plan and Cost(g2, p2) <= (covered and base or allow) then
         gross, reached, plan, info, ban = g2, r2, p2, i2, b2
         adopted = true
         break
@@ -1359,7 +1530,9 @@ function ns.UpdateNeeds(c)
     for item, n in pairs(src) do owned[item] = (owned[item] or 0) + n end
   end
   for item, rv in pairs(c.reserved or {}) do
-    local rq = type(rv) == "table" and (rv.qty or 0) or 0
+    local isSelfRes = foundKey and type(rv) == "table" and rv.to
+      and (rv.to == foundKey or (ns.IsSameChar and ns.IsSameChar(rv.to, foundKey)))
+    local rq = (not isSelfRes and type(rv) == "table") and (rv.qty or 0) or 0
     if rq > 0 and owned[item] then
       owned[item] = owned[item] > rq and (owned[item] - rq) or nil
     end
@@ -1394,7 +1567,15 @@ function ns.UpdateNeeds(c)
     remStock = {}
     for item, n in pairs(baseStock) do remStock[item] = n end
   end
-  local profList = {}
+  -- Simplest route: mats already in bags/bank/mail cost 0c when choosing recipes, in solo mode too
+  -- (Simple Poultice mats held must beat buying Heavy Wool Bandage mats). Merged with group stock
+  -- by max (GroupStock already counts the character's own mats). Cheapest/Profitable unchanged.
+  if ns.RouteMode(c) == "simple" then
+    remStock = remStock or {}
+    for item, n in pairs(remOwned) do
+      if n > (remStock[item] or 0) then remStock[item] = n end
+    end
+  end  local profList = {}
   for name, p in pairs(c.professions) do
     local known = p.skillLine and c.known[p.skillLine]
     -- A target the rank has caught up with goes back to the default (the cap).
@@ -1440,6 +1621,52 @@ function ns.UpdateNeeds(c)
     if mode == "simple" then
       gross, reached, plan, info, routeBan = ns.DropShortSteps(p.rank, target, known, all, remOwned,
         learnable, mode, remStock, breaks, gross, reached, plan, info)
+    end
+    -- Monotonicity guard: while shopping/looting mail at the same rank, target, route, known set,
+    -- group objective, and budget, never mutate to a different recipe chain unless it strictly cuts
+    -- personal remaining buy outlay by >= 5% (prevents buying mats from moving the goalposts!).
+    local knownCount = 0
+    for _ in pairs(known) do knownCount = knownCount + 1 end
+    local curGroupObj = ns.GroupObjective and ns.GroupObjective() or "solo"
+    local curBudget = ns.resaleCtx and ns.resaleCtx.budget or nil
+    local prev = prevNeeds and prevNeeds[p.skillLine]
+    if type(prev) == "table" and type(prev.plan) == "table" and type(prev.gross) == "table"
+      and prev.rank == p.rank and prev.target == target and prev.mode == mode
+      and prev.knownCount == knownCount and prev.groupObj == curGroupObj and prev.budget == curBudget
+      and (prev.reached or 0) >= (reached or 0) then
+      local prevUsedOk = true
+      for iid, u in pairs(prev.used or {}) do
+        if (remOwned[iid] or 0) < (u or 0) then prevUsedOk = false break end
+      end
+      if prevUsedOk then
+        local function PlanSig(pl)
+          local t = {}
+          for _, st in ipairs(pl or {}) do
+            t[#t + 1] = tostring(st.from or 0) .. "-" .. tostring(st.to or 0) .. ":" .. tostring(st.spell or 0)
+          end
+          return table.concat(t, ",")
+        end
+        local function MissingBuyCost(g)
+          local tot = 0
+          for iid, q in pairs(g or {}) do
+            local miss = math.max(0, (q or 0) - (remOwned[iid] or 0))
+            if miss > 0 then tot = tot + miss * (ns.ItemValue(iid) or 0) end
+          end
+          return tot
+        end
+        local prevMissCost = MissingBuyCost(prev.gross)
+        local newMissCost = MissingBuyCost(gross)
+        local sameExactSteps = (PlanSig(plan) == PlanSig(prev.plan))
+        if (not sameExactSteps and newMissCost >= prevMissCost * 0.95) or (newMissCost > prevMissCost + 1) then
+          gross = prev.gross
+          reached = prev.reached
+          plan = prev.plan
+          info = {
+            reason = prev.reason, bestGain = prev.bestGain, used = prev.used or {},
+            milestones = prev.milestones, sales = prev.sales, peak = prev.peak, short = prev.short,
+          }
+        end
+      end
     end
     ns.routeBan = routeBan
     -- Budget too small: the rest of the way without a limit, shown greyed (recipes the budget
@@ -1526,6 +1753,7 @@ function ns.UpdateNeeds(c)
       mode = mode, milestones = info.milestones, sales = info.sales, peak = info.peak, short = info.short,
       overPlan = overPlan, overReached = overReached, alternatives = alternatives, skippedBuys = skippedBuys,
       ahFallback = ahFallback, incoming = incoming,
+      rank = p.rank, knownCount = knownCount, groupObj = curGroupObj, budget = curBudget,
     }
     altArgsOf[c.needs[p.skillLine]] = altArgs
   end
@@ -1539,4 +1767,431 @@ function ns.UpdateNeeds(c)
   ns.resaleCtx, ns.routeBan = nil, nil
   if ns.ClearGiveCache then ns.ClearGiveCache() end
   if not ok then error(err, 0) end
+end
+
+-- =========================================================================
+-- Non-destructive Shopping List Simulator (Public API for AH Terminals / Alts / Friends)
+-- Never mutates c.route, c.targets, or c.needs — safe to preview & fund any route for peers!
+-- =========================================================================
+function ns.ListShoppingTargets()
+  local out = {}
+  local allChars = (ns.AllChars and ns.AllChars()) or {}
+  local me = (ns.CharKey and ns.CharKey()) or nil
+  local ownChars = (ComradeCraftDB and ComradeCraftDB.chars) or {}
+  local keys = {}
+  for ck, ch in pairs(allChars) do
+    if type(ch) == "table" and not ch.bankAlt then keys[#keys + 1] = ck end
+  end
+  table.sort(keys, function(a, b)
+    if a == me then return true end
+    if b == me then return false end
+    local aOwn = ownChars[a] ~= nil
+    local bOwn = ownChars[b] ~= nil
+    if aOwn ~= bOwn then return aOwn end
+    return tostring(a) < tostring(b)
+  end)
+  for _, ck in ipairs(keys) do
+    local ch = allChars[ck]
+    local profs = {}
+    local hasWishlist = type(ch.needs) == "table" and type(ch.needs[0]) == "table" and type(ch.needs[0].items) == "table" and next(ch.needs[0].items) ~= nil
+    if hasWishlist then
+      profs[#profs + 1] = { skillLine = 0, name = "Wishlist", rank = 0, max = 0, target = 0 }
+    end
+    local pTmp = {}
+    for pname, p in pairs(ch.professions or {}) do
+      if type(p) == "table" and p.skillLine and not ns.GATHERING[p.skillLine] then
+        pTmp[#pTmp + 1] = {
+          skillLine = p.skillLine,
+          name = pname,
+          rank = tonumber(p.rank) or 0,
+          max = tonumber(p.max) or 75,
+          target = ns.TargetFor(ch, p) or tonumber(p.max) or 75,
+        }
+      end
+    end
+    table.sort(pTmp, function(a, b) return (a.skillLine or 0) < (b.skillLine or 0) end)
+    for _, pt in ipairs(pTmp) do profs[#profs + 1] = pt end
+    if #profs > 0 then
+      out[#out + 1] = {
+        key = ck,
+        displayName = (ns.DisplayName and ns.DisplayName(ck)) or tostring(ck):gsub("%-.*$", ""),
+        class = ch.class,
+        isSelf = (ck == me),
+        isOwn = (ownChars[ck] ~= nil),
+        isPeer = (ownChars[ck] == nil),
+        route = ns.RouteMode(ch),
+        profs = profs,
+      }
+    end
+  end
+  return out
+end
+
+function ns.SimulateShoppingPlan(charKey, profLine, targetOverride, routeOverride, opts)
+  local allChars = (ns.AllChars and ns.AllChars()) or {}
+  local c = charKey and allChars[charKey] or nil
+  if type(c) ~= "table" then return nil end
+  opts = type(opts) == "table" and opts or {}
+  local me = (ns.CharKey and ns.CharKey()) or nil
+  local isSelfChar = (me ~= nil) and (charKey == me or (ns.IsSameChar and ns.IsSameChar(charKey, me)))
+  local ownChars = (ComradeCraftDB and ComradeCraftDB.chars) or {}
+  local dispName = (ns.DisplayName and ns.DisplayName(charKey)) or tostring(charKey):gsub("%-.*$", "")
+  local mode = (routeOverride == "simple" or routeOverride == "profit" or routeOverride == "cheap")
+    and routeOverride or ns.RouteMode(c)
+  local creditMap = (ns.Reserve and ns.Reserve.IncomingCreditMap and ns.Reserve.IncomingCreditMap(charKey)) or {}
+
+  -- Wishlist (profLine == 0)
+  if profLine == 0 then
+    local nd = c.needs and c.needs[0]
+    local entries, buyTotal, vendorTotal, doneCount = {}, 0, 0, 0
+    if type(nd) == "table" then
+      for iid, rawQ in pairs(nd.items or {}) do
+        local cred = creditMap[iid] or 0
+        local q = math.max(0, (rawQ or 0) - cred)
+        if rawQ > 0 and q <= 0 then
+          doneCount = doneCount + 1
+        elseif q > 0 then
+          local u = (ns.PriceSource and ns.PriceSource(iid)) or 0
+          local tot = math.floor((u or 0) * q + 0.5)
+          buyTotal = buyTotal + tot
+          entries[#entries + 1] = {
+            item_id = iid, qty = q, unitCost = u or 0, totalCost = tot,
+            boughtQty = cred > 0 and math.min(rawQ, cred) or 0,
+            name = (ns.ItemName and ns.ItemName(iid)) or ("item:" .. tostring(iid)),
+            isVendor = false, isPattern = false,
+          }
+        end
+      end
+      for iid, q in pairs(nd.vendor or {}) do
+        if q > 0 then
+          local u = (ns.VendorPrice and ns.VendorPrice(iid)) or 0
+          local tot = math.floor((u or 0) * q + 0.5)
+          vendorTotal = vendorTotal + tot
+          entries[#entries + 1] = {
+            item_id = iid, qty = q, unitCost = u or 0, totalCost = tot,
+            name = (ns.ItemName and ns.ItemName(iid)) or ("item:" .. tostring(iid)),
+            isVendor = true, isPattern = false,
+          }
+        end
+      end
+    end
+    table.sort(entries, function(a, b)
+      if a.isVendor ~= b.isVendor then return not a.isVendor end
+      if a.totalCost ~= b.totalCost then return a.totalCost > b.totalCost end
+      return a.item_id < b.item_id
+    end)
+    return {
+      charKey = charKey, displayName = dispName, isSelf = isSelfChar, isPeer = (ownChars[charKey] == nil),
+      profLine = 0, profName = "Wishlist", routeMode = mode,
+      fromSkill = 0, toSkill = 0, reachedSkill = 0,
+      entries = entries, buyTotal = buyTotal, vendorTotal = vendorTotal,
+      resaleTotal = 0, estProfit = -(buyTotal + vendorTotal), doneCount = doneCount,
+    }
+  end
+
+  -- Build character owned stock (net of reservations for OTHERS, plus in-transit mail & pending/active craft reserves for `charKey`)
+  local owned = {}
+  for _, src in ipairs({ c.bags or {}, c.bank or {}, c.mail or {} }) do
+    for item, n in pairs(src) do owned[item] = (owned[item] or 0) + n end
+  end
+  for item, rv in pairs(c.reserved or {}) do
+    local isSelfRes = type(rv) == "table" and rv.to
+      and (rv.to == charKey or (ns.IsSameChar and ns.IsSameChar(rv.to, charKey)))
+    local rq = (not isSelfRes and type(rv) == "table") and (rv.qty or 0) or 0
+    if rq > 0 and owned[item] then
+      owned[item] = owned[item] > rq and (owned[item] - rq) or nil
+    end
+  end
+  -- Exclude active non-craft flip FIFO lots in self bags so flipping an item never hides craft shopping needs!
+  if isSelfChar and type(opts.excludeFlipQty) == "table" then
+    for iid, flipQ in pairs(opts.excludeFlipQty) do
+      if (flipQ or 0) > 0 and (owned[iid] or 0) > 0 then
+        local rvSelf = c.reserved and c.reserved[iid]
+        local selfResQ = (type(rvSelf) == "table" and rvSelf.to
+          and (rvSelf.to == charKey or (ns.IsSameChar and ns.IsSameChar(rvSelf.to, charKey))))
+          and (rvSelf.qty or 0) or 0
+        local unresBags = math.max(0, ((c.bags or {})[iid] or 0) - selfResQ)
+        local deduct = math.min(unresBags, flipQ)
+        if deduct > 0 then
+          owned[iid] = owned[iid] > deduct and (owned[iid] - deduct) or nil
+        end
+      end
+    end
+  end
+  for item, cred in pairs(creditMap) do
+    if cred > 0 then owned[item] = (owned[item] or 0) + cred end
+  end
+  if ns.InTransitFor then
+    local _, tlist = ns.InTransitFor(charKey)
+    for _, tr in ipairs(tlist or {}) do
+      owned[tr.item] = (owned[tr.item] or 0) + (tr.qty or 0)
+    end
+  end
+
+  -- Fast-path: when Target & Route match `c`'s active plan (`c.needs`), read `c.needs` directly
+  -- (net of just-bought `creditMap`) so Goblin's `* ComradeCraft` list matches ComradeCraft's Plan window 100%!
+  local activeMode = ns.RouteMode(c)
+  local profEntriesAll = {}
+  for pname, p in pairs(c.professions or {}) do
+    if type(p) == "table" and p.skillLine and not ns.GATHERING[p.skillLine] then
+      local known = c.known and c.known[p.skillLine] or {}
+      local defT = ns.TargetFor(c, p) or p.max or 75
+      local tVal = (profLine ~= nil and p.skillLine == profLine and tonumber(targetOverride)) or defT
+      tVal = math.min(math.floor(tVal), ns.MAX_SKILL)
+      if p.rank and tVal > p.rank then
+        profEntriesAll[#profEntriesAll + 1] = { name = pname, p = p, known = known, target = tVal, defTarget = math.min(math.floor(defT), ns.MAX_SKILL) }
+      end
+    end
+  end
+  table.sort(profEntriesAll, function(a, b) return (a.p.skillLine or 0) < (b.p.skillLine or 0) end)
+
+  local selectedEntries = {}
+  local matchesActiveNeeds = (mode == activeMode) and type(c.needs) == "table"
+  for _, e in ipairs(profEntriesAll) do
+    if profLine == nil or e.p.skillLine == profLine then
+      selectedEntries[#selectedEntries + 1] = e
+      local nd = c.needs and c.needs[e.p.skillLine]
+      if e.target ~= e.defTarget or type(nd) ~= "table" or type(nd.items) ~= "table" then
+        matchesActiveNeeds = false
+      end
+    end
+  end
+
+  local aggNet, aggVendor, aggPatterns, boughtByItem = {}, {}, {}, {}
+  local resaleTotal = 0
+  local fromSkill, toSkill, reachedSkill, profName = 0, 0, 0, "All Professions"
+
+  if matchesActiveNeeds and #selectedEntries > 0 then
+    local remCredit = {}
+    for iid, cq in pairs(creditMap) do if (cq or 0) > 0 then remCredit[iid] = cq end end
+    for _, entry in ipairs(selectedEntries) do
+      local p = entry.p
+      local nd = c.needs[p.skillLine]
+      if #selectedEntries == 1 then
+        profName = entry.name
+        fromSkill, toSkill = p.rank or 0, entry.target
+        reachedSkill = nd.reached or (p.rank or 0)
+      end
+      for _, st in ipairs(nd.plan or {}) do
+        resaleTotal = resaleTotal + (st.back or 0)
+        if st.learn and st.spell and ns.TaughtByItem and ns.TaughtByItem(st.spell) and not ns.IsVendorRecipe(st.spell) then
+          local libP = LibStub and LibStub("LibProfessionDB-1.0", true)
+          local rawPat = libP and libP.GetRecipeItem and libP:GetRecipeItem(st.spell) or nil
+          local patItem = tonumber(rawPat)
+          if patItem and patItem > 0 and not aggPatterns[patItem] then
+            if ((owned[patItem] or 0) <= 0) then
+              aggPatterns[patItem] = st.spell
+            end
+          end
+        end
+      end
+      for iid, rawQ in pairs(nd.items or {}) do
+        if (rawQ or 0) > 0 then
+          local cred = math.min(rawQ, remCredit[iid] or 0)
+          if cred > 0 then
+            remCredit[iid] = (remCredit[iid] or 0) - cred
+            boughtByItem[iid] = (boughtByItem[iid] or 0) + cred
+          end
+          local remQ = rawQ - cred
+          if remQ > 0 then aggNet[iid] = (aggNet[iid] or 0) + remQ end
+        end
+      end
+      for iid, q in pairs(nd.vendor or {}) do
+        if (q or 0) > 0 then aggVendor[iid] = (aggVendor[iid] or 0) + q end
+      end
+    end
+    resaleTotal = math.floor(resaleTotal + 0.5)
+  else
+    local allKnown = {}
+    for _, set in pairs(c.known or {}) do
+      for spell in pairs(set) do allKnown[spell] = true end
+    end
+
+    local baseStock = (ns.GroupObjective and ns.GroupObjective() == "group" and ns.GroupStock) and ns.GroupStock(c) or nil
+    local remOwned, remStock = {}, nil
+    for item, n in pairs(owned) do remOwned[item] = n end
+    if baseStock then
+      remStock = {}
+      for item, n in pairs(baseStock) do remStock[item] = n end
+    end
+    if mode == "simple" then
+      remStock = remStock or {}
+      for item, n in pairs(remOwned) do
+        if n > (remStock[item] or 0) then remStock[item] = n end
+      end
+    end
+
+    local prevCal, prevCd, prevResale, prevBan = ns.calibrationMemo, cooldownMemo, ns.resaleCtx, ns.routeBan
+    ns.calibrationMemo = {}
+    cooldownMemo = {}
+    ns.routeBan = nil
+    if ns.BeginPriceMemo then ns.BeginPriceMemo() end
+
+    local okSim, errSim = pcall(function()
+      for _, entry in ipairs(profEntriesAll) do
+        local p, known, target = entry.p, entry.known, entry.target
+        local includeEntry = (profLine == nil or p.skillLine == profLine)
+        if includeEntry and #selectedEntries == 1 then
+          profName = entry.name
+          fromSkill, toSkill = p.rank or 0, target
+        end
+        local caps = ns.RankCaps(p.max, target)
+        local breaks
+        for _, cap in ipairs(caps) do breaks = breaks or {}; breaks[cap] = true end
+        local learnable = ns.TrainerRecipes(p.skillLine, target, known, p.rank)
+        for spell, req in pairs(ns.VendorRecipes(p.skillLine, target, known, c)) do
+          if not learnable[spell] then learnable[spell] = req end
+        end
+        for spell, req in pairs(ns.AuctionRecipes(p.skillLine, target, known)) do
+          if not learnable[spell] then learnable[spell] = req end
+        end
+        ns.resaleCtx = ns.ResaleContext(c, charKey, c.needs)
+        local gross, reached, plan, info = ns.ComputeNeeds(p.rank, target, known, allKnown, remOwned, learnable, mode, remStock, breaks)
+        gross, reached, plan, info, learnable = ns.DropCostlyBuys(p.rank, target, known, allKnown, remOwned, learnable, mode, remStock, breaks, gross, reached, plan, info)
+        if mode == "simple" then
+          gross, reached, plan, info = ns.DropShortSteps(p.rank, target, known, allKnown, remOwned, learnable, mode, remStock, breaks, gross, reached, plan, info)
+        end
+        if includeEntry and #selectedEntries == 1 then reachedSkill = reached or (p.rank or 0) end
+
+        if includeEntry then
+          -- Exact estimated resale of crafted outputs across ALL routes (`Cheap`, `Simple`, `Profit`)
+          local stepResale = 0
+          for _, st in ipairs(plan or {}) do
+            stepResale = stepResale + (st.back or 0)
+            if st.learn and st.spell and ns.TaughtByItem and ns.TaughtByItem(st.spell) and not ns.IsVendorRecipe(st.spell) then
+              local libP = LibStub and LibStub("LibProfessionDB-1.0", true)
+              local rawPat = libP and libP.GetRecipeItem and libP:GetRecipeItem(st.spell) or nil
+              local patItem = tonumber(rawPat)
+              if patItem and patItem > 0 and not aggPatterns[patItem] then
+                if (remOwned[patItem] or 0) <= 0 then
+                  aggPatterns[patItem] = st.spell
+                end
+              end
+            end
+          end
+          resaleTotal = resaleTotal + math.floor(stepResale + 0.5)
+        end
+
+        -- Subtract owned stock cleanly (preserving Lesser/Greater transforms)
+        local handled = {}
+        for item, n in pairs(gross or {}) do
+          if not handled[item] then
+            local t = ns.ITEM_TRANSFORMS[item]
+            if t then
+              local small = t.isSmall and item or t.other
+              local big = t.isSmall and t.other or item
+              handled[small], handled[big] = true, true
+              local nS, nB = gross[small] or 0, gross[big] or 0
+              local _, mS, spS, _, mB, spB = ns.PairBalance(remOwned[small] or 0, remOwned[big] or 0, nS, nB, t.ratio)
+              remOwned[small], remOwned[big] = spS, spB
+              if remStock then
+                local _, _, rsS, _, _, rsB = ns.PairBalance(remStock[small] or 0, remStock[big] or 0, nS, nB, t.ratio)
+                remStock[small], remStock[big] = rsS, rsB
+              end
+              if includeEntry then
+                if mS > 0 then
+                  if ns.IsVendorItem(small) then aggVendor[small] = (aggVendor[small] or 0) + mS else aggNet[small] = (aggNet[small] or 0) + mS end
+                end
+                if mB > 0 then
+                  if ns.IsVendorItem(big) then aggVendor[big] = (aggVendor[big] or 0) + mB else aggNet[big] = (aggNet[big] or 0) + mB end
+                end
+              end
+            else
+              local avail = remOwned[item] or 0
+              remOwned[item] = math.max(0, avail - n)
+              if remStock then remStock[item] = math.max(0, (remStock[item] or 0) - n) end
+              if includeEntry and n > avail then
+                local miss = n - avail
+                if ns.IsVendorItem(item) then aggVendor[item] = (aggVendor[item] or 0) + miss else aggNet[item] = (aggNet[item] or 0) + miss end
+              end
+            end
+          end
+        end
+        for item, u in pairs((info and info.used) or {}) do
+          remOwned[item] = math.max(0, (remOwned[item] or 0) - u)
+          if remStock then remStock[item] = math.max(0, (remStock[item] or 0) - u) end
+        end
+      end
+    end)
+
+    if ns.EndPriceMemo then ns.EndPriceMemo() end
+    ns.calibrationMemo, cooldownMemo, ns.resaleCtx, ns.routeBan = prevCal, prevCd, prevResale, prevBan
+    if not okSim then return nil, errSim end
+    for iid, cq in pairs(creditMap) do
+      if (cq or 0) > 0 then boughtByItem[iid] = cq end
+    end
+  end
+
+  local entries, buyTotal, vendorTotal = {}, 0, 0
+  for patItem, sp in pairs(aggPatterns) do
+    local u = (ns.PriceSource and ns.PriceSource(patItem)) or 0
+    local tot = math.floor(u + 0.5)
+    buyTotal = buyTotal + tot
+    entries[#entries + 1] = {
+      item_id = patItem, qty = 1, unitCost = u, totalCost = tot,
+      name = (ns.ItemName and ns.ItemName(patItem)) or ("item:" .. tostring(patItem)),
+      isVendor = false, isPattern = true, recipeSpell = sp,
+    }
+  end
+  for iid, q in pairs(aggNet) do
+    if q > 0 then
+      local u = (ns.PriceSource and ns.PriceSource(iid)) or 0
+      local tot = math.floor(u * q + 0.5)
+      buyTotal = buyTotal + tot
+      entries[#entries + 1] = {
+        item_id = iid, qty = q, unitCost = u, totalCost = tot,
+        boughtQty = boughtByItem[iid] or 0,
+        name = (ns.ItemName and ns.ItemName(iid)) or ("item:" .. tostring(iid)),
+        isVendor = false, isPattern = false,
+      }
+    end
+  end
+  for iid, q in pairs(aggVendor) do
+    if q > 0 then
+      local u = (ns.VendorPrice and ns.VendorPrice(iid)) or 0
+      local tot = math.floor(u * q + 0.5)
+      vendorTotal = vendorTotal + tot
+      entries[#entries + 1] = {
+        item_id = iid, qty = q, unitCost = u, totalCost = tot,
+        name = (ns.ItemName and ns.ItemName(iid)) or ("item:" .. tostring(iid)),
+        isVendor = true, isPattern = false,
+      }
+    end
+  end
+  table.sort(entries, function(a, b)
+    if a.isVendor ~= b.isVendor then return not a.isVendor end
+    if a.isPattern ~= b.isPattern then return a.isPattern end
+    if a.totalCost ~= b.totalCost then return a.totalCost > b.totalCost end
+    return a.item_id < b.item_id
+  end)
+
+  local inFlightCount = 0
+  for _, cred in pairs(creditMap) do
+    if (cred or 0) > 0 then inFlightCount = inFlightCount + 1 end
+  end
+
+  return {
+    charKey = charKey,
+    displayName = dispName,
+    isSelf = isSelfChar,
+    isPeer = (ownChars[charKey] == nil),
+    profLine = profLine,
+    profName = profName,
+    routeMode = mode,
+    fromSkill = fromSkill,
+    toSkill = toSkill,
+    reachedSkill = reachedSkill,
+    entries = entries,
+    buyTotal = buyTotal,
+    vendorTotal = vendorTotal,
+    resaleTotal = resaleTotal,
+    estProfit = resaleTotal - (buyTotal + vendorTotal),
+    inFlightCount = inFlightCount,
+  }
+end
+
+if type(_G) == "table" then
+  _G.ComradeCraftAPI = _G.ComradeCraftAPI or {}
+  _G.ComradeCraftAPI.ListShoppingTargets = ns.ListShoppingTargets
+  _G.ComradeCraftAPI.SimulateShoppingPlan = ns.SimulateShoppingPlan
 end

@@ -1,5 +1,28 @@
 # ComradeCraft
 
+## v0.8.0
+
+A major standalone feature release: multi-alt "Craftable Now" hub, a "What's Worth Getting Right Now?" recipe advisor, a full 75/150/225/300 profession unlock & specialization guide, opt-in guild crafting orders, time-phased raid prep planning, and conflict-free peer/guild sync. Everything works 100% standalone with zero required dependencies.
+
+### Multi-Alt Craftable-Now Hub & Shopping Simulator
+- **"Craftable Now" Multi-Alt Hub**: Instantly view everything you can craft right now at `0c` outlay across all your characters, banks, and alts — with cross-alt material routing that weighs gold, travel time, and mail hops, plus 1-click mailbox staging (1 click = 1 mail, 100% ToS-compliant).
+- **Shopping Plan Simulator**: Preview exact missing reagent lists and total costs before buying for any character, profession, and leveling route (`Simplest`, `Cheapest`, or `Profitable`).
+- **Camping & Quest-Craft Zone Radar**: Highlights rare/limited-stock vendor camping recipes and quest-required crafts in your current zone.
+
+### Recipe Advisor & Full Profession Unlock Guide
+- **"What's Worth Getting Right Now?" Recipe Advisor**: Scans learned and unlearned recipes near your skill (`reqSkill <= rank + 15`) across five filters (`All`, `Unlearned`, `Class`, `Goldmaking`, `Can Acquire`), displaying net profit per craft, pattern payback count, and 1-click trainer/vendor/drop waypoints.
+- **Complete 75 / 150 / 225 / 300 Unlock & Specialization Map**: Covers all primary and secondary trainers, specializations, and Artisan quests (*Clamlette Surprise*, *Triage*, *Nat Pagle*, etc.) with exact mats, solo-danger warnings (e.g., *Annora* in Uldaman), and a cap-15 warning banner before hitting a skill wall.
+
+### Opt-In Guild Crafting Orders & Raid Prep (`RaidMRP`)
+- **Guild Crafting Orders Board** (opt-in, OFF by default): Post crafting orders to guild chat with optional tips or mat reimbursement and claim orders with a 30-minute lock so rival crafters never double-craft the same request.
+- **Guild Raid Prep Planner (`RaidMRP`)**: Time-phased (`T-7d` to `T-1d`) cooldown and reagent planner for guild raid kits, with a compact shareable `!CC1:` string for chat and Discord.
+
+### Conflict-Free Sync, Reliability & Performance
+- **Conflict-Free Replicated Sync (`CRDT`)**: Upgraded group/guild wishlists, reservations, order locks, and partial shipment counters to conflict-free replicated data types (`ORSet`, `LWWMap`, `PNCounter`) so simultaneous updates merge cleanly without overwriting peers.
+- **Smarter Crowdsourced Forever Data**: Improved outlier filtering for WoW Forever custom drop and vendor observations so bad or low-level reports never pollute shared hints.
+- **Realized Multi-Yield & Skill-Up Auto-Calibration**: Tracks actual multi-yield crafts from loot and auto-calibrates live recipe skill-up colors cooperatively in the background (`<= 1 ms/frame`).
+- **Faster Startup & Conditional Locales**: Added `LoadSavedVariablesFirst: 1` and conditional locale loading (`[AllowLoadTextLocale]`) so non-active language files stay unloaded, plus updated `deDE`, `esES`/`esMX`, `itIT`, `ptBR`, and `ruRU` translations.
+
 ## v0.7.0
 
 A major standalone economy, group-trading and polish release: automatic background AH pricing, built-in sales velocity, 0%-tax group barter cycles, smarter goldmaking batches, a refreshed Obsidian & Gold theme, and smoother looting and bag performance.

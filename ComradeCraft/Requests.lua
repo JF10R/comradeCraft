@@ -807,7 +807,7 @@ end
 
 -- Tooltip lines for active group peer C.O.D. bids on `itemID` (adds nothing when none exist).
 function Requests.AddCodTooltip(tooltip, itemID)
-  if not (tooltip and itemID and itemID > 0) then return end
+  if not tooltip or type(itemID) ~= "number" or (issecretvalue and issecretvalue(itemID)) or itemID <= 0 then return end
   local bids = Requests.PeerCodBids(itemID)
   if #bids == 0 then return end
   for i = 1, math.min(#bids, 3) do

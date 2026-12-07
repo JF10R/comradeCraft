@@ -76,6 +76,73 @@ local STATION_L = {
   ["Alchemy Lab"] = L["Alchemy Lab"], ["Iron Oven"] = L["Iron Oven"], ["Fermenter"] = L["Fermenter"],
   ["Black Anvil"] = L["Black Anvil"], ["Black Forge"] = L["Black Forge"],
 }
+-- WoW Forever 1.60.1 deployable (consumable single-use) profession stations:
+-- [spellFocusObjectID] = consumable itemID. Unlike Anvil (1), Forge (3) and Cooking Fire (4),
+-- these are NOT free in every capital; crafting at them requires owning/buying the deployable item
+-- (unless a permanent world spot is registered in Data/Npcs.lua `ns.StationData[focus]`).
+ns.DEPLOYABLE_STATIONS = {
+  [663]  = 279990, -- Alchemy Laboratory
+  [2248] = 279970, -- Fermenter
+  [2249] = 279941, -- Tanning Rack
+  [2250] = 279943, -- Spinning Wheel
+  [2257] = 279982, -- Iron Oven
+  [2259] = 279952, -- Molten Foundry
+  [2261] = 279955, -- Master Forge
+  [2264] = 279945, -- Sewing Machine
+  [2265] = 279959, -- Loom
+  [2266] = 279987, -- Arcane Forge
+  [2267] = 279989, -- Anarchist's Workbench
+}
+ns.DEPLOYABLE_STATION_ITEMS = {}
+for fid, itemID in pairs(ns.DEPLOYABLE_STATIONS) do ns.DEPLOYABLE_STATION_ITEMS[itemID] = fid end
+
+-- Returns consumable station itemID if `focus` is a Forever deployable station without a known free fixed spot.
+function ns.StationDeployItem(focus)
+  local itemID = focus and ns.DEPLOYABLE_STATIONS[focus] or nil
+  if not itemID then return nil end
+  local fixed = ns.StationData and ns.StationData[focus]
+  if type(fixed) == "table" and #fixed > 0 then return nil end
+  return itemID
+end
+
+-- Does character `c` (or `owned` map) hold the deployable station item for `focus`?
+function ns.HasStationItem(c, focus, owned)
+  local itemID = ns.StationDeployItem(focus)
+  if not itemID then return true end
+  if owned and (owned[itemID] or 0) > 0 then return true end
+  if c then
+    for _, src in ipairs({ c.bags or {}, c.bank or {}, c.mail or {} }) do
+      if (src[itemID] or 0) > 0 then return true end
+    end
+  end
+  return false
+end
+
+-- Returns missing deployable station `itemID, focus` if `spell` requires one the character does not hold.
+function ns.MissingStationItem(c, spell, owned)
+  local focus = spell and ns.RecipeFocus and ns.RecipeFocus[spell] or nil
+  if not focus then return nil, nil end
+  local itemID = ns.StationDeployItem(focus)
+  if not itemID then return nil, nil end
+  if ns.HasStationItem(c, focus, owned) then return nil, nil end
+  return itemID, focus
+end
+
+-- Copper cost to acquire one deployable station for `focus` (0 if free/fixed or already held).
+-- Conservative 50s fallback when no AH/price data exists so unpriced Forever stations never look free.
+local DEFAULT_DEPLOY_STATION_COST = 5000
+function ns.StationBuyCost(focus, owned)
+  local itemID = ns.StationDeployItem(focus)
+  if not itemID then return 0 end
+  if owned and (owned[itemID] or 0) > 0 then return 0 end
+  local p = ns.PriceSource and ns.PriceSource(itemID)
+  if not p and ns.ItemValue then
+    local v = ns.ItemValue(itemID)
+    if v and v > 0 then p = v end
+  end
+  return (p and p > 0) and p or DEFAULT_DEPLOY_STATION_COST
+end
+
 function ns.StationName(focus)
   local en = ns.FocusNames and ns.FocusNames[focus]
   return en and (STATION_L[en] or en) or ("#" .. tostring(focus))
@@ -100,8 +167,8 @@ function ns.StationSpots(focus)
     out[#out + 1] = { uiMap = m, x = x, y = y }
   end
   for _, s in ipairs(ns.StationData and ns.StationData[focus] or {}) do Add(s[1], s[2], s[3]) end
-  -- Cooking Fire (focus == 4) sightings from SV/peers are mostly temporary Basic Campfires: skip them.
-  if focus == 4 then return out end
+  -- Cooking Fire (4) and Forever deployable stations are temporary player-placed items: never trust SV/peer spots.
+  if focus == 4 or ns.DEPLOYABLE_STATIONS[focus] then return out end
   local db = ComradeCraftDB
   for _, s in ipairs(db and db.stations and db.stations[focus] or {}) do Add(s[1], s[2], s[3]) end
   for _, p in pairs(db and db.foreverPeers or {}) do
@@ -114,8 +181,8 @@ end
 local MAX_SPOTS = 40
 function ns.ObserveStation(spell)
   local focus = ns.RecipeFocus and ns.RecipeFocus[spell]
-  -- Skip Cooking Fire (focus == 4): temporary player-dropped Basic Campfires should not be saved or synced.
-  if not (focus and focus ~= 4 and ComradeCraftDB and C_Map and C_Map.GetBestMapForUnit) then return end
+  -- Skip Cooking Fire (4) and Forever single-use deployable stations: temporary placements are not permanent spots.
+  if not (focus and focus ~= 4 and not ns.DEPLOYABLE_STATIONS[focus] and ComradeCraftDB and C_Map and C_Map.GetBestMapForUnit) then return end
   local map = C_Map.GetBestMapForUnit("player")
   local pos = map and C_Map.GetPlayerMapPosition and C_Map.GetPlayerMapPosition(map, "player")
   if not pos then return end
@@ -136,13 +203,19 @@ if ns.On then
   ns.On("UNIT_SPELLCAST_SUCCEEDED", function(unit, _, spell)
     if unit == "player" then ns.ObserveStation(spell) end
   end)
-  -- Purge stale Cooking Fire (focus == 4) sightings saved by older versions (temporary Basic Campfires).
+  -- Purge stale Cooking Fire (4) and deployable-station sightings saved by older versions.
   ns.On("PLAYER_LOGIN", function()
     local db = ComradeCraftDB
     if not db then return end
-    if db.stations then db.stations[4] = nil end
+    if db.stations then
+      db.stations[4] = nil
+      for fid in pairs(ns.DEPLOYABLE_STATIONS) do db.stations[fid] = nil end
+    end
     for _, p in pairs(db.foreverPeers or {}) do
-      if type(p) == "table" and p.stations then p.stations[4] = nil end
+      if type(p) == "table" and p.stations then
+        p.stations[4] = nil
+        for fid in pairs(ns.DEPLOYABLE_STATIONS) do p.stations[fid] = nil end
+      end
     end
   end)
 end

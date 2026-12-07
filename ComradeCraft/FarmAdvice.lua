@@ -134,14 +134,18 @@ function FarmAdvice.Waypoint(itemID)
     ns.Print(L["No known farm location for %s."]:format(itemName))
     return false
   end
-  if not (TomTom and TomTom.AddWaypoint) then
-    ns.Print(L["Farm %s: %s (%s %d, %d)"]:format(itemName, spot.name, spot.zone or "?", spot.x, spot.y))
-    return false
+  local title = ("%s (%s)"):format(itemName, spot.name)
+  local ok = false
+  if ns.SetWaypoint then
+    ok = ns.SetWaypoint(spot.uiMap, spot.x, spot.y, title)
+  elseif TomTom and TomTom.AddWaypoint then
+    ok = pcall(TomTom.AddWaypoint, TomTom, spot.uiMap, spot.x / 100, spot.y / 100,
+      { title = title, persistent = false, from = "ComradeCraft" })
   end
-  local ok = pcall(TomTom.AddWaypoint, TomTom, spot.uiMap, spot.x / 100, spot.y / 100,
-    { title = ("%s (%s)"):format(itemName, spot.name), persistent = false, from = "ComradeCraft" })
   if ok then
     ns.Print(L["Waypoint: %s (%s %d, %d)"]:format(spot.name, spot.zone or "?", spot.x, spot.y))
+    return true
   end
-  return ok
+  ns.Print(L["Farm %s: %s (%s %d, %d)"]:format(itemName, spot.name, spot.zone or "?", spot.x, spot.y))
+  return false
 end

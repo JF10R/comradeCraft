@@ -122,6 +122,7 @@ local function RenderSide(sel)
   Add("manage", L["Manage group"], ns.Plural(inGroup, "%d player", "%d players")
     .. (requests > 0 and ("  |cff80ff80" .. ns.Plural(requests, "%d request", "%d requests") .. "|r") or ""),
     nil, requests > 0)
+  Add("planners", "Planners & Hub", "|cff9d9d9dHub · Worth · MRP · Orders|r")
 
   -- Visual divider between navigation views and character sheets.
   if not sideDiv then
@@ -298,7 +299,7 @@ function ns.RefreshWindow()
   local ui = ComradeCraftDB.ui
   local chars = ns.AllChars()
   if ui.sel ~= "group" and ui.sel ~= "manage" and ui.sel ~= "help" and ui.sel ~= "requests" and ui.sel ~= "groupplan"
-    and ui.sel ~= "directory" and ui.sel ~= "wishlist" and not chars[ui.sel or ""] then
+    and ui.sel ~= "directory" and ui.sel ~= "wishlist" and ui.sel ~= "planners" and not chars[ui.sel or ""] then
     ui.sel = chars[ns.CharKey()] and ns.CharKey() or "group"
   end
   if ui.sel ~= lastSel or ui.tab ~= lastTab or ui.groupTab ~= lastGroupTab then
@@ -385,6 +386,21 @@ function ns.RefreshWindow()
     ReleaseAll(chips)
     frame.gatherBox:Hide()
     h = U.RenderManage()
+  elseif ui.sel == "planners" then
+    frame.title:SetText("Planners & Hub")
+    frame.sub:SetText("Craftable Now Hub, Worth-Getting Recipes, Unlocks, Raid MRP & Opt-in Guild Orders.")
+    frame.planTab:Hide()
+    frame.craftTab:Hide()
+    frame.removeBtn:Hide()
+    frame.shareBox:Hide()
+    frame.search:ClearAllPoints()
+    frame.search:SetPoint("TOPLEFT", frame, "TOPLEFT", DETAIL_X + 6, -108)
+    SetSearchPlaceholder("Filter planners...")
+    frame.search:Show()
+    ReleaseAll(chips)
+    frame.gatherBox:Hide()
+    scrollTop = -136
+    h = U.RenderPlanners and U.RenderPlanners(filter) or 1
   elseif ui.sel == "group" then
     local gTab = ui.groupTab or "overview"
     frame.groupOverTab:Show() frame.groupMatsTab:Show() frame.groupUpTab:Show() frame.groupDeTab:Show()

@@ -1225,4 +1225,10 @@ ns.Translations[loc] = {
     ["Prepare Mail"] = "Post vorbereiten",
     ["No outgoing leg for your current character in this barter cycle."] = "Kein ausgehender Versand für deinen aktuellen Charakter in diesem Tauschzyklus.",
     ["Share anonymous recipe & price sketches in party/guild"] = "Anonyme Rezept- und Preisskizzen in Gruppe/Gilde teilen",
+    ["need %s"] = "braucht %s",
+    ["Need %s"] = "Benötigt %s",
+    ["Single-use deployable (in bags)"] = "Einmalig aufstellbare Station (in Taschen)",
+    ["Single-use deployable (not in bags)"] = "Einmalig aufstellbare Station (nicht in Taschen)",
+    ["Single-use deployable (~%s, not in bags)"] = "Einmalig aufstellbare Station (~%s, nicht in Taschen)",
+    ["%s is a single-use deployable station (no fixed map spot)."] = "%s ist eine einmalig aufstellbare Station (kein fester Kartenort).",
 }

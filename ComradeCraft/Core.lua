@@ -1169,6 +1169,9 @@ function ns.AllChars()
       localList[#localList + 1] = { key = key, rec = c }
     end
   end
+  if type(db.remotePacked) == "table" and next(db.remotePacked) ~= nil and ns.HydrateAllRemoteSnapshots then
+    ns.HydrateAllRemoteSnapshots(db)
+  end
   local remoteKeys = {}
   for key in pairs(db.remote or {}) do remoteKeys[#remoteKeys + 1] = key end
   table.sort(remoteKeys, function(a, b)
@@ -1489,16 +1492,18 @@ end
 -- Recomputes the current character's needs and redraws the window, coalesced: a burst
 -- of events (Create All, looting) triggers one recompute 0.3 s after the last one.
 -- Defers heavy recomputation while in combat so mid-fight looting/consumables cause zero spikes.
-local refreshPending, combatRefreshPending, auditDirty = false, false, false
+local refreshPending, refreshTimer, combatRefreshPending, auditDirty = false, false, false, false
 function ns.RequestRefresh(keepAudit)
   if not keepAudit then auditDirty = true end
   if InCombatLockdown and InCombatLockdown() then
     combatRefreshPending = true
     return
   end
-  if refreshPending then return end
+  local mailOpen = MailFrame and MailFrame.IsShown and MailFrame:IsShown() and true or false
+  if refreshPending and not (mailOpen and C_Timer and C_Timer.NewTimer) then return end
   local function run()
     refreshPending = false
+    refreshTimer = nil
     if InCombatLockdown and InCombatLockdown() then
       combatRefreshPending = true
       return
@@ -1526,7 +1531,11 @@ function ns.RequestRefresh(keepAudit)
     if ns.Sync then ns.Sync.MarkDirty() end -- peers hear about the change (debounced)
     if ns.Directory then ns.Directory.MarkDirty() end -- guild directory: ranks and recipes only
   end
-  if C_Timer and C_Timer.After then
+  if C_Timer and C_Timer.NewTimer then
+    if refreshTimer and refreshTimer.Cancel then refreshTimer:Cancel() end
+    refreshPending = true
+    refreshTimer = C_Timer.NewTimer(mailOpen and 0.75 or 0.30, run)
+  elseif C_Timer and C_Timer.After then
     refreshPending = true
     C_Timer.After(0.3, run)
   else
@@ -1585,3 +1594,221 @@ commands.scale = function(rest)
 end
 
 commands.reset = ns.ResetPositions
+
+commands.health = function()
+  local b = (type(LibStub) == "table" and type(LibStub.GetLibrary) == "function" and LibStub:GetLibrary("LibComradeBus-1.0", true)) or LibComradeBus
+  if type(b) == "table" and type(b.PrintHealth) == "function" then
+    b.PrintHealth(Print)
+  else
+    Print("LibComradeBus-1.0 unavailable.")
+  end
+end
+commands.bushealth = commands.health
+
+commands.perf = function()
+  local b = (type(LibStub) == "table" and type(LibStub.GetLibrary) == "function" and LibStub:GetLibrary("LibComradeBus-1.0", true)) or LibComradeBus
+  if type(b) == "table" and type(b.PrintPerf) == "function" then
+    b.PrintPerf(Print)
+  else
+    Print("LibComradeBus-1.0 unavailable.")
+  end
+end
+commands.busperf = commands.perf
+
+commands.hub = function()
+  if ns.CraftableNowHub and ns.CraftableNowHub.ScanCraftableNow then
+    local rows = ns.CraftableNowHub.ScanCraftableNow({}) or {}
+    Print(("Craftable Now Hub: %d recipes ready across account stock"):format(#rows))
+    for i = 1, math.min(6, #rows) do
+      local r = rows[i]
+      Print(("  %d. %s x%d (%s)"):format(i, tostring(r.name or r.spellID or "?"), tonumber(r.maxQty or r.qty) or 1, tostring(r.crafter or "")))
+    end
+  else
+    Print("CraftableNowHub unavailable.")
+  end
+end
+
+commands.mrp = function(arg)
+  if ns.RaidMRP and ns.RaidMRP.Plan then
+    local plan = ns.RaidMRP.Plan({ name = (arg and arg ~= "") and arg or "Raid" }, {})
+    local sh = (plan and plan.shortages) or {}
+    Print(("Raid MRP (%s): %d shortages, est %s"):format(tostring(plan and plan.name or "Raid"), #sh, ns.Money and ns.Money(plan and plan.estShortageCopper or 0) or "0c"))
+  else
+    Print("RaidMRP unavailable.")
+  end
+end
+
+commands.orders = function(arg)
+  if not ns.GuildOrders then Print("GuildOrders unavailable.") return end
+  local sub = tostring(arg or ""):lower():match("^%s*(%S*)") or ""
+  if sub == "on" then
+    ns.GuildOrders.SetEnabled(true)
+    Print("GuildOrders: enabled (opt-in).")
+  elseif sub == "off" then
+    ns.GuildOrders.SetEnabled(false)
+    Print("GuildOrders: disabled.")
+  else
+    local list = ns.GuildOrders.ListOrders() or {}
+    Print(("GuildOrders (%s): %d open/active orders"):format(ns.GuildOrders.IsEnabled() and "ON" or "OFF", #list))
+  end
+end
+
+commands.planners = function()
+  if ComradeCraftDB then
+    ComradeCraftDB.ui = ComradeCraftDB.ui or {}
+    ComradeCraftDB.ui.sel = "planners"
+  end
+  if ns.ToggleWindow then
+    if not (ComradeCraftFrame and ComradeCraftFrame:IsShown()) then ns.ToggleWindow()
+    elseif ns.RefreshWindow then ns.RefreshWindow() end
+  end
+end
+
+-- SavedVariables slimming (Wave 1):
+-- 1. Skip persisting redundant ahPrices/ahSeen/ahBook when LibComradeBus provides price.floor@1.
+-- 2. Keep remote peer snapshots compressed (!E1: C_EncodingUtil/Deflate) on disk until viewed.
+local function GetPriceBus()
+  if type(LibStub) == "table" and type(LibStub.GetLibrary) == "function" then
+    local lib = LibStub:GetLibrary("LibComradeBus-1.0", true)
+    if lib then return lib end
+  end
+  return type(LibComradeBus) == "table" and LibComradeBus or nil
+end
+
+function ns.HasExternalPriceBus()
+  local bus = GetPriceBus()
+  if type(bus) == "table" and type(bus.HasProvider) == "function" then
+    local ok, has = pcall(bus.HasProvider, "price.floor@1")
+    if ok and has then return true end
+  end
+  return false
+end
+
+local function GetCodecLibs()
+  if not (type(LibStub) == "table" or type(LibStub) == "function") then return nil, nil end
+  local okS, LS = pcall(LibStub, "LibSerialize", true)
+  local okD, LD = pcall(LibStub, "LibDeflate", true)
+  return okS and LS or nil, okD and LD or nil
+end
+
+function ns.PackRemoteSnapshot(rec)
+  if type(rec) ~= "table" then return nil end
+  local LS, LD = GetCodecLibs()
+  if not LS then return nil end
+  local raw = LS:Serialize(rec)
+  if type(raw) ~= "string" then return nil end
+  if type(C_EncodingUtil) == "table"
+    and C_EncodingUtil.CompressString ~= nil
+    and C_EncodingUtil.EncodeBase64 ~= nil then
+    local method = Enum and Enum.CompressionMethod and Enum.CompressionMethod.Deflate or nil
+    local okC, comp = pcall(C_EncodingUtil.CompressString, raw, method)
+    if okC and comp ~= nil then
+      local okB, b64 = pcall(C_EncodingUtil.EncodeBase64, comp)
+      if okB and type(b64) == "string" then
+        return "!E1:" .. b64
+      end
+    end
+  end
+  if LD and type(LD.CompressDeflate) == "function" and type(LD.EncodeForPrint) == "function" then
+    local comp = LD:CompressDeflate(raw)
+    if type(comp) == "string" then
+      local enc = LD:EncodeForPrint(comp)
+      if type(enc) == "string" then
+        return "!D1:" .. enc
+      end
+    end
+  end
+  return nil
+end
+
+function ns.UnpackRemoteSnapshot(blob)
+  if type(blob) ~= "string" then return nil end
+  local LS, LD = GetCodecLibs()
+  if not LS then return nil end
+  local raw = nil
+  if blob:sub(1, 4) == "!E1:" then
+    if type(C_EncodingUtil) == "table"
+      and C_EncodingUtil.DecodeBase64 ~= nil
+      and C_EncodingUtil.DecompressString ~= nil then
+      local okB, comp = pcall(C_EncodingUtil.DecodeBase64, blob:sub(5))
+      if okB and comp ~= nil then
+        local method = Enum and Enum.CompressionMethod and Enum.CompressionMethod.Deflate or nil
+        local okD, dec = pcall(C_EncodingUtil.DecompressString, comp, method)
+        if okD and type(dec) == "string" then raw = dec end
+      end
+    end
+  elseif blob:sub(1, 4) == "!D1:" then
+    if LD and type(LD.DecodeForPrint) == "function" and type(LD.DecompressDeflate) == "function" then
+      local comp = LD:DecodeForPrint(blob:sub(5))
+      if type(comp) == "string" then
+        local dec = LD:DecompressDeflate(comp)
+        if type(dec) == "string" then raw = dec end
+      end
+    end
+  end
+  if type(raw) ~= "string" then return nil end
+  local ok, rec = LS:Deserialize(raw)
+  return ok and type(rec) == "table" and rec or nil
+end
+
+function ns.HydrateRemoteSnapshot(key, db)
+  db = db or ComradeCraftDB
+  if not (db and type(key) == "string") then return nil end
+  if type(db.remote) == "table" and type(db.remote[key]) == "table" then
+    return db.remote[key]
+  end
+  local blob = type(db.remotePacked) == "table" and db.remotePacked[key]
+  if type(blob) ~= "string" then return nil end
+  local rec = ns.UnpackRemoteSnapshot(blob)
+  if type(rec) == "table" then
+    db.remote = db.remote or {}
+    db.remote[key] = rec
+    db.remotePacked[key] = nil
+    if next(db.remotePacked) == nil then db.remotePacked = nil end
+    return rec
+  end
+  return nil
+end
+
+function ns.HydrateAllRemoteSnapshots(db)
+  db = db or ComradeCraftDB
+  if not (db and type(db.remotePacked) == "table") then return 0 end
+  local n = 0
+  local keys = {}
+  for k in pairs(db.remotePacked) do keys[#keys + 1] = k end
+  for i = 1, #keys do
+    if ns.HydrateRemoteSnapshot(keys[i], db) then n = n + 1 end
+  end
+  return n
+end
+
+function ns.SlimSavedVariables(db)
+  db = db or ComradeCraftDB
+  if type(db) ~= "table" then return end
+  if ns.HasExternalPriceBus() then
+    db.ahPrices = nil
+    db.ahSeen = nil
+    db.ahBook = nil
+  end
+  if type(db.remote) == "table" and next(db.remote) ~= nil then
+    local packed = type(db.remotePacked) == "table" and db.remotePacked or {}
+    local anyPacked = false
+    for k, rec in pairs(db.remote) do
+      if type(rec) == "table" then
+        local blob = ns.PackRemoteSnapshot(rec)
+        if type(blob) == "string" then
+          packed[k] = blob
+          db.remote[k] = nil
+          anyPacked = true
+        end
+      end
+    end
+    if anyPacked then
+      db.remotePacked = packed
+    end
+  end
+end
+
+ns.On("PLAYER_LOGOUT", function()
+  ns.SlimSavedVariables(ComradeCraftDB)
+end)

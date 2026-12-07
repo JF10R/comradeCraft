@@ -496,9 +496,22 @@ local function ItemFacts(item)
 end
 GS.ItemFacts = ItemFacts
 
--- Scores a single item (itemID or itemLink) for character c using standalone spec weights.
--- Returns score, "stats" when stats/DPS were read, or nil when GetItemStats has no data.
+-- Scores a single item (itemID or itemLink) for character c using LibComradeBus item.score@1
+-- when ComradeGear is present, falling back cleanly to standalone spec weights.
+-- Returns score, how when stats/DPS were read, or nil when no data is available.
 function GS.ScoreItem(itemOrLink, c, offHand)
+  if itemOrLink and type(c) == "table" and c.class then
+    local bus = (type(LibStub) == "table" and type(LibStub.GetLibrary) == "function"
+      and LibStub:GetLibrary("LibComradeBus-1.0", true))
+      or (type(_G) == "table" and _G.LibComradeBus)
+      or nil
+    if type(bus) == "table" and type(bus.HasProvider) == "function" and bus.HasProvider("item.score@1") then
+      local busScore, busHow = bus.Query("item.score@1", "scoreForChar", c, itemOrLink, offHand)
+      if type(busScore) == "number" and busScore > 0 then
+        return busScore, busHow or "comradegear"
+      end
+    end
+  end
   local w = GS.WeightsFor(c)
   if not w then return nil end
   local f = ItemFacts(itemOrLink)

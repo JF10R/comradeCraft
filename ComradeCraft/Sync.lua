@@ -31,21 +31,68 @@ local function Libs()
   return LS, LD
 end
 
-function Sync.Encode(msg)
-  local LS, LD = Libs()
-  if not (LS and LD) then return nil end
-  return LD:EncodeForWoWAddonChannel(LD:CompressDeflate(LS:Serialize(msg)))
+local function HasNativeEncoding()
+  return type(C_EncodingUtil) == "table"
+    and type(C_EncodingUtil.CompressString) == "function"
+    and type(C_EncodingUtil.DecompressString) == "function"
 end
 
--- Largest legit message measured: ~9 KB encoded, ~15 KB serialized (full record, 2000 items).
--- LibDeflate cannot stop early, so the inflated cap only shields Deserialize.
-Sync.MAX_WIRE, Sync.MAX_INFLATED = 24 * 1024, 96 * 1024
+local function CompressionMethodDeflate()
+  return Enum and Enum.CompressionMethod and Enum.CompressionMethod.Deflate or nil
+end
 
-function Sync.Decode(text)
+function Sync.Encode(msg)
   local LS, LD = Libs()
-  if not (LS and LD and type(text) == "string") or #text > Sync.MAX_WIRE then return nil end
-  local compressed = LD:DecodeForWoWAddonChannel(text)
-  local raw = compressed and LD:DecompressDeflate(compressed)
+  if not LS then return nil end
+  local raw = LS:Serialize(msg)
+  if type(raw) ~= "string" then return nil end
+  if HasNativeEncoding() then
+    local okC, comp = pcall(C_EncodingUtil.CompressString, raw, CompressionMethodDeflate())
+    if okC and type(comp) == "string" then
+      if type(C_EncodingUtil.EncodeBase64) == "function" then
+        local okB, b64 = pcall(C_EncodingUtil.EncodeBase64, comp)
+        if okB and type(b64) == "string" then return "!E1:" .. b64 end
+      elseif LD then
+        return LD:EncodeForWoWAddonChannel(comp)
+      end
+    end
+  end
+  if not LD then return nil end
+  return LD:EncodeForWoWAddonChannel(LD:CompressDeflate(raw))
+end
+
+-- Wire caps: <= 2048 B on GUILD/PARTY/INSTANCE_CHAT, <= 12 KB on friend WHISPER DATA.
+Sync.MAX_WIRE_PUBLIC = 2048
+Sync.MAX_WIRE_DATA = 12 * 1024
+Sync.MAX_WIRE, Sync.MAX_INFLATED = 12 * 1024, 96 * 1024
+
+function Sync.Decode(text, dist)
+  local LS, LD = Libs()
+  if not (LS and type(text) == "string") then return nil end
+  local isPublic = (dist == "GUILD" or dist == "PARTY" or dist == "INSTANCE_CHAT")
+  local maxWire = isPublic and Sync.MAX_WIRE_PUBLIC or Sync.MAX_WIRE
+  if #text > maxWire then return nil end
+  local raw = nil
+  if text:sub(1, 4) == "!E1:" then
+    if not (HasNativeEncoding() and type(C_EncodingUtil.DecodeBase64) == "function") then return nil end
+    local okB, comp = pcall(C_EncodingUtil.DecodeBase64, text:sub(5))
+    if okB and type(comp) == "string" then
+      local okD, dec = pcall(C_EncodingUtil.DecompressString, comp, CompressionMethodDeflate())
+      if okD and type(dec) == "string" then raw = dec end
+    end
+  else
+    if not LD then return nil end
+    local compressed = LD:DecodeForWoWAddonChannel(text)
+    if type(compressed) == "string" then
+      if HasNativeEncoding() then
+        local okD, dec = pcall(C_EncodingUtil.DecompressString, compressed, CompressionMethodDeflate())
+        if okD and type(dec) == "string" then raw = dec end
+      end
+      if not raw then
+        raw = LD:DecompressDeflate(compressed)
+      end
+    end
+  end
   if type(raw) ~= "string" or #raw > Sync.MAX_INFLATED then return nil end
   local ok, msg = LS:Deserialize(raw)
   return ok and type(msg) == "table" and msg or nil
@@ -502,6 +549,9 @@ function Sync.Send(msg, dist, target)
   end
   local text = Sync.Encode(msg)
   if not text then return end
+  local isPublic = (dist == "GUILD" or dist == "PARTY" or dist == "INSTANCE_CHAT")
+  if isPublic and #text > Sync.MAX_WIRE_PUBLIC then return end
+  if #text > Sync.MAX_WIRE then return end
   if dist == "WHISPER" and target then
     local now = time()
     if now - lastWhisperPurge >= 60 then PurgeWhispered(now) end
@@ -1048,12 +1098,45 @@ local function MatchPendingAdd(tbl, sender, chars)
   return matched
 end
 
+local combatDecodeQueue = {}
+local MAX_COMBAT_DEFER = 16
+
+function Sync.FlushCombatQueue()
+  if type(InCombatLockdown) == "function" and InCombatLockdown() then return 0 end
+  if #combatDecodeQueue == 0 then return 0 end
+  local pending = combatDecodeQueue
+  combatDecodeQueue = {}
+  local n = 0
+  for i = 1, #pending do
+    local p = pending[i]
+    Sync.OnMessage(p.text, p.dist, p.sender)
+    n = n + 1
+  end
+  return n
+end
+
 function Sync.OnMessage(text, dist, sender)
-  if not ComradeCraftDB then return end
+  if not ComradeCraftDB or type(text) ~= "string" then return end
   sender = Ambiguate and Ambiguate(sender or "", "none") or sender
   if not Str(sender, 64) or sender == Self() then return end
-  local msg = Sync.Decode(text)
+  local isPublic = (dist == "GUILD" or dist == "PARTY" or dist == "INSTANCE_CHAT")
+  if isPublic and #text > Sync.MAX_WIRE_PUBLIC then return end
+  if #text > Sync.MAX_WIRE then return end
+  -- Defer large (> 2048 B) DATA packets until out of combat lockdown (zero combat CPU/taint!).
+  if not isPublic and #text > Sync.MAX_WIRE_PUBLIC and type(InCombatLockdown) == "function" and InCombatLockdown() then
+    if #combatDecodeQueue < MAX_COMBAT_DEFER then
+      combatDecodeQueue[#combatDecodeQueue + 1] = { text = text, dist = dist, sender = sender }
+    end
+    return
+  end
+  local msg = Sync.Decode(text, dist)
   if not msg or msg.v ~= PROTO then return end
+  if msg.t == "D" and type(InCombatLockdown) == "function" and InCombatLockdown() then
+    if not isPublic and #combatDecodeQueue < MAX_COMBAT_DEFER then
+      combatDecodeQueue[#combatDecodeQueue + 1] = { text = text, dist = dist, sender = sender }
+    end
+    return
+  end
   local db = DB()
   local id = Str(msg.id, 32)
   if not id or id == db.accountId then return end
@@ -1204,7 +1287,7 @@ function Sync.OnMessage(text, dist, sender)
     local partyOK = (dist == "PARTY" or dist == "INSTANCE_CHAT")
       and (not ns.ForeverDB or not ns.ForeverDB.PartySyncOn or ns.ForeverDB.PartySyncOn())
     if (peer.included or dist == "GUILD" or partyOK) and ns.ForeverDB and ns.ForeverDB.OnRemote then
-      ns.ForeverDB.OnRemote(id, msg, sender)
+      ns.ForeverDB.OnRemote(id, msg, sender, nil, dist)
     end
   elseif msg.t == "R" then
     if not peer.included then
@@ -1275,6 +1358,7 @@ function Sync.OnMessage(text, dist, sender)
       end
     end
   elseif msg.t == "D" then
+    if isPublic then return end -- DATA restricted to added friends via WHISPER only
     local key = Str(msg.key, 80)
     local origId = msg.orig and Str(msg.orig, 32) or nil
     local ownerId = origId or id
@@ -1301,6 +1385,11 @@ function Sync.OnMessage(text, dist, sender)
           if origId then rec.relayedBy = id end
           rec.localTargets = have and have.localTargets -- your kit target survives their updates
           db.remote[key] = rec
+          if type(msg.crdt) == "table" and ns.CRDT and ns.CRDT.LWWMap and ns.CRDT.LWWMap.Merge then
+            local baseMap = (type(db.crdtState) == "table" and db.crdtState) or ns.CRDT.LWWMap.New(db.accountId)
+            local okM, merged = pcall(ns.CRDT.LWWMap.Merge, baseMap, msg.crdt, db.accountId)
+            if okM and type(merged) == "table" then db.crdtState = merged end
+          end
           if wasRequested then
             requested[id][key] = nil
             peer.chars = peer.chars or {}
@@ -1610,6 +1699,7 @@ ns.On("PLAYER_LOGIN", function()
 end)
 ns.On("PLAYER_ENTERING_WORLD", function() Sync.Flush() end)
 ns.On("ZONE_CHANGED_NEW_AREA", function() Sync.Flush() end)
+ns.On("PLAYER_REGEN_ENABLED", function() Sync.FlushCombatQueue() end)
 
 -- Commands --------------------------------------------------------------------------------
 

@@ -430,3 +430,272 @@ function BarterTTC.PrepareMail(cycle, meKey)
   ns.Mail.PrepareItem(leg.to, leg.item, leg.qty)
   return true, leg
 end
+
+-- BarterTTC v2: Min-Cost Circulation with Optional Bounded C.O.D. Top-Up (330 4.1 #6) -----
+-- Extends pure zero-gold TTC cycles by permitting bounded cash/C.O.D. top-up (`maxCodTopup`)
+-- when discrete high-value items (e.g. Arcanite Bar vs herbs) cannot balance within +/-15%.
+-- Minimizes circulation cost (postage + cash top-up friction) subject to:
+--   1. Every participant's net cash imbalance |sent - recv| <= maxCodTopup
+--   2. Net AH tax saved (5% of total circulation value) strictly exceeds postage cost
+--   3. Preserves 100% of SolveCycles (v1) behavior when maxCodTopup == 0.
+do
+  local POSTAGE_PER_LEG = 30
+  local DEFAULT_COD_FRICTION = 0.01 -- slight preference for balanced zero-gold swaps over cash top-ups
+
+  local function SettleImbalances(legs)
+    local net = {} -- [charKey] = sent - recv (>0 means owed C.O.D., <0 means pays C.O.D.)
+    local order = {}
+    for i = 1, #legs do
+      local lg = legs[i]
+      if net[lg.from] == nil then net[lg.from] = 0 order[#order + 1] = lg.from end
+      if net[lg.to] == nil then net[lg.to] = 0 order[#order + 1] = lg.to end
+      net[lg.from] = net[lg.from] + lg.value
+      net[lg.to] = net[lg.to] - lg.value
+    end
+    table.sort(order)
+    local payers, receivers = {}, {}
+    local maxAbsImb = 0
+    for i = 1, #order do
+      local k = order[i]
+      local d = math.floor(net[k] + (net[k] >= 0 and 0.5 or -0.5))
+      if math.abs(d) > maxAbsImb then maxAbsImb = math.abs(d) end
+      if d < 0 then
+        payers[#payers + 1] = { key = k, amt = -d }
+      elseif d > 0 then
+        receivers[#receivers + 1] = { key = k, amt = d }
+      end
+    end
+    local topups = {}
+    local totalTopup = 0
+    local pi, ri = 1, 1
+    while pi <= #payers and ri <= #receivers do
+      local pay, rec = payers[pi], receivers[ri]
+      local xfer = math.min(pay.amt, rec.amt)
+      if xfer > 0 then
+        topups[#topups + 1] = { from = pay.key, to = rec.key, copper = xfer }
+        totalTopup = totalTopup + xfer
+        pay.amt = pay.amt - xfer
+        rec.amt = rec.amt - xfer
+      end
+      if pay.amt <= 0 then pi = pi + 1 end
+      if rec.amt <= 0 then ri = ri + 1 end
+    end
+    return topups, totalTopup, maxAbsImb
+  end
+
+  local function SizeCycleV2(path, edges, inBags, tol, maxCodTopup)
+    local k = #path
+    local rawLegs = {}
+    local minMaxVal, maxMaxVal, maxUnit = math.huge, 0, 0
+    for i = 1, k do
+      local u = path[i]
+      local v = path[(i % k) + 1]
+      local e = edges[u] and edges[u][v]
+      if not e or e.maxQty <= 0 then return nil end
+      rawLegs[i] = { from = u, to = v, item = e.item, maxQty = e.maxQty, unitPrice = e.unitPrice, maxVal = e.maxVal }
+      if e.maxVal < minMaxVal then minMaxVal = e.maxVal end
+      if e.maxVal > maxMaxVal then maxMaxVal = e.maxVal end
+      if e.unitPrice > maxUnit then maxUnit = e.unitPrice end
+    end
+
+    local candidates = { minMaxVal }
+    if maxUnit > minMaxVal then candidates[#candidates + 1] = maxUnit end
+    if maxCodTopup > 0 and maxMaxVal > minMaxVal then
+      candidates[#candidates + 1] = math.min(maxMaxVal, minMaxVal + maxCodTopup)
+      candidates[#candidates + 1] = maxMaxVal
+    end
+
+    local bestCyc = nil
+    for ci = 1, #candidates do
+      local targetVal = candidates[ci]
+      local legs, totalVal = {}, 0
+      for i = 1, k do
+        local rl = rawLegs[i]
+        local q = math.floor(targetVal / rl.unitPrice + 0.5)
+        if q < 1 then q = 1 end
+        if q > rl.maxQty then q = rl.maxQty end
+        local val = q * rl.unitPrice
+        legs[i] = {
+          from = rl.from,
+          to = rl.to,
+          item = rl.item,
+          qty = q,
+          unitPrice = rl.unitPrice,
+          value = val,
+          inBags = math.min(q, (inBags[rl.from] and inBags[rl.from][rl.item]) or 0),
+        }
+        totalVal = totalVal + val
+      end
+
+      local maxRelImb = 0
+      for i = 1, k do
+        local sent = legs[i].value
+        local recv = legs[((i - 2) % k) + 1].value
+        local denom = math.max(sent, recv)
+        if denom > 0 then
+          local r = math.abs(sent - recv) / denom
+          if r > maxRelImb then maxRelImb = r end
+        end
+      end
+
+      local topups, totalTopup, maxAbsImb = SettleImbalances(legs)
+      local balancedPure = (maxRelImb <= tol + 1e-9)
+      local balancedCod = (maxCodTopup > 0 and maxAbsImb <= maxCodTopup + 1e-6)
+      if balancedPure or balancedCod then
+        local postage = k * POSTAGE_PER_LEG
+        local ahTaxSaved = math.floor(totalVal * 0.05 + 0.5)
+        -- If pure-balanced within tol, zero C.O.D. top-ups are required unless caller forces exact settlement.
+        local effTopups = balancedPure and {} or topups
+        local effTopupCopper = balancedPure and 0 or totalTopup
+        local circCost = postage + math.floor(effTopupCopper * DEFAULT_COD_FRICTION + 0.5)
+        local netSavings = ahTaxSaved - postage
+        if netSavings > 0 then
+          local score = netSavings - math.floor(effTopupCopper * DEFAULT_COD_FRICTION + 0.5)
+          if not bestCyc or score > bestCyc.circulationScore
+            or (score == bestCyc.circulationScore and totalVal > bestCyc.totalValue) then
+            local pathCopy = {}
+            for i = 1, k do pathCopy[i] = path[i] end
+            bestCyc = {
+              legs = legs,
+              hops = k,
+              totalValue = totalVal,
+              ahTaxSaved = ahTaxSaved,
+              postageCost = postage,
+              netSavings = netSavings,
+              circulationCost = circCost,
+              circulationScore = score,
+              maxImbalance = maxRelImb,
+              maxCopperImbalance = maxAbsImb,
+              codTopups = effTopups,
+              totalCodTopup = effTopupCopper,
+              usedCodTopup = (#effTopups > 0),
+              path = pathCopy,
+            }
+          end
+        end
+      end
+    end
+    return bestCyc
+  end
+
+  function BarterTTC.SolveCyclesV2(opts)
+    opts = type(opts) == "table" and opts or {}
+    local maxCodTopup = math.max(0, math.floor(tonumber(opts.maxCodTopup) or 0))
+    if maxCodTopup == 0 and opts.forceV2 ~= true then
+      local v1 = BarterTTC.SolveCycles(opts)
+      for i = 1, #v1 do
+        local c = v1[i]
+        c.codTopups = {}
+        c.totalCodTopup = 0
+        c.usedCodTopup = false
+        c.postageCost = c.hops * POSTAGE_PER_LEG
+        c.netSavings = (c.ahTaxSaved or 0) - c.postageCost
+      end
+      return v1
+    end
+
+    local priceFn = opts.priceFn or ns.PriceSource
+    if type(priceFn) ~= "function" then return {} end
+    local chars = opts.chars or (ns.AllChars and ns.AllChars()) or (ComradeCraftDB and ComradeCraftDB.chars) or {}
+    local maxHops = math.min(DEFAULT_MAX_HOPS, math.max(2, math.floor(tonumber(opts.maxHops) or DEFAULT_MAX_HOPS)))
+    local tol = tonumber(opts.tol) or DEFAULT_TOL
+    local maxCycles = math.max(1, math.floor(tonumber(opts.maxCycles) or DEFAULT_MAX_CYCLES))
+
+    local nodes = {}
+    for key, c in pairs(chars) do
+      if type(c) == "table" then nodes[#nodes + 1] = key end
+    end
+    if #nodes < 2 then return {} end
+    table.sort(nodes)
+    local idxOf = {}
+    for i = 1, #nodes do idxOf[nodes[i]] = i end
+
+    local wants = CollectWants(chars, priceFn)
+    local surplus, inBags = CollectSurplus(chars, wants, priceFn)
+    local results = {}
+
+    local function Commit(cyc)
+      results[#results + 1] = cyc
+      for i = 1, #cyc.legs do
+        local leg = cyc.legs[i]
+        if surplus[leg.from] and surplus[leg.from][leg.item] then
+          surplus[leg.from][leg.item] = math.max(0, surplus[leg.from][leg.item] - leg.qty)
+        end
+        if inBags[leg.from] and inBags[leg.from][leg.item] then
+          inBags[leg.from][leg.item] = math.max(0, inBags[leg.from][leg.item] - leg.qty)
+        end
+        if wants[leg.to] and wants[leg.to][leg.item] then
+          wants[leg.to][leg.item] = math.max(0, wants[leg.to][leg.item] - leg.qty)
+        end
+      end
+    end
+
+    while #results < maxCycles do
+      local edges = BuildEdges(nodes, surplus, wants, priceFn)
+      local foundBest = nil
+      local visited, path = {}, {}
+      local function DFS(startIdx, u, depth)
+        local eu = edges[u]
+        if not eu then return end
+        for v in pairs(eu) do
+          local vi = idxOf[v]
+          if vi == startIdx and depth >= 2 then
+            local cyc = SizeCycleV2(path, edges, inBags, tol, maxCodTopup)
+            if cyc and (not foundBest or cyc.circulationScore > foundBest.circulationScore
+              or (cyc.circulationScore == foundBest.circulationScore and cyc.totalValue > foundBest.totalValue)
+              or (cyc.circulationScore == foundBest.circulationScore and cyc.totalValue == foundBest.totalValue and cyc.hops < foundBest.hops)) then
+              foundBest = cyc
+            end
+          elseif vi and vi > startIdx and depth < maxHops and not visited[v] then
+            visited[v] = true
+            path[depth + 1] = v
+            DFS(startIdx, v, depth + 1)
+            path[depth + 1] = nil
+            visited[v] = nil
+          end
+        end
+      end
+      for s = 1, #nodes do
+        local u = nodes[s]
+        if edges[u] then
+          visited[u] = true
+          path[1] = u
+          DFS(s, u, 1)
+          path[1] = nil
+          visited[u] = nil
+        end
+      end
+      if not foundBest then break end
+      Commit(foundBest)
+    end
+
+    table.sort(results, function(a, b)
+      if a.netSavings ~= b.netSavings then return a.netSavings > b.netSavings end
+      if a.totalValue ~= b.totalValue then return a.totalValue > b.totalValue end
+      if a.hops ~= b.hops then return a.hops < b.hops end
+      return (a.path[1] or "") < (b.path[1] or "")
+    end)
+    return results
+  end
+
+  -- 1-click Mailbox helper for BarterTTC v2: attaches outgoing item and fills optional C.O.D.
+  -- top-up when `leg.to` owes `meKey` a balancing top-up. NEVER calls SendMail!
+  function BarterTTC.PrepareMailV2(cycle, meKey)
+    local ok, leg = BarterTTC.PrepareMail(cycle, meKey)
+    if not ok then return false end
+    local codAmt = 0
+    for i = 1, #(cycle.codTopups or {}) do
+      local t = cycle.codTopups[i]
+      if IsSame(t.to, leg.from) and IsSame(t.from, leg.to) then
+        codAmt = codAmt + (t.copper or 0)
+      end
+    end
+    if codAmt > 0 then
+      if SendMailCODButton and SendMailCODButton.Click then pcall(SendMailCODButton.Click, SendMailCODButton) end
+      if SendMailMoney and MoneyInputFrame_SetCopper then
+        pcall(MoneyInputFrame_SetCopper, SendMailMoney, codAmt)
+      end
+    end
+    return true, leg, codAmt
+  end
+end

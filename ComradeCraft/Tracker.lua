@@ -142,7 +142,15 @@ function ns.CraftQueue(c, p, extent, d)
     end
   end
   for _, q in ipairs(out) do
-    if not q.learn then q.ready = math.min(q.n, ns.CraftableNow(q.spell, c.bags or {})) end
+    if not q.learn then
+      q.ready = math.min(q.n, ns.CraftableNow(q.spell, c.bags or {}))
+      local missSt, missFocus
+      if ns.MissingStationItem then missSt, missFocus = ns.MissingStationItem(c, q.spell) end
+      if missSt then
+        q.missingStation = missSt
+        q.missingFocus = missFocus
+      end
+    end
   end
   return out, stop
 end
@@ -231,16 +239,31 @@ function ns.OrdersQueue(c, line)
   for _, q in ipairs(out) do
     q.ready = math.min(q.n, ns.CraftableNow(q.spell, bags))
     q.readyWithBank = math.min(q.n, ns.CraftableNow(q.spell, combined))
+    local missSt, missFocus
+    if ns.MissingStationItem then missSt, missFocus = ns.MissingStationItem(c, q.spell) end
+    if missSt then
+      q.missingStation = missSt
+      q.missingFocus = missFocus
+    end
   end
   return out
 end
 
--- The entry "Craft next" would start: the first one the bags allow (enchants excluded).
+-- The entry "Craft next" would start: the first one the bags allow (enchants and entries missing
+-- a Forever deployable station excluded; returns the missing-station entry as blocker if nothing else is ready).
 function ns.NextCraft(queue)
+  local stationBlocker
   for _, q in ipairs(queue) do
     if q.learn then return nil, q end
-    if not q.enchant and not q.other and (q.ready or 0) > 0 then return q end
+    if not q.enchant and not q.other and (q.ready or 0) > 0 then
+      if q.missingStation then
+        stationBlocker = stationBlocker or q
+      else
+        return q
+      end
+    end
   end
+  return nil, stationBlocker
 end
 
 -- One click = one batch (the game needs a click per craft, like TSM's Craft Next).
@@ -440,6 +463,7 @@ function ns.RefreshTracker()
         else
           local ready = q.other and ("|cff9d9d9d" .. L["other profession"] .. "|r")
             or q.enchant and ("|cff9d9d9d" .. L["by hand (needs a target)"] .. "|r")
+            or (q.missingStation and ("|cffff9933" .. L["need %s"]:format(ns.StationName(q.missingFocus)) .. "|r"))
             or ((q.ready or 0) >= q.n and ("|cff40ff40" .. L["ready"] .. "|r")
             or ((q.readyWithBank or 0) > (q.ready or 0) and ("|cff80ccff" .. L["in bank"] .. "|r")
             or ("|cffff9933" .. L["%d ready"]:format(q.ready or 0) .. "|r")))
@@ -481,7 +505,8 @@ function ns.RefreshTracker()
       panel.craft:SetText(L["Craft next: %dx %s"]:format(nxt.ready, nxt.label or ""))
       panel.craft:SetEnabled(true)
     else
-      panel.craft:SetText(blocker and L["Learn %s first"]:format(blocker.label or "")
+      panel.craft:SetText(blocker and (blocker.learn and L["Learn %s first"]:format(blocker.label or "")
+          or blocker.missingStation and L["Need %s"]:format(ns.StationName(blocker.missingFocus)))
         or (#queue > 0 and L["Missing mats for the queue"] or L["Nothing to craft"]))
       panel.craft:SetEnabled(false)
     end

@@ -250,24 +250,152 @@ function ns.BoundIsCurrent(b)
   return not data or (type(b) == "table" and tonumber(b.b) and tonumber(b.b) >= data) or false
 end
 
--- Keep the source thresholds for rollback. For custom recipes the source row
+-- Keep the source thresholds/reagents for rollback. For custom recipes the source row
 -- is also a SavedVariable sent to other players, so never write an overlay into it.
 local calibrated = {}
-local function SetLiveBounds(id, r, y, g)
+local function EnsureCalibratedView(id, r)
   if calibrated[id] ~= r then
     local view = { baseRecipe = r }
     for k, v in pairs(r) do view[k] = v end
     calibrated[id], ns.Recipes[id] = view, view
-    r = view
+    return view
   end
+  return r
+end
+
+local function SetLiveBounds(id, r, y, g)
+  r = EnsureCalibratedView(id, r)
   r[2], r[3] = y, g
 end
+
+local function ExtractSchematicReagents(sch)
+  local byId, ids = {}, {}
+  for _, slot in ipairs(type(sch) == "table" and sch.reagentSlotSchematics or {}) do
+    local first = slot.reagents and slot.reagents[1]
+    if slot.required ~= false and first and first.itemID and (slot.quantityRequired or 0) > 0 then
+      local rid = tonumber(first.itemID)
+      local rq = math.floor(tonumber(slot.quantityRequired) or 0)
+      if rid and rid > 0 and rq > 0 then
+        if not byId[rid] then ids[#ids + 1] = rid end
+        byId[rid] = (byId[rid] or 0) + rq
+      end
+    end
+  end
+  table.sort(ids)
+  local reag = {}
+  for i = 1, #ids do
+    reag[#reag + 1] = ids[i]
+    reag[#reag + 1] = byId[ids[i]]
+  end
+  return reag, byId
+end
+
+local function ReagentsMatch(existing, liveById)
+  local exById, nEx, nLive = {}, 0, 0
+  if type(existing) == "table" then
+    for i = 1, #existing, 2 do
+      local rid, rq = tonumber(existing[i]), tonumber(existing[i + 1])
+      if rid and rid > 0 and rq and rq > 0 then
+        if not exById[rid] then nEx = nEx + 1 end
+        exById[rid] = (exById[rid] or 0) + rq
+      end
+    end
+  end
+  for rid, rq in pairs(liveById or {}) do
+    nLive = nLive + 1
+    if exById[rid] ~= rq then return false end
+  end
+  return nEx == nLive
+end
+
+local function ApplyPatchToView(id, r, patch)
+  if not (r and type(patch) == "table") then return end
+  local view = EnsureCalibratedView(id, r)
+  local outChanged = false
+  if type(patch.reagents) == "table" and #patch.reagents >= 2 then
+    view[7] = patch.reagents
+  end
+  if tonumber(patch.qMin) and tonumber(patch.qMin) > 0 then
+    view[6] = math.floor(tonumber(patch.qMin))
+    view.qMin = view[6]
+  end
+  if tonumber(patch.qMax) and tonumber(patch.qMax) > 0 then
+    view.qMax = math.max(view[6] or 1, math.floor(tonumber(patch.qMax)))
+  end
+  if tonumber(patch.outItem) and tonumber(patch.outItem) > 0 and view[5] ~= math.floor(tonumber(patch.outItem)) then
+    view[5] = math.floor(tonumber(patch.outItem))
+    outChanged = true
+  end
+  return outChanged
+end
+
+local function ApplyForeverRecipePatches()
+  if not (ComradeCraftDB and ns.Recipes) then return 0 end
+  local patches = ComradeCraftDB.foreverRecipePatches
+  if type(patches) ~= "table" then return 0 end
+  local nApplied, outChanged = 0, false
+  for id, patch in pairs(patches) do
+    local r = ns.Recipes[id]
+    if r and type(patch) == "table" and ns.BoundIsCurrent(patch) then
+      if ApplyPatchToView(id, r, patch) then outChanged = true end
+      nApplied = nApplied + 1
+    end
+  end
+  if outChanged and ns.InvalidateProducers then ns.InvalidateProducers() end
+  return nApplied
+end
+ns.ApplyForeverRecipePatches = ApplyForeverRecipePatches
+
+-- Live schematic verification for EVERY known recipe (even when already in ns.Recipes[id]):
+-- captures WoW Forever 1.60.1 reagent or quantityMin/quantityMax diffs into ComradeCraftDB.foreverRecipePatches[id].
+local function VerifyRecipeSchematic(id, r)
+  local T = C_TradeSkillUI
+  if not (T and T.GetRecipeSchematic and r and id) then return false end
+  local ok, sch = pcall(T.GetRecipeSchematic, id, false)
+  if not (ok and type(sch) == "table") then return false end
+  local liveReag, liveById = ExtractSchematicReagents(sch)
+  local qMin = tonumber(sch.quantityMin)
+  local qMax = tonumber(sch.quantityMax)
+  local outItem = tonumber(sch.outputItemID)
+  if qMin and qMin > 0 then
+    qMin = math.floor(qMin)
+    qMax = (qMax and qMax >= qMin) and math.floor(qMax) or qMin
+  else
+    qMin, qMax = nil, nil
+  end
+  local reagDiff = (#liveReag >= 2) and (not ReagentsMatch(r[7], liveById))
+  local curMin = tonumber(r.qMin or r[6]) or 1
+  local curMax = tonumber(r.qMax or r[6]) or curMin
+  local qtyDiff = (qMin ~= nil) and (qMin ~= curMin or qMax ~= curMax)
+  local outDiff = (outItem ~= nil and outItem > 0 and (tonumber(r[5]) or 0) > 0 and outItem ~= tonumber(r[5]))
+  if not (reagDiff or qtyDiff or outDiff) then return false end
+
+  local patch = {
+    reagents = (#liveReag >= 2) and liveReag or r[7],
+    qMin = qMin or curMin,
+    qMax = qMax or curMax,
+    outItem = (outItem and outItem > 0) and outItem or r[5],
+    b = ns.ClientBuild(),
+    t = time(),
+  }
+  if ComradeCraftDB then
+    ComradeCraftDB.foreverRecipePatches = ComradeCraftDB.foreverRecipePatches or {}
+    ComradeCraftDB.foreverRecipePatches[id] = patch
+  end
+  local changedOut = ApplyPatchToView(id, r, patch)
+  if changedOut and ns.InvalidateProducers then ns.InvalidateProducers() end
+  return true, patch
+end
+ns.VerifyRecipeSchematic = VerifyRecipeSchematic
 
 local function LoadRecipeBounds()
   if not (ComradeCraftDB and ns.Recipes) then return end
   local bounds = ComradeCraftDB.recipeBounds or {}
+  local patches = ComradeCraftDB.foreverRecipePatches or {}
   for id, view in pairs(calibrated) do
-    if ns.Recipes[id] ~= view or not (bounds[id] and ns.BoundIsCurrent(bounds[id])) then
+    local hasB = bounds[id] and ns.BoundIsCurrent(bounds[id])
+    local hasP = patches[id] and ns.BoundIsCurrent(patches[id])
+    if ns.Recipes[id] ~= view or not (hasB or hasP) then
       if ns.Recipes[id] == view then ns.Recipes[id] = view.baseRecipe end
       calibrated[id] = nil
     end
@@ -281,6 +409,7 @@ local function LoadRecipeBounds()
       SetLiveBounds(id, r, y and y > 0 and y or base[2], g and g > 0 and g or base[3])
     end
   end
+  ApplyForeverRecipePatches()
 end
 ns.ApplyRecipeBounds = LoadRecipeBounds
 
@@ -339,8 +468,12 @@ local function ScanKnownRecipes()
     for _, id in ipairs(T.GetAllRecipeIDs() or {}) do
       local info = T.GetRecipeInfo(id)
       if info and info.learned then
-        local r = ns.Recipes[id] or DiscoverRecipe(id, info, openLine, openRank)
+        local existing = ns.Recipes[id]
+        local r = existing or DiscoverRecipe(id, info, openLine, openRank)
         if r then
+          -- Always verify live C_TradeSkillUI.GetRecipeSchematic reagents & quantityMin/Max even when ns.Recipes[id] exists!
+          if existing then VerifyRecipeSchematic(id, r) end
+          r = ns.Recipes[id] or r
           -- Active Forever calibration: update yellow/grey thresholds from live client difficulty.
           if openRank then ObserveRecipeBound(id, r, info.relativeDifficulty, openRank) end
           found[r[1]] = found[r[1]] or {}
@@ -555,6 +688,18 @@ local function RecordAHPrice(item, unitPrice, exact, n)
   end
 end
 
+local detectPriceTimer = nil
+local function ScheduleDetectPriceSource(recordedAny)
+  if not (C_Timer and C_Timer.NewTimer) then
+    return ns.DetectPriceSource(recordedAny)
+  end
+  if detectPriceTimer and detectPriceTimer.Cancel then detectPriceTimer:Cancel() end
+  detectPriceTimer = C_Timer.NewTimer(0.35, function()
+    detectPriceTimer = nil
+    ns.DetectPriceSource(recordedAny)
+  end)
+end
+
 local function ScanAHBrowse(added)
   if not (C_AuctionHouse and C_AuctionHouse.GetBrowseResults) then return end
   local res
@@ -590,7 +735,13 @@ local function ScanAHBrowse(added)
       MarkAHMissing(present)
     end
   end
-  if recordedAny or not ns.PriceSource then ns.DetectPriceSource(recordedAny) end
+  if recordedAny or not ns.PriceSource then
+    if type(added) == "table" then
+      ScheduleDetectPriceSource(recordedAny)
+    else
+      ns.DetectPriceSource(recordedAny)
+    end
+  end
 end
 
 -- Commodity search: results come sorted by unit price; capture lowest buyout, top-5 depth levels,
@@ -1056,6 +1207,8 @@ local function ScanBagsOnly()
   local relevant = HasCraftRelevantDiff(c.bags, bags, c.bound, bound, c)
   c.bags, c.bound = bags, bound
   c.updated = time()
+  local promoted = (ns.Reserve and ns.Reserve.PromotePending) and ns.Reserve.PromotePending() or 0
+  if promoted > 0 then relevant = true end
   if not relevant then
     if ns.Merchant and ns.Merchant.UpdatePanel then ns.Merchant.UpdatePanel() end
     return
@@ -1120,7 +1273,18 @@ end
 ns.On("PLAYER_ENTERING_WORLD", function() LoadCustomRecipes() ns.ScanAll() ns.ScanReputations() end)
 ns.On("UPDATE_FACTION", function() ns.ScanReputations() end)
 ns.On("SKILL_LINES_CHANGED", ScanProfessionsOnly)
-ns.On("BAG_UPDATE_DELAYED", ScanBagsOnly)
+local bagScanTimer = nil
+local function ScheduleScanBagsOnly()
+  if not (C_Timer and C_Timer.NewTimer) then return ScanBagsOnly() end
+  local mailOpen = MailFrame and MailFrame.IsShown and MailFrame:IsShown() and true or false
+  local delay = mailOpen and 0.65 or 0.15
+  if bagScanTimer and bagScanTimer.Cancel then bagScanTimer:Cancel() end
+  bagScanTimer = C_Timer.NewTimer(delay, function()
+    bagScanTimer = nil
+    ScanBagsOnly()
+  end)
+end
+ns.On("BAG_UPDATE_DELAYED", ScheduleScanBagsOnly)
 ns.On("CHAT_MSG_SKILL", ScanProfessionsOnly) -- "Your skill in X has increased to N"
 for _, e in ipairs({ "CHARACTER_POINTS_CHANGED", "PLAYER_TALENT_UPDATE", "ACTIVE_TALENT_GROUP_CHANGED",
   "PLAYER_SPECIALIZATION_CHANGED" }) do
@@ -1147,6 +1311,11 @@ ns.On("MAIL_INBOX_UPDATE", function()
 end)
 ns.On("MAIL_CLOSED", function()
   if mailScanTimer and mailScanTimer.Cancel then mailScanTimer:Cancel(); mailScanTimer = nil end
+  if bagScanTimer and bagScanTimer.Cancel then
+    bagScanTimer:Cancel()
+    bagScanTimer = nil
+    ScanBagsOnly()
+  end
 end)
 ns.On("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", ScanAHBrowse)
 ns.On("AUCTION_ITEM_LIST_UPDATE", ScanAHClassic)

@@ -14,8 +14,10 @@ local MAX_SKILL = 450 -- highest valid yellow/grey skill bound
 local PEER_COOLDOWN = 300 -- seconds between P2P ForeverDB syncs to the same peer
 local PARTY_COOLDOWN = 300 -- 5m cooldown between PARTY/INSTANCE_CHAT quorum gossip broadcasts
 local MAX_STORES, STORE_TTL = 200, 60 * 86400 -- peer stores kept (least recently seen dropped first)
-local QUORUM = 2          -- distinct senders that must agree before a peer recipe or bound is used
+local QUORUM = 2          -- distinct senders that must agree before a peer recipe, bound, or vendor is used
 local PRICE_QUORUM = 3    -- distinct senders required for trimmed-median P2P price/velocity sketch
+local MIN_SENDER_LEVEL = 15 -- minimum character level to vote in ForeverDB (blocks L1 alt Sybils)
+local OUTLIER_SIGMA = 4.0 -- Beta-Binomial 4-sigma outlier isolation threshold
 local SKETCH_LOCAL_TTL = 6 * 3600  -- only export local AH scans fresher than 6h
 local SKETCH_PEER_TTL = 24 * 3600  -- peer sketch consensus expires after 24h
 local PEER_KILLS = 100    -- most kills one peer adds to a drop rate
@@ -34,10 +36,76 @@ local function DB()
   ComradeCraftDB.foreverDrops = ComradeCraftDB.foreverDrops or {}
   ComradeCraftDB.foreverVendors = ComradeCraftDB.foreverVendors or {}
   ComradeCraftDB.foreverPeers = ComradeCraftDB.foreverPeers or {}
+  ComradeCraftDB.foreverHints = ComradeCraftDB.foreverHints or { cr = {}, bounds = {} }
   ComradeCraftDB.foreverPriceSketch = ComradeCraftDB.foreverPriceSketch or {}
   ComradeCraftDB.recipeBounds = ComradeCraftDB.recipeBounds or {}
   ComradeCraftDB.customRecipes = ComradeCraftDB.customRecipes or {}
   return ComradeCraftDB
+end
+
+-- Resolves sender character level from Guild roster, Party/Raid unit, or stored peer meta.
+-- Returns nil if no level source is available (e.g. headless unit test without guild roster).
+function FDB.ResolveSenderLevel(peerID, sender, msg)
+  if sender and IsInGuild and IsInGuild() and GetNumGuildMembers and GetGuildRosterInfo then
+    for i = 1, (GetNumGuildMembers() or 0) do
+      local gname, _, _, glevel = GetGuildRosterInfo(i)
+      if gname and ((ns.IsSameChar and ns.IsSameChar(sender, gname)) or gname == sender) then
+        local lv = tonumber(glevel)
+        if lv and lv > 0 then return math.floor(lv) end
+      end
+    end
+  end
+  if sender and IsInGroup and IsInGroup() and GetNumGroupMembers and UnitLevel then
+    local n = GetNumGroupMembers() or 0
+    local prefix = (IsInRaid and IsInRaid()) and "raid" or "party"
+    for i = 1, math.min(n, 40) do
+      local u = prefix .. i
+      local uname = (ns.UnitFullName and ns.UnitFullName(u)) or (UnitName and UnitName(u))
+      if uname and ((ns.IsSameChar and ns.IsSameChar(sender, uname)) or uname == sender) then
+        local lv = tonumber(UnitLevel(u))
+        if lv and lv > 0 then return math.floor(lv) end
+      end
+    end
+  end
+  local peers = ComradeCraftDB and ComradeCraftDB.peers
+  local peer = peerID and type(peers) == "table" and peers[peerID] or nil
+  if type(peer) == "table" then
+    if type(peer.chars) == "table" and sender then
+      for k, s in pairs(peer.chars) do
+        if type(s) == "table" and tonumber(s.lv) and ((ns.IsSameChar and ns.IsSameChar(sender, k)) or k == sender) then
+          return math.floor(tonumber(s.lv))
+        end
+      end
+    end
+    if tonumber(peer.level) then return math.floor(tonumber(peer.level)) end
+  end
+  if sender and ComradeCraftDB and type(ComradeCraftDB.remote) == "table" then
+    for k, rec in pairs(ComradeCraftDB.remote) do
+      if type(rec) == "table" and tonumber(rec.level) and ((ns.IsSameChar and ns.IsSameChar(sender, k)) or k == sender) then
+        return math.floor(tonumber(rec.level))
+      end
+    end
+  end
+  if type(msg) == "table" and tonumber(msg.lv) then
+    return math.floor(tonumber(msg.lv))
+  end
+  return nil
+end
+
+-- Beta-Binomial 4-sigma outlier detector (329 C7): isolates poisoned drop-rate contributors.
+function FDB.IsBetaBinomialOutlier(d, k, refP, refN)
+  if not (type(d) == "number" and type(k) == "number" and k > 0 and type(refP) == "number") then return false end
+  local p0 = math.max(0.005, math.min(0.995, refP))
+  local pObs = d / k
+  local nEff = math.max(10, tonumber(refN) or 100)
+  local rho = 0.02
+  local sigma = math.sqrt(p0 * (1 - p0) * ((1 / k) + (1 / nEff) + rho))
+  return math.abs(pObs - p0) > (OUTLIER_SIGMA * sigma)
+end
+
+function FDB.Hints()
+  local db = DB()
+  return db.foreverHints
 end
 
 local function PlayerPos()
@@ -238,42 +306,99 @@ end
 
 -- Merged peer + local Forever drop rate for `itemID`. Each tally starts at its first drop, so that
 -- kill is dropped per contributor: sum(d-1)/sum(k-1), needing >= 10 such kills and >= 1 drop.
--- A peer weighs at most PEER_KILLS kills (its drops scaled to match).
+-- A peer weighs at most PEER_KILLS kills; with >= 3 contributors, Beta-Binomial 4-sigma outliers are isolated.
 function FDB.DropRate(itemID)
   if not (ComradeCraftDB and itemID and itemID > 0) then return nil end
-  local drops, kills, seen = 0, 0, 0 -- seen: unscaled drops, so a rare drop is not scaled away
-  local function Add(e, cap)
+  local contribs = {}
+  local function Collect(e, cap, isLocal)
     if e and (e.d or 0) >= 1 and (e.k or 0) >= 2 then
       local k = math.min(e.k - 1, cap or math.huge)
-      drops, kills, seen = drops + (e.d - 1) * k / (e.k - 1), kills + k, seen + e.d - 1
+      local d = (e.d - 1) * k / (e.k - 1)
+      contribs[#contribs + 1] = { d = d, k = k, seen = e.d - 1, p = d / k, isLocal = isLocal == true }
     end
   end
-  Add(ComradeCraftDB.foreverDrops and ComradeCraftDB.foreverDrops[itemID])
-  for _, p in pairs(ComradeCraftDB.foreverPeers or {}) do Add(p.drops and p.drops[itemID], PEER_KILLS) end
+  Collect(ComradeCraftDB.foreverDrops and ComradeCraftDB.foreverDrops[itemID], nil, true)
+  for _, p in pairs(ComradeCraftDB.foreverPeers or {}) do
+    if type(p) == "table" and (p.level == nil or p.level >= MIN_SENDER_LEVEL) then
+      Collect(p.drops and p.drops[itemID], PEER_KILLS, false)
+    end
+  end
+  local drops, kills, seen = 0, 0, 0
+  local nC = #contribs
+  for i = 1, nC do
+    local c = contribs[i]
+    local isolated = false
+    if not c.isLocal and nC >= 3 then
+      local otherP, otherK = {}, 0
+      for j = 1, nC do
+        if j ~= i then
+          otherP[#otherP + 1] = contribs[j].p
+          otherK = otherK + contribs[j].k
+        end
+      end
+      table.sort(otherP)
+      local mid = math.floor((#otherP + 1) / 2)
+      local medP = (#otherP % 2 == 1) and otherP[mid] or ((otherP[mid] + otherP[mid + 1]) / 2)
+      if FDB.IsBetaBinomialOutlier(c.d, c.k, medP, otherK) then isolated = true end
+    end
+    if not isolated then
+      drops, kills, seen = drops + c.d, kills + c.k, seen + c.seen
+    end
+  end
   if kills >= 10 and seen >= 1 then
     return math.min(100, (drops / kills) * 100), kills
   end
 end
 
--- Merged verified Forever vendor location for `itemID` (local first, else peer-observed).
+local function VendorSig(v)
+  return tostring(v.npc or 0) .. ":" .. tostring(v.map or 0)
+end
+
+-- Merged verified Forever vendor location for `itemID`: local first, else QUORUM (>= 2 distinct peers).
 function FDB.Vendor(itemID)
   if not (ComradeCraftDB and itemID and itemID > 0) then return nil end
   local mine = ComradeCraftDB.foreverVendors and ComradeCraftDB.foreverVendors[itemID]
   if mine and mine.map then return mine end
-  for _, p in pairs(ComradeCraftDB.foreverPeers or {}) do
-    local pv = p.vendors and p.vendors[itemID]
-    if pv and pv.map then return pv end
+  local votes, seenSender = {}, {}
+  for pid, p in pairs(ComradeCraftDB.foreverPeers or {}) do
+    if type(p) == "table" and (p.level == nil or p.level >= MIN_SENDER_LEVEL) then
+      local pv = p.vendors and p.vendors[itemID]
+      if pv and pv.map then
+        local senderKey = p.from or pid
+        if not seenSender[senderKey] then
+          seenSender[senderKey] = true
+          local sig = VendorSig(pv)
+          local e = votes[sig] or { n = 0, v = pv }
+          e.n = e.n + 1
+          votes[sig] = e
+        end
+      end
+    end
   end
+  local best, bestN, bestSig = nil, 0, nil
+  for sig, e in pairs(votes) do
+    if e.n >= QUORUM and (e.n > bestN or (e.n == bestN and sig < (bestSig or ""))) then
+      best, bestN, bestSig = e.v, e.n, sig
+    end
+  end
+  return best
 end
 
--- All verified Forever vendors merged (itemID -> { npc, name, map, x, y, cost }).
+-- All verified Forever vendors merged (local + QUORUM >= 2 peer vendors).
 function FDB.AllVendors()
   local out = {}
   if not ComradeCraftDB then return out end
+  local itemIds = {}
   for _, p in pairs(ComradeCraftDB.foreverPeers or {}) do
-    for itemID, pv in pairs(p.vendors or {}) do
-      if pv and pv.map and not out[itemID] then out[itemID] = pv end
+    if type(p) == "table" and (p.level == nil or p.level >= MIN_SENDER_LEVEL) then
+      for itemID, pv in pairs(p.vendors or {}) do
+        if pv and pv.map then itemIds[itemID] = true end
+      end
     end
+  end
+  for itemID in pairs(itemIds) do
+    local v = FDB.Vendor(itemID)
+    if v then out[itemID] = v end
   end
   for itemID, mv in pairs(ComradeCraftDB.foreverVendors or {}) do
     if mv and mv.map then out[itemID] = mv end
@@ -568,12 +693,21 @@ function FDB.ApplyConsensus()
     if type(x) == "number" and x > (e.x or 0) then e.x = x end
     t[spell][v] = e
   end
+  local hintsCr, hintsBounds = {}, {}
   for _, p in pairs(db.foreverPeers) do
-    if type(p) == "table" and p.from then -- stores from before sender tracking do not vote
+    if type(p) == "table" and p.from and (p.level == nil or p.level >= MIN_SENDER_LEVEL) then
+      -- ONLY direct 1-hop `p.cr` and `p.bounds` cast independent quorum votes!
+      -- 2-hop `p.qcrHints` and `p.qbHints` are strictly unvoted hints (0 votes).
       for spell, row in pairs(type(p.cr) == "table" and p.cr or {}) do Vote(crVotes, spell, RecipeSig(row), row) end
       for spell, b in pairs(type(p.bounds) == "table" and p.bounds or {}) do
         if Pos(b.y) then Vote(yVotes, spell, b.y, b.b) end
         if Pos(b.g) then Vote(gVotes, spell, b.g, b.b) end
+      end
+      for spell, row in pairs(type(p.qcrHints) == "table" and p.qcrHints or {}) do
+        if not hintsCr[spell] then hintsCr[spell] = row end
+      end
+      for spell, b in pairs(type(p.qbHints) == "table" and p.qbHints or {}) do
+        if not hintsBounds[spell] then hintsBounds[spell] = b end
       end
       if type(p.ps) == "table" and not seenSenders[p.from] and (now - (p.seen or 0)) <= SKETCH_PEER_TTL then
         seenSenders[p.from] = true
@@ -591,6 +725,7 @@ function FDB.ApplyConsensus()
       end
     end
   end
+  db.foreverHints = { cr = hintsCr, bounds = hintsBounds }
   -- Custom recipes: drop peer rows that lost agreement, add the agreed ones.
   for spell, row in pairs(db.customRecipes) do
     if type(row) == "table" and row.peer and not row.legacy and Winner(crVotes[spell]) ~= RecipeSig(row) then
@@ -665,21 +800,29 @@ end
 
 -- Strict validation of an incoming P2P ForeverDB packet into the sender's store (one per sender
 -- name: a new account id from the same character replaces the old store).
-function FDB.OnRemote(peerID, msg, sender)
+-- Blocks L1..<15 alt Sybils (`MIN_SENDER_LEVEL = 15`) and strips 2-hop `msg.qcr`/`msg.qb` from voting.
+function FDB.OnRemote(peerID, msg, sender, senderLevel, dist)
   if not (ComradeCraftDB and peerID and type(msg) == "table" and ns.Sync) then return false end
+  local lvl = tonumber(senderLevel) or FDB.ResolveSenderLevel(peerID, sender, msg)
+  if lvl ~= nil and lvl < MIN_SENDER_LEVEL then
+    return false
+  end
   local Num, Str = ns.Sync.Num, ns.Sync.Str
   local db = DB()
   for id, p in pairs(db.foreverPeers) do
     if sender and id ~= peerID and type(p) == "table" and p.from == sender then db.foreverPeers[id] = nil end
   end
-  local store = { bounds = {}, drops = {}, vendors = {}, de = {}, cr = {}, ps = {}, seen = time(), from = sender }
+  local store = {
+    bounds = {}, qbHints = {}, drops = {}, vendors = {}, de = {}, cr = {}, qcrHints = {}, ps = {},
+    seen = time(), from = sender, level = lvl, dist = dist,
+  }
   local added = 0
-  -- 0. Custom WoW Forever recipes (own `cr` + 2-hop quorum-witnessed `qcr`; used once QUORUM senders agree).
-  local ncr = 0
-  local function ParseCustomMap(tbl)
+  -- 0. Custom WoW Forever recipes: ONLY direct 1-hop `msg.cr` votes; 2-hop `msg.qcr` stored strictly as unvoted hint!
+  local function ParseCustomMap(tbl, dst)
+    local cnt = 0
     for spell, x in pairs(type(tbl) == "table" and tbl or {}) do
       spell = Num(spell, 1, 2 ^ 24)
-      if spell and not store.cr[spell] and type(x) == "table" and ncr < MAX_CUSTOM then
+      if spell and not dst[spell] and type(x) == "table" and cnt < MAX_CUSTOM then
         local line = Num(x[1], 1, 2 ^ 24)
         local yv = Num(x[2], 1, MAX_SKILL)
         local gv = Num(x[3], yv or 1, MAX_SKILL)
@@ -696,34 +839,35 @@ function FDB.OnRemote(peerID, msg, sender)
             reag[#reag + 1] = rq
           end
           if okR and #reag >= 2 then
-            store.cr[spell] = { line, yv, gv, gain, outItem, yield, reag }
-            ncr = ncr + 1
+            dst[spell] = { line, yv, gv, gain, outItem, yield, reag }
+            cnt = cnt + 1
             added = added + 1
           end
         end
       end
     end
   end
-  ParseCustomMap(msg.cr)
-  ParseCustomMap(msg.qcr)
-  -- 1. Verified Forever skill bounds (own `b` + 2-hop quorum-witnessed `qb`; used once QUORUM senders agree).
-  local nb = 0
-  local function ParseBoundsMap(tbl)
+  ParseCustomMap(msg.cr, store.cr)
+  ParseCustomMap(msg.qcr, store.qcrHints)
+  -- 1. Verified Forever skill bounds: ONLY direct 1-hop `msg.b` votes; 2-hop `msg.qb` stored strictly as unvoted hint!
+  local function ParseBoundsMap(tbl, dst, allowHintSpell)
+    local cnt = 0
     for spell, x in pairs(type(tbl) == "table" and tbl or {}) do
       spell = Num(spell, 1, 2 ^ 24)
-      if spell and not store.bounds[spell] and ((ns.Recipes and ns.Recipes[spell]) or store.cr[spell]) and type(x) == "table" and nb < MAX_BOUNDS then
+      local knownSpell = spell and ((ns.Recipes and ns.Recipes[spell]) or store.cr[spell] or (allowHintSpell and store.qcrHints[spell]))
+      if spell and not dst[spell] and knownSpell and type(x) == "table" and cnt < MAX_BOUNDS then
         local yv, gv = Num(x[1], 0, MAX_SKILL), Num(x[2], 0, MAX_SKILL) -- 0 = half not observed
         local bv = Num(x[3], 1, MaxBuild()) -- a far-future build would never go stale
         if bv and yv and gv and (yv > 0 or gv > 0) and not (gv > 0 and yv > gv) then
-          store.bounds[spell] = { y = yv > 0 and yv or nil, g = gv > 0 and gv or nil, b = bv }
-          nb = nb + 1
+          dst[spell] = { y = yv > 0 and yv or nil, g = gv > 0 and gv or nil, b = bv }
+          cnt = cnt + 1
           added = added + 1
         end
       end
     end
   end
-  ParseBoundsMap(msg.b)
-  ParseBoundsMap(msg.qb)
+  ParseBoundsMap(msg.b, store.bounds, false)
+  ParseBoundsMap(msg.qb, store.qbHints, true)
   -- 2. Observed Forever mob/rare drops.
   local nd = 0
   for itemID, x in pairs(type(msg.d) == "table" and msg.d or {}) do

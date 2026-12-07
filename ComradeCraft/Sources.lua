@@ -190,25 +190,51 @@ function ns.StationPlaceText(place)
   return ("%s %d, %d"):format(info and info.name or "?", place.x, place.y)
 end
 
--- Waypoint to the nearest known station (TomTom), or the place in chat.
+-- Unified navigation helper: prefers ComradeRoadmap's 3D Arrow + road pathing when active,
+-- falling back cleanly to TomTom when Roadmap is absent.
+function ns.HasWaypointNav()
+  local rm = _G.ComradeRoadmapAPI
+  if type(rm) == "table" and type(rm.SetExternalWaypoint) == "function" then
+    if type(rm.HasNavigation) ~= "function" or rm.HasNavigation() then return true end
+  end
+  return (TomTom and TomTom.AddWaypoint) and true or false
+end
+
+function ns.SetWaypoint(uiMap, x, y, title)
+  if not (uiMap and type(x) == "number" and type(y) == "number") then return false, nil end
+  local rm = _G.ComradeRoadmapAPI
+  if type(rm) == "table" and type(rm.SetExternalWaypoint) == "function" then
+    local ok, set = pcall(rm.SetExternalWaypoint, uiMap, x, y, title, { source = "ComradeCraft" })
+    if ok and set then return true, "roadmap" end
+  end
+  if TomTom and TomTom.AddWaypoint then
+    local ok = pcall(TomTom.AddWaypoint, TomTom, uiMap, x / 100, y / 100,
+      { title = title, persistent = false, from = "ComradeCraft" })
+    if ok then return true, "tomtom" end
+  end
+  return false, nil
+end
+
+-- Waypoint to the nearest known station (ComradeRoadmap arrow+path or TomTom), or the place in chat.
 function ns.WaypointStation(focus)
   local place = ns.NearestStation(focus)
   local name = ns.StationName(focus)
   if not (place and place.uiMap and type(place.x) == "number" and type(place.y) == "number") then
     if focus == 4 and ns.CampfireName then
       ns.Print(("%s: %s"):format(name, ns.CampfireName()))
+    elseif ns.StationDeployItem and ns.StationDeployItem(focus) then
+      ns.Print(L["%s is a single-use deployable station (no fixed map spot)."]:format(name))
     else
       ns.Print(L["No known location for %s."]:format(name))
     end
     return false
   end
   local where = ns.StationPlaceText(place)
-  if not (TomTom and TomTom.AddWaypoint) then
+  if not ns.HasWaypointNav() then
     ns.Print(L["%s: %s. Install TomTom for a waypoint."]:format(name, where))
     return false
   end
-  local ok = pcall(TomTom.AddWaypoint, TomTom, place.uiMap, place.x / 100, place.y / 100,
-    { title = name, persistent = false, from = "ComradeCraft" })
+  local ok = ns.SetWaypoint(place.uiMap, place.x, place.y, name)
   if ok then ns.Print(L["Waypoint: %s"]:format(name .. " (" .. where .. ")")) end
   return ok
 end
@@ -404,7 +430,7 @@ function ns.AddSourceLines(tooltip, spell)
   end
   if not NpcDB() then
     tooltip:AddLine(L["Install Questie for locations; TomTom for waypoints."], 0.6, 0.6, 0.6, true)
-  elseif TomTom then
+  elseif ns.HasWaypointNav() then
     tooltip:AddLine(L["Click: waypoint to the nearest one."], 0.5, 0.8, 1)
   end
 end
@@ -434,13 +460,12 @@ function ns.WaypointRecipe(spell)
     end
     return false
   end
-  if not (TomTom and TomTom.AddWaypoint) then
+  if not ns.HasWaypointNav() then
     ns.Print(L["%s: %s. Install TomTom for a waypoint."]:format(ns.SpellName(spell), PlaceText(pick)))
     return false
   end
-  local ok = pcall(TomTom.AddWaypoint, TomTom, pick.place.uiMap, pick.place.x / 100, pick.place.y / 100,
-    { title = ("%s: %s"):format(ns.SpellName(spell), pick.name or ""), persistent = false, from = "ComradeCraft" })
-  ns.Log(("waypoint: spell %d npc %d map %s -> %s"):format(spell, pick.id, tostring(pick.place.uiMap), ok and "ok" or "error"))
+  local ok, via = ns.SetWaypoint(pick.place.uiMap, pick.place.x, pick.place.y, ("%s: %s"):format(ns.SpellName(spell), pick.name or ""))
+  ns.Log(("waypoint: spell %d npc %d map %s via %s -> %s"):format(spell, pick.id, tostring(pick.place.uiMap), tostring(via or "none"), ok and "ok" or "error"))
   if ok then ns.Print(L["Waypoint: %s"]:format(PlaceText(pick))) end
   return ok
 end
@@ -544,12 +569,11 @@ function ns.WaypointNpc(npcId, label, fallbackZone, fallbackPlace)
     return false
   end
   local where = PlaceText({ id = npcId, name = label, place = place })
-  if not (TomTom and TomTom.AddWaypoint) then
+  if not ns.HasWaypointNav() then
     ns.Print(L["%s: %s. Install TomTom for a waypoint."]:format(label or "?", where))
     return false
   end
-  local ok = pcall(TomTom.AddWaypoint, TomTom, place.uiMap, place.x / 100, place.y / 100,
-    { title = label or where, persistent = false, from = "ComradeCraft" })
+  local ok = ns.SetWaypoint(place.uiMap, place.x, place.y, label or where)
   if ok then ns.Print(L["Waypoint: %s"]:format(where)) end
   return ok
 end
@@ -561,13 +585,12 @@ function ns.WaypointQuest(q)
     return false
   end
   local where = PlaceText({ id = q.npc, name = q.npcName, place = q.place })
-  if not (TomTom and TomTom.AddWaypoint) then
+  if not ns.HasWaypointNav() then
     ns.Print(L["%s: %s. Install TomTom for a waypoint."]:format(q.name, where))
     return false
   end
-  local ok = pcall(TomTom.AddWaypoint, TomTom, q.place.uiMap, q.place.x / 100, q.place.y / 100,
-    { title = ("%s: %s"):format(q.name, q.npcName or ""), persistent = false, from = "ComradeCraft" })
-  ns.Log(("waypoint: quest %d npc %s -> %s"):format(q.id, tostring(q.npc), ok and "ok" or "error"))
+  local ok, via = ns.SetWaypoint(q.place.uiMap, q.place.x, q.place.y, ("%s: %s"):format(q.name, q.npcName or ""))
+  ns.Log(("waypoint: quest %d npc %s via %s -> %s"):format(q.id, tostring(q.npc), tostring(via or "none"), ok and "ok" or "error"))
   if ok then ns.Print(L["Waypoint: %s"]:format(where)) end
   return ok
 end

@@ -66,8 +66,82 @@ function Reserve.Clear(itemID)
   return true
 end
 
+local PENDING_RESERVE_TTL = 86400 -- 24h window for AH mail transit -> inbox pickup promotion
+
+-- Queues an AH purchase reservation for `toKey` (self, alt, or friend) while the item is in AH mail transit.
+-- Tracks `baseOwned` so pre-existing flip stacks in bags are never stolen; promotes 1-for-1 into `c.reserved`
+-- the instant the purchased units land in bags from the inbox!
+function Reserve.QueueBuyReserve(itemID, toKey, qty)
+  local c = CharData()
+  itemID = tonumber(itemID)
+  if not (c and itemID and itemID > 0 and type(toKey) == "string" and toKey ~= "") then return false end
+  if ns.IsBoP and ns.IsBoP(itemID) then return false end
+  qty = math.max(1, math.floor(tonumber(qty) or 1))
+  local now = time()
+  local curOwned = OwnedTotal(c, itemID)
+  c.pendingReserves = c.pendingReserves or {}
+  local cur = c.pendingReserves[itemID]
+  if type(cur) == "table" and (cur.to == toKey or (ns.IsSameChar and ns.IsSameChar(cur.to, toKey)))
+    and (now - (cur.t or 0)) <= PENDING_RESERVE_TTL then
+    cur.qty = (cur.qty or 0) + qty
+    cur.t = now
+    if cur.baseOwned == nil then cur.baseOwned = curOwned end
+  else
+    c.pendingReserves[itemID] = { to = toKey, qty = qty, baseOwned = curOwned, t = now, source = "AH_BUY" }
+  end
+  c.updated = now
+  return true
+end
+
+-- Promotes any `c.pendingReserves` items that just landed in bags (e.g. inbox Open All pickup!)
+-- into active `c.reserved` locks for their intended recipient (including self).
+function Reserve.PromotePending()
+  local c = CharData()
+  if not (c and type(c.pendingReserves) == "table") then return 0 end
+  local now = time()
+  local promoted = 0
+  for itemID, pr in pairs(c.pendingReserves) do
+    if type(pr) ~= "table" or (now - (pr.t or 0)) > PENDING_RESERVE_TTL or (pr.qty or 0) <= 0 then
+      c.pendingReserves[itemID] = nil
+    else
+      local total = OwnedTotal(c, itemID)
+      local existing = c.reserved and c.reserved[itemID]
+      local sameRecip = type(existing) == "table"
+        and (existing.to == pr.to or (ns.IsSameChar and ns.IsSameChar(existing.to, pr.to)))
+      local existingQty = sameRecip and (existing.qty or 0) or 0
+      local gained = 0
+      if pr.baseOwned ~= nil then
+        if total < pr.baseOwned then pr.baseOwned = total end
+        gained = math.max(0, total - pr.baseOwned)
+      else
+        gained = math.max(0, total - existingQty)
+      end
+      if gained > 0 then
+        local take = math.min(gained, pr.qty)
+        c.reserved = c.reserved or {}
+        c.reserved[itemID] = { to = pr.to, qty = existingQty + take, t = now }
+        if pr.baseOwned ~= nil then pr.baseOwned = pr.baseOwned + take end
+        pr.qty = pr.qty - take
+        if pr.qty <= 0 then c.pendingReserves[itemID] = nil end
+        promoted = promoted + 1
+      end
+    end
+  end
+  if not next(c.pendingReserves) then c.pendingReserves = nil end
+  if promoted > 0 then
+    c.updated = now
+    if ns.ClearGiveCache then ns.ClearGiveCache() end
+    if ns.Sync then ns.Sync.MarkDirty() end
+    if ns.Bags and ns.Bags.Refresh then ns.Bags.Refresh() end
+    if ns.Mail and ns.Mail.UpdatePanel then ns.Mail.UpdatePanel() end
+    if ns.RefreshWindow then ns.RefreshWindow() end
+  end
+  return promoted
+end
+
 -- Auto-clears reservations once the item has left your bags and bank (e.g. after mailing/trading).
 function Reserve.Prune()
+  Reserve.PromotePending()
   local c = CharData()
   if not (c and c.reserved) then return end
   local changed = false
@@ -108,18 +182,48 @@ function Reserve.ForTarget(toKey)
   return out
 end
 
--- All characters in the group who currently reserved `itemID` for `targetKey`:
+-- All OTHER characters in the group who currently reserved `itemID` for `targetKey`:
 -- { { from = key, class = cls, qty = n }, ... }.
 function Reserve.IncomingFor(targetKey, itemID)
   local out = {}
   if not (targetKey and itemID) then return out end
   for key, c in pairs(ns.AllChars()) do
-    local r = c.reserved and c.reserved[itemID]
-    if r and (r.to == targetKey or (ns.IsSameChar and ns.IsSameChar(r.to, targetKey))) and (r.qty or 0) > 0 then
-      out[#out + 1] = { from = key, class = c.class, qty = r.qty }
+    if key ~= targetKey and not (ns.IsSameChar and ns.IsSameChar(key, targetKey)) then
+      local r = c.reserved and c.reserved[itemID]
+      if r and (r.to == targetKey or (ns.IsSameChar and ns.IsSameChar(r.to, targetKey))) and (r.qty or 0) > 0 then
+        out[#out + 1] = { from = key, class = c.class, qty = r.qty }
+      end
     end
   end
   table.sort(out, function(a, b) return a.qty > b.qty or (a.qty == b.qty and a.from < b.from) end)
+  return out
+end
+
+-- All items already reserved (in bags/bank of OTHER characters) OR pending AH mail pickup (including self) for `targetKey`.
+-- Returns map `{ [itemID] = totalQty }` for shopping-list credit without double-counting self bags.
+function Reserve.IncomingCreditMap(targetKey)
+  local out = {}
+  if not targetKey then return out end
+  local now = time()
+  for key, c in pairs(ns.AllChars()) do
+    local isSameHolder = (key == targetKey) or (ns.IsSameChar and ns.IsSameChar(key, targetKey))
+    if not isSameHolder and type(c.reserved) == "table" then
+      for itemID, r in pairs(c.reserved) do
+        if type(r) == "table" and (r.qty or 0) > 0
+          and (r.to == targetKey or (ns.IsSameChar and ns.IsSameChar(r.to, targetKey))) then
+          out[itemID] = (out[itemID] or 0) + r.qty
+        end
+      end
+    end
+    if type(c.pendingReserves) == "table" then
+      for itemID, pr in pairs(c.pendingReserves) do
+        if type(pr) == "table" and (pr.qty or 0) > 0 and (now - (pr.t or 0)) <= PENDING_RESERVE_TTL
+          and (pr.to == targetKey or (ns.IsSameChar and ns.IsSameChar(pr.to, targetKey))) then
+          out[itemID] = (out[itemID] or 0) + pr.qty
+        end
+      end
+    end
+  end
   return out
 end
 
@@ -379,4 +483,11 @@ ns.commands.unreserve = function(rest)
     return
   end
   Reserve.Clear(id)
+end
+
+if type(_G) == "table" then
+  _G.ComradeCraftAPI = _G.ComradeCraftAPI or {}
+  _G.ComradeCraftAPI.QueueBuyReserve = Reserve.QueueBuyReserve
+  _G.ComradeCraftAPI.PromotePendingReserves = Reserve.PromotePending
+  _G.ComradeCraftAPI.IncomingCreditMap = Reserve.IncomingCreditMap
 end

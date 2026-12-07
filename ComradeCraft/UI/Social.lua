@@ -668,3 +668,103 @@ function U.RenderDirectory(filter)
   return -y
 end
 
+function U.RenderPlanners(filter)
+  local y = 0
+  local flt = tostring(filter or ""):lower()
+  local function Match(s)
+    return flt == "" or tostring(s or ""):lower():find(flt, 1, true) ~= nil
+  end
+  local function SectionHeader(titleTxt)
+    local _, h = Label(0, y, "|cffffd100" .. titleTxt .. "|r", "GameFontNormal")
+    y = y - h - 4
+  end
+
+  SectionHeader("1. Craftable Now Hub (/comrade hub)")
+  local hubRows = (ns.CraftableNowHub and ns.CraftableNowHub.ScanCraftableNow and ns.CraftableNowHub.ScanCraftableNow({})) or {}
+  local shownHub = 0
+  for i = 1, #hubRows do
+    local r = hubRows[i]
+    local lineTxt = ("%s  |cff40ff40x%d|r  |cff9d9d9d(%s)|r"):format(
+      tostring(r.name or (ns.SpellName and ns.SpellName(r.spellID)) or r.spellID or "?"),
+      tonumber(r.maxQty or r.qty) or 1,
+      tostring(r.crafter or ""))
+    if Match(lineTxt) and shownHub < 8 then
+      shownHub = shownHub + 1
+      local _, h = Label(12, y, lineTxt)
+      y = y - h - 3
+    end
+  end
+  if shownHub == 0 then
+    local _, h = Label(12, y, "|cff9d9d9dNo multi-character crafts ready from current bags/bank.|r")
+    y = y - h - 4
+  end
+  y = y - 8
+
+  SectionHeader("2. Worth-Getting Unlearned Recipes (/comrade worth)")
+  local wgRows = (ns.WorthGetting and ns.WorthGetting.Scan and ns.WorthGetting.Scan({ limit = 6 })) or {}
+  local shownWg = 0
+  for i = 1, #wgRows do
+    local e = wgRows[i]
+    local sumTxt = (ns.WorthGetting.FormatSummaryLine and ns.WorthGetting.FormatSummaryLine(e)) or tostring(e.name or e.spellID or "?")
+    if Match(sumTxt) and shownWg < 6 then
+      shownWg = shownWg + 1
+      local _, h = Label(12, y, sumTxt)
+      y = y - h - 3
+    end
+  end
+  if shownWg == 0 then
+    local _, h = Label(12, y, "|cff9d9d9dNo high-ROI unlearned recipes flagged right now.|r")
+    y = y - h - 4
+  end
+  y = y - 8
+
+  SectionHeader("3. Trainer Cap & Specialization Unlocks (/comrade unlocks)")
+  local ch = ns.CharData and ns.CharData() or nil
+  local unl = (ch and ns.UnlockGuide and ns.UnlockGuide.GetUpcomingPitStopUnlocks and ns.UnlockGuide.GetUpcomingPitStopUnlocks(ch, {})) or {}
+  local shownUnl = 0
+  for i = 1, math.min(6, #unl) do
+    local u = unl[i]
+    local uTxt = ("%s: %s (%s)"):format(tostring(u.profName or u.skillLine or "Prof"), tostring(u.title or u.name or "Unlock"), tostring(u.zone or u.npc or ""))
+    if Match(uTxt) then
+      shownUnl = shownUnl + 1
+      local _, h = Label(12, y, uTxt)
+      y = y - h - 3
+    end
+  end
+  if shownUnl == 0 then
+    local _, h = Label(12, y, "|cff9d9d9dAll current trainer caps & specializations are up to date.|r")
+    y = y - h - 4
+  end
+  y = y - 8
+
+  SectionHeader("4. Raid Consumable MRP & Guild Orders (/comrade mrp | /comrade orders)")
+  if ns.RaidMRP and ns.RaidMRP.Plan then
+    local plan = ns.RaidMRP.Plan({ name = "Raid40" }, {})
+    local shCnt = plan and plan.shortages and #plan.shortages or 0
+    local _, h = Label(12, y, ("Raid MRP: %d reagent shortages · Est. %s"):format(shCnt, (ns.Money and ns.Money(plan and plan.estShortageCopper or 0)) or "0c"))
+    y = y - h - 4
+  end
+  if ns.GuildOrders then
+    local isOn = ns.GuildOrders.IsEnabled and ns.GuildOrders.IsEnabled()
+    local ordList = ns.GuildOrders.ListOrders and ns.GuildOrders.ListOrders() or {}
+    local _, h = Label(12, y - 4, ("Guild Orders (opt-in 0%% AH cut): %s · %d orders"):format(isOn and "|cff40ff40ON|r" or "|cff9d9d9dOFF|r", #ordList), "GameFontHighlight", LIST_W - 160)
+    local btn = Action(LIST_W - 130, y, isOn and "Disable" or "Enable", function()
+      ns.GuildOrders.SetEnabled(not isOn)
+      ns.RefreshWindow()
+    end)
+    btn:SetWidth(90)
+    y = y - math.max(26, h + 8)
+  end
+
+  if ns.LoginCanary and ns.LoginCanary.GetStatus then
+    local st = ns.LoginCanary.GetStatus()
+    if type(st) == "table" then
+      y = y - 4
+      local _, h = Label(0, y, ("|cff8896a8LoginCanary: scanned %d/%d recipes · %d live patches · %.1f ms|r"):format(
+        tonumber(st.scanned) or 0, tonumber(st.total) or 0, tonumber(st.patched) or 0, tonumber(st.elapsedMs) or 0))
+      y = y - h - 4
+    end
+  end
+  return math.max(1, -y)
+end
+

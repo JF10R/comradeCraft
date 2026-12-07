@@ -268,5 +268,31 @@ def main():
     print(f"{len(meta)} items -> {META_OUT}")
 
 
+def build_toc_catalog_metadata(recipes, meta, chunk_size=3800):
+    """Build off-heap `.toc` `## X-Catalog-Craft-*` Zlib+Base64 chunks unifying Recipes + ItemMeta.
+
+    Keeps `Data/Recipes.lua` and `Data/ItemMeta.lua` 100% backwards-compatible while enabling
+    zero-heap-parse `C_AddOns.GetAddOnMetadata` off-heap storage on WoW Forever 16001.
+    """
+    import base64
+    import zlib
+
+    payload = json.dumps(
+        {
+            "v": 1,
+            "recipes": {str(k): v for k, v in sorted(recipes.items())},
+            "meta": {str(k): v for k, v in sorted(meta.items())},
+        },
+        separators=(",", ":"),
+    ).encode("utf-8")
+    b64 = "FPZ1:" + base64.b64encode(zlib.compress(payload, 9)).decode("ascii")
+    lines = []
+    idx = 1
+    for off in range(0, len(b64), chunk_size):
+        lines.append(f"## X-Catalog-Craft-{idx}: {b64[off : off + chunk_size]}")
+        idx += 1
+    return lines
+
+
 if __name__ == "__main__":
     main()
