@@ -282,7 +282,7 @@ end
 -- Blizzard Buy tab, Auctionator Shopping when already open, or legacy Classic AH).
 function AH.SearchItem(itemID)
   if not (isOpen and itemID) then return false end
-  if ns.YieldAutoPrice then ns.YieldAutoPrice(4.0) end
+  if ns.YieldAutoPrice then ns.YieldAutoPrice(8.0) end
   local get = (C_Item and C_Item.GetItemInfo) or GetItemInfo
   local name = (get and get(itemID)) or (ns.CachedItemName and ns.CachedItemName(itemID)) or nil
   -- 0. External AH Terminal provider (registered companion AH tab — stays in-tab, 0ms, zero Auctionator freeze).
@@ -364,6 +364,7 @@ function AH.PriceNext()
   if C.IsThrottledMessageSystemReady and not C.IsThrottledMessageSystemReady() then return false end
   local item = AH.PriceQueue()[1]
   if not item then return false end
+  if ns.YieldAutoPrice then ns.YieldAutoPrice(8.0) end
   local key = C.MakeItemKey and C.MakeItemKey(item) or { itemID = item }
   local price = Enum and Enum.AuctionHouseSortOrder and Enum.AuctionHouseSortOrder.Price or 0
   priceTried[item], priceStepping = true, true
@@ -679,8 +680,10 @@ function Draw()
   else
     pb:Hide()
   end
-  if panel.autoBtn and C_AuctionHouse and C_AuctionHouse.SendSearchQuery and not ns.IsNeutralAH() then
+  if panel.autoBtn and C_AuctionHouse and C_AuctionHouse.SendSearchQuery and not ns.IsNeutralAH()
+    and not (ns.HasExternalAutoPricer and ns.HasExternalAutoPricer()) then
     local on = ns.AutoPriceEnabled and ns.AutoPriceEnabled() or false
+    local paused = ns.AutoPricePaused and ns.AutoPricePaused() or false
     local done, tot = 0, 0
     if ns.AutoPriceStatus then done, tot = ns.AutoPriceStatus() end
     panel.autoBtn:ClearAllPoints()
@@ -688,7 +691,13 @@ function Draw()
     panel.autoBtn:SetText(on and L["Auto-price: ON"] or L["Auto-price: OFF"])
     panel.autoBtn:Show()
     y = y - 24
-    if on and tot > 0 then
+    if on and paused then
+      panel.autoStatus:ClearAllPoints()
+      panel.autoStatus:SetPoint("TOPLEFT", 10, y - 4)
+      panel.autoStatus:SetText("|cffff8040" .. L["Paused (AH throttled)"] .. "|r")
+      panel.autoStatus:Show()
+      y = y - 16
+    elseif on and tot > 0 then
       panel.autoStatus:ClearAllPoints()
       panel.autoStatus:SetPoint("TOPLEFT", 10, y - 4)
       panel.autoStatus:SetText(L["Background price check: %d/%d"]:format(done, tot))

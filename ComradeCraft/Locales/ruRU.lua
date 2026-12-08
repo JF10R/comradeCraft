@@ -1079,6 +1079,7 @@ ns.Translations[loc] = {
     ["Simple payback (gold only, no time) %s (1->%d): %s / %s/day = %.1f days"] = "Простая окупаемость (только золото) %s (1->%d): %s / %s/день = %.1f дн.",
     ["Auto-price: ON"] = "Автоцены: ВКЛ",
     ["Auto-price: OFF"] = "Автоцены: ВЫКЛ",
+    ["Paused (AH throttled)"] = "Пауза (ограничение аукциона)",
     ["Background price check: %d/%d"] = "Фоновая проверка цен: %d/%d",
     ["Background AH auto-pricing: ON"] = "Фоновая проверка цен аукциона: ВКЛ",
     ["Background AH auto-pricing: OFF"] = "Фоновая проверка цен аукциона: ВЫКЛ",

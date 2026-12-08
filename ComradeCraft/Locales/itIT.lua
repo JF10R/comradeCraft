@@ -1079,6 +1079,7 @@ ns.Translations[loc] = {
     ["Simple payback (gold only, no time) %s (1->%d): %s / %s/day = %.1f days"] = "Rientro semplice (solo oro, senza tempo) %s (1->%d): %s / %s/giorno = %.1f giorni",
     ["Auto-price: ON"] = "Auto-prezzo: ON",
     ["Auto-price: OFF"] = "Auto-prezzo: OFF",
+    ["Paused (AH throttled)"] = "In pausa (asta limitata)",
     ["Background price check: %d/%d"] = "Controllo prezzi in background: %d/%d",
     ["Background AH auto-pricing: ON"] = "Auto-prezzo asta in background: ON",
     ["Background AH auto-pricing: OFF"] = "Auto-prezzo asta in background: OFF",

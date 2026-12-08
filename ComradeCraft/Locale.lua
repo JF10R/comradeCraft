@@ -1085,6 +1085,7 @@ translations.frFR = {
     ["Simple payback (gold only, no time) %s (1->%d): %s / %s/day = %.1f days"] = "Retour simple (or seul, sans temps) %s (1->%d) : %s / %s/jour = %.1f jours",
     ["Auto-price: ON"] = "Auto-prix : ON",
     ["Auto-price: OFF"] = "Auto-prix : OFF",
+    ["Paused (AH throttled)"] = "En pause (HV limité)",
     ["Background price check: %d/%d"] = "Vérification des prix en arrière-plan : %d/%d",
     ["Background AH auto-pricing: ON"] = "Auto-tarification HV en arrière-plan : ON",
     ["Background AH auto-pricing: OFF"] = "Auto-tarification HV en arrière-plan : OFF",

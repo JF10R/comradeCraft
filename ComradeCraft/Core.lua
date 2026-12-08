@@ -151,6 +151,9 @@ function ns.SearchAHExternal(itemID, itemName)
 end
 
 function ns.HasExternalAutoPricer()
+  if _G.GoblinZero ~= nil then
+    return true
+  end
   for i = 1, #providerOrder do
     local p = ns.ExternalProviders[providerOrder[i]]
     if type(p) == "table" and p.ownsAutoPrice == true then

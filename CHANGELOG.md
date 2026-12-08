@@ -1,5 +1,17 @@
 # ComradeCraft
 
+## v0.8.1
+
+Urgent bugfix release resolving Auction House soft-throttling (`"No items found"` / stalled AH searches) introduced by aggressive default background auto-pricing. No new features were added in this release.
+
+### Bug Fixes (Auction House Soft-Throttle P0)
+- **Fixed Auction House `"No items found"` / stalled searches**: Previously, the background AH Auto-pricer was enabled by default and fired `SendSearchQuery` every `0.45s` (`2.22 queries/sec`) without waiting for previous server responses — which could exhaust Blizzard's server-side AH rate limit and cause native Auction House searches to temporarily return `"No items found"` (note: this is a temporary 2–10 minute server soft-throttle, never an account penalty).
+- **Background Auto-price is now OFF by default (opt-in)**: Opening the Auction House sends **0** background queries unless you explicitly opt in via the **Auto-price** button, Options, or `/comrade autoprice on` (manual 1-click **Price mats** and clicking any item to search still work normally).
+- **Strict Single-In-Flight Lock & Safe Pacing (`<= 0.5 queries/sec`)**: When opted in, background auto-pricing now waits `2.0s` after opening the AH, allows only **1 in-flight query at a time** (waiting for Blizzard's `COMMODITY_SEARCH_RESULTS_UPDATED` / `ITEM_SEARCH_RESULTS_UPDATED` response before advancing), and enforces at least **`2.0s`** between queries.
+- **Automatic Throttle Circuit Breaker**: Immediately pauses background queries for `60s` (displaying `Paused (AH throttled)`) if Blizzard drops a throttled message (`AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED`) or if `2` consecutive queries time out (`6s`), and backs off `10s` on queued throttle warnings.
+- **Better Coexistence with Blizzard UI & Other AH Addons**: Yields immediately for `8s` on any player click, search, buy, post, or external AH search (`12s` on full-AH replicate/owned scans), shares a global `_G.ComradeAHThrottle` governor with companion addons, and automatically defers when an external auto-pricer (such as `GoblinZero` / `ComradeGoblin`) is active.
+- **Updated Translations**: Added `"Paused (AH throttled)"` across English, French, German, Spanish, Italian, Portuguese, and Russian.
+
 ## v0.8.0
 
 A major standalone feature release: multi-alt "Craftable Now" hub, a "What's Worth Getting Right Now?" recipe advisor, a full 75/150/225/300 profession unlock & specialization guide, opt-in guild crafting orders, time-phased raid prep planning, and conflict-free peer/guild sync. Everything works 100% standalone with zero required dependencies.

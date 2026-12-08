@@ -874,11 +874,18 @@ function ns.BrowseFiltersHide(filters)
   end
   return false, set[AHF("ExactMatch", 3)] or false
 end
--- Zero-Click Background AH Pricer (read-only SendSearchQuery while AuctionHouseFrame is open,
--- gated on IsThrottledMessageSystemReady, <= 2.5 queries/sec, yields 3s on player input/search).
-local AUTO_PRICE_INTERVAL = 0.45 -- 2.22 queries/sec (strictly <= 2.5 q/s)
+-- Opt-in Background AH Pricer (read-only SendSearchQuery while AuctionHouseFrame is open,
+-- default OFF, strict single-in-flight response lock, >= 2.0s spacing <= 0.5 q/s,
+-- 2-strike timeout & throttle-drop 60s circuit breaker, 8s/12s yield on player or external AH traffic).
+local AUTO_PRICE_INTERVAL = 2.0 -- <= 0.50 queries/sec (safe below Blizzard server soft-throttle)
+local AUTO_PRICE_TICK = 0.5
 local AUTO_PRICE_STALE_SEC = 1800 -- 30m staleness refresh threshold
-local AUTO_PRICE_YIELD_SEC = 3.0
+local AUTO_PRICE_YIELD_SEC = 8.0
+local AUTO_PRICE_REPLICATE_YIELD_SEC = 12.0
+local AUTO_PRICE_INFLIGHT_TIMEOUT = 6.0
+local AUTO_PRICE_BREAKER_SEC = 60.0
+local AUTO_PRICE_QUEUED_YIELD_SEC = 10.0
+local AUTO_PRICE_MAX_TIMEOUTS = 2
 local autoAHOpen, autoYieldUntil, autoInFlight, autoElapsed = false, 0, false, 0
 local autoQueue, autoCursor, autoTotal, autoTried, autoHookedFrame = {}, 0, 0, {}, nil
 
@@ -886,13 +893,113 @@ local function MonoNow(override)
   return tonumber(override) or (GetTime and GetTime()) or time()
 end
 
+-- Idempotent shared cross-addon AH throttle governor (works 100% standalone or paired with GoblinZero).
+local function EnsureAHThrottle()
+  local g = _G.ComradeAHThrottle
+  if type(g) == "table" and type(g.CanQuery) == "function" then return g end
+  g = {
+    MINOR = 1,
+    minSpacingSec = AUTO_PRICE_INTERVAL,
+    lastQueryAt = 0,
+    inFlightOwner = nil,
+    inFlightItem = nil,
+    inFlightSince = 0,
+    inFlightTimeoutSec = AUTO_PRICE_INFLIGHT_TIMEOUT,
+    yieldUntil = 0,
+    trippedUntil = 0,
+    consecTimeouts = 0,
+    lastTripReason = nil,
+  }
+  function g:IsTripped(now)
+    local t = tonumber(now) or MonoNow()
+    if self.trippedUntil and t < self.trippedUntil then
+      return true, self.trippedUntil - t
+    end
+    return false, 0
+  end
+  function g:Trip(sec, reason, now)
+    local t = tonumber(now) or MonoNow()
+    local untilT = t + (tonumber(sec) or AUTO_PRICE_BREAKER_SEC)
+    if untilT > (self.trippedUntil or 0) then self.trippedUntil = untilT end
+    self.lastTripReason = reason or "throttled"
+    self.inFlightOwner = nil
+    self.inFlightItem = nil
+    self.inFlightSince = 0
+  end
+  function g:Yield(sec, now)
+    local t = tonumber(now) or MonoNow()
+    local untilT = t + (tonumber(sec) or AUTO_PRICE_YIELD_SEC)
+    if untilT > (self.yieldUntil or 0) then self.yieldUntil = untilT end
+  end
+  function g:CanQuery(owner, isBg, now)
+    local t = tonumber(now) or MonoNow()
+    if self.trippedUntil and t < self.trippedUntil then
+      return false, "tripped"
+    end
+    if self.inFlightOwner and (self.inFlightSince or 0) > 0 then
+      local dt = t - self.inFlightSince
+      if dt >= (self.inFlightTimeoutSec or AUTO_PRICE_INFLIGHT_TIMEOUT) then
+        self.inFlightOwner = nil
+        self.inFlightItem = nil
+        self.inFlightSince = 0
+        self.consecTimeouts = (self.consecTimeouts or 0) + 1
+        if self.consecTimeouts >= AUTO_PRICE_MAX_TIMEOUTS then
+          self:Trip(AUTO_PRICE_BREAKER_SEC, "timeout", t)
+          return false, "tripped"
+        end
+      else
+        return false, "in_flight"
+      end
+    end
+    if isBg then
+      if self.yieldUntil and t < self.yieldUntil then return false, "yield" end
+      local minSp = self.minSpacingSec or AUTO_PRICE_INTERVAL
+      if (self.lastQueryAt or 0) > 0 and (t - self.lastQueryAt) < minSp then
+        return false, "spacing"
+      end
+    end
+    return true, "ok"
+  end
+  function g:BeginQuery(owner, itemID, now)
+    local t = tonumber(now) or MonoNow()
+    self.lastQueryAt = t
+    self.inFlightOwner = owner or "ComradeCraft"
+    self.inFlightItem = itemID
+    self.inFlightSince = t
+  end
+  function g:EndQuery(owner, itemID, now)
+    if self.inFlightOwner == nil then return end
+    if owner == nil or self.inFlightOwner == owner or (itemID ~= nil and self.inFlightItem == itemID) then
+      self.inFlightOwner = nil
+      self.inFlightItem = nil
+      self.inFlightSince = 0
+      self.consecTimeouts = 0
+    end
+  end
+  _G.ComradeAHThrottle = g
+  return g
+end
+
+ns.EnsureAHThrottle = EnsureAHThrottle
+EnsureAHThrottle()
+
 function ns.AutoPriceEnabled()
-  return not (ComradeCraftDB and ComradeCraftDB.settings and ComradeCraftDB.settings.autoPriceAH == false)
+  if _G.GoblinZero ~= nil then return false end
+  return (ComradeCraftDB and ComradeCraftDB.settings and ComradeCraftDB.settings.autoPriceAH == true) and true or false
+end
+
+function ns.AutoPricePaused(nowOverride)
+  local g = EnsureAHThrottle()
+  local tripped, rem = g:IsTripped(nowOverride)
+  if tripped then return true, math.ceil(rem) end
+  return false, 0
 end
 
 function ns.YieldAutoPrice(sec, nowOverride)
-  local t = MonoNow(nowOverride) + (tonumber(sec) or AUTO_PRICE_YIELD_SEC)
+  local d = tonumber(sec) or AUTO_PRICE_YIELD_SEC
+  local t = MonoNow(nowOverride) + d
   if t > autoYieldUntil then autoYieldUntil = t end
+  EnsureAHThrottle():Yield(d, nowOverride)
 end
 
 local function IsAutoPriceStale(itemID, nowEpoch)
@@ -959,15 +1066,17 @@ local function RefreshAutoPriceQueue()
   autoQueue = ns.BuildAutoPriceQueue()
   autoCursor = 0
   autoTotal = #autoQueue
-  if autoAHOpen and ns.AutoPriceEnabled() and autoTotal > 0 and not ns.IsNeutralAH() then
-    autoElapsed = AUTO_PRICE_INTERVAL
+  if autoAHOpen and ns.AutoPriceEnabled() and autoTotal > 0 and not ns.IsNeutralAH()
+    and not (ns.HasExternalAutoPricer and ns.HasExternalAutoPricer()) then
+    -- Wait a full 2.0s after AH open before the first background check so Blizzard's own open queries settle.
+    autoElapsed = AUTO_PRICE_TICK - AUTO_PRICE_INTERVAL
     autoFrame:Show()
   else
     StopAutoPrice()
   end
 end
 
--- Executes at most ONE read-only SendSearchQuery step if AH is open, ready, and not yielded.
+-- Executes at most ONE read-only SendSearchQuery step if AH is open, ready, idle, and unthrottled.
 function ns.AutoPriceStep(nowOverride)
   if not (autoAHOpen and ns.AutoPriceEnabled()) then StopAutoPrice() return false end
   if ns.HasExternalAutoPricer and ns.HasExternalAutoPricer() then StopAutoPrice() return false end
@@ -982,6 +1091,14 @@ function ns.AutoPriceStep(nowOverride)
   local C = C_AuctionHouse
   if not (C and C.SendSearchQuery) then StopAutoPrice() return false end
   if C.IsThrottledMessageSystemReady and not C.IsThrottledMessageSystemReady() then return false end
+  local g = EnsureAHThrottle()
+  local okQ, reason = g:CanQuery("ComradeCraft", true, nowM)
+  if not okQ then
+    if reason == "tripped" and ns.AuctionPanel and ns.AuctionPanel.NotifyAutoPrice then
+      ns.AuctionPanel.NotifyAutoPrice()
+    end
+    return false
+  end
   while autoCursor < autoTotal do
     autoCursor = autoCursor + 1
     local itemID = autoQueue[autoCursor]
@@ -990,12 +1107,16 @@ function ns.AutoPriceStep(nowOverride)
       if ns.RecordVendorSell then ns.RecordVendorSell(itemID) end
       local key = C.MakeItemKey and C.MakeItemKey(itemID) or { itemID = itemID }
       local sortPrice = Enum and Enum.AuctionHouseSortOrder and Enum.AuctionHouseSortOrder.Price or 0
+      g:BeginQuery("ComradeCraft", itemID, nowM)
       autoInFlight = true
-      pcall(C.SendSearchQuery, key, { { sortOrder = sortPrice, reverseSort = false } }, false)
+      local okSend = pcall(C.SendSearchQuery, key, { { sortOrder = sortPrice, reverseSort = false } }, false)
       autoInFlight = false
+      if not okSend then
+        g:EndQuery("ComradeCraft", itemID, nowM)
+      end
       if ns.AuctionPanel and ns.AuctionPanel.NotifyAutoPrice then ns.AuctionPanel.NotifyAutoPrice() end
       if autoCursor >= autoTotal then StopAutoPrice() end
-      return true
+      return okSend
     end
   end
   StopAutoPrice()
@@ -1005,7 +1126,7 @@ end
 
 autoFrame:SetScript("OnUpdate", function(_, elapsed)
   autoElapsed = autoElapsed + (elapsed or 0)
-  if autoElapsed < AUTO_PRICE_INTERVAL then return end
+  if autoElapsed < AUTO_PRICE_TICK then return end
   autoElapsed = 0
   ns.AutoPriceStep()
 end)
@@ -1046,6 +1167,7 @@ ns.On("AUCTION_HOUSE_SHOW", function()
   autoAHOpen = true
   autoTried = {}
   autoYieldUntil = 0
+  EnsureAHThrottle():EndQuery("ComradeCraft", nil)
   HookAHFrameYield()
   RefreshAutoPriceQueue()
 end)
@@ -1053,7 +1175,20 @@ end)
 ns.On("AUCTION_HOUSE_CLOSED", function()
   autoAHOpen = false
   autoQueue, autoCursor, autoTotal, autoTried = {}, 0, 0, {}
+  EnsureAHThrottle():EndQuery("ComradeCraft", nil)
   StopAutoPrice()
+end)
+
+ns.On("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED", function()
+  EnsureAHThrottle():Trip(AUTO_PRICE_BREAKER_SEC, "dropped")
+  if ns.AuctionPanel and ns.AuctionPanel.NotifyAutoPrice then ns.AuctionPanel.NotifyAutoPrice() end
+end)
+
+ns.On("AUCTION_HOUSE_THROTTLED_MESSAGE_QUEUED", function()
+  if autoAHOpen then
+    ns.YieldAutoPrice(AUTO_PRICE_QUEUED_YIELD_SEC)
+    if ns.AuctionPanel and ns.AuctionPanel.NotifyAutoPrice then ns.AuctionPanel.NotifyAutoPrice() end
+  end
 end)
 
 if hooksecurefunc and C_AuctionHouse then
@@ -1061,6 +1196,13 @@ if hooksecurefunc and C_AuctionHouse then
     if type(C_AuctionHouse[fnName]) == "function" then
       hooksecurefunc(C_AuctionHouse, fnName, function()
         if autoAHOpen then ns.YieldAutoPrice(AUTO_PRICE_YIELD_SEC) end
+      end)
+    end
+  end
+  for _, fnName in ipairs({ "ReplicateItems", "QueryOwnedAuctions" }) do
+    if type(C_AuctionHouse[fnName]) == "function" then
+      hooksecurefunc(C_AuctionHouse, fnName, function()
+        if autoAHOpen then ns.YieldAutoPrice(AUTO_PRICE_REPLICATE_YIELD_SEC) end
       end)
     end
   end
@@ -1097,8 +1239,14 @@ end
 -- Test hook: set the last search as the hooks would.
 function ns.SetAHQueryForTest(text, exact) ahQuery = text and { text = text:lower(), exact = exact, t = time() } or nil end
 ns.On("AUCTION_HOUSE_BROWSE_RESULTS_ADDED", ScanAHBrowse)
-ns.On("COMMODITY_SEARCH_RESULTS_UPDATED", ScanAHCommodity)
-ns.On("ITEM_SEARCH_RESULTS_UPDATED", ScanAHItemSearch)
+ns.On("COMMODITY_SEARCH_RESULTS_UPDATED", function(itemID)
+  EnsureAHThrottle():EndQuery("ComradeCraft", itemID)
+  ScanAHCommodity(itemID)
+end)
+ns.On("ITEM_SEARCH_RESULTS_UPDATED", function(itemKey)
+  EnsureAHThrottle():EndQuery("ComradeCraft", type(itemKey) == "table" and itemKey.itemID or nil)
+  ScanAHItemSearch(itemKey)
+end)
 
 local function FlatEqual(a, b)
   if a == b then return true end

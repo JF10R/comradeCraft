@@ -5188,8 +5188,9 @@ def main():
         ns.InvalidateProducers()
         ComradeCraftDB.ahBook, ComradeCraftDB.vendorSell, ns.PriceSource = oBook, oVS, oPS
 
-        -- B. Zero-Click Background AH Pricer: default ON, slash toggle, throttled + 3s yield + ahBook top-5 capture.
-        local oCAH, oAHF, oGet = C_AuctionHouse, AuctionHouseFrame, GetItemInfo
+        -- B. Opt-In Background AH Pricer (v0.8.1 P0 anti-throttle): default OFF, strict 1-in-flight lock,
+        --    >= 2.0s spacing, 6s timeout 2-strike 60s circuit breaker, throttle-drop/queued hooks, GoblinZero guard.
+        local oCAH, oAHF, oGet, oGZ = C_AuctionHouse, AuctionHouseFrame, GetItemInfo, _G.GoblinZero
         local sentKeys, readyFlag = {}, true
         C_AuctionHouse = {
           IsThrottledMessageSystemReady = function() return readyFlag end,
@@ -5213,28 +5214,69 @@ def main():
           if id == 2589 then return "Linen Cloth", "|Hitem:2589|h", 1, 5, 1, "Trade Goods", "Cloth", 20, "", 0, 13, 7, 5, 0 end
           return oGet(id)
         end
-        assert(ns.AutoPriceEnabled() == true, "autoprice: default ON")
-        SlashCmdList.COMRADECRAFT("autoprice off")
-        assert(ns.AutoPriceEnabled() == false, "autoprice: slash off")
-        SlashCmdList.COMRADECRAFT("autoprice on")
-        assert(ns.AutoPriceEnabled() == true, "autoprice: slash on")
+        -- Reset throttle state cleanly for deterministic timestamps.
+        local gThr = ns.EnsureAHThrottle()
+        gThr.lastQueryAt, gThr.inFlightOwner, gThr.inFlightItem, gThr.inFlightSince = 0, nil, nil, 0
+        gThr.yieldUntil, gThr.trippedUntil, gThr.consecTimeouts = 0, 0, 0
+        -- 1. Default OFF (opt-in only): opening AH sends 0 background queries.
+        local oWL = ComradeCraftDB.wishlist
+        ComradeCraftDB.wishlist = {
+          { char = ns.CharKey(), item = 2589, n = 1 },
+          { char = ns.CharKey(), item = 2592, n = 1 },
+          { char = ns.CharKey(), item = 4306, n = 1 },
+        }
+        assert(ns.AutoPriceEnabled() == false, "autoprice: default OFF")
         ComradeCraftDB.ahPrices, ComradeCraftDB.ahBook, ComradeCraftDB.vendorSell = {}, {}, {}
         f.onEvent(f, "AUCTION_HOUSE_SHOW")
+        assert(not ns.AutoPriceStep(1000) and #sentKeys == 0, "autoprice: default OFF sends 0 queries")
+        -- 2. Opt-in via slash command enables background pricer.
+        SlashCmdList.COMRADECRAFT("autoprice on")
+        assert(ns.AutoPriceEnabled() == true, "autoprice: slash on")
         local done0, tot0 = ns.AutoPriceStatus()
-        assert(tot0 >= 1 and done0 == 0, "autoprice: queue populated on AH show")
+        assert(tot0 >= 3 and done0 == 0, "autoprice: queue populated (>=3) when opted in")
         readyFlag = false
-        assert(not ns.AutoPriceStep(100), "autoprice: respects IsThrottledMessageSystemReady=false")
+        assert(not ns.AutoPriceStep(1000), "autoprice: respects IsThrottledMessageSystemReady=false")
         readyFlag = true
-        ns.YieldAutoPrice(3, 100)
-        assert(not ns.AutoPriceStep(101), "autoprice: yields during 3s player interaction window")
-        assert(ns.AutoPriceStep(104) and #sentKeys == 1, "autoprice: resumes after 3s yield")
-        -- Simulate commodity search result arriving: captures top-5 levels in ahBook + vendorSell.
-        f.onEvent(f, "COMMODITY_SEARCH_RESULTS_UPDATED", 2589)
-        local bk = ComradeCraftDB.ahBook and ComradeCraftDB.ahBook[2589]
+        ns.YieldAutoPrice(8, 1000)
+        assert(not ns.AutoPriceStep(1005), "autoprice: yields during 8s player interaction window")
+        assert(ns.AutoPriceStep(1009) and #sentKeys == 1, "autoprice: sends query #1 after 8s yield")
+        -- 3. Strict single-in-flight lock: refuses query #2 while query #1 has no server response yet.
+        assert(not ns.AutoPriceStep(1012) and #sentKeys == 1, "autoprice: single-in-flight lock blocks query #2 before response")
+        -- Simulate commodity search result arriving: clears in-flight lock + captures top-5 levels in ahBook + vendorSell.
+        f.onEvent(f, "COMMODITY_SEARCH_RESULTS_UPDATED", sentKeys[1])
+        local bk = ComradeCraftDB.ahBook and ComradeCraftDB.ahBook[sentKeys[1]]
         assert(bk and bk.p1 == 100 and bk.q1 == 15 and bk.p2 == 150 and bk.qty == 155 and #bk.levels == 5,
           "ahBook: captures aggregated top-5 levels")
-        assert(ComradeCraftDB.vendorSell and ComradeCraftDB.vendorSell[2589] == 13,
-          "vendorSell: captures live GetItemInfo sellPrice")
+        if sentKeys[1] == 2589 then
+          assert(ComradeCraftDB.vendorSell and ComradeCraftDB.vendorSell[2589] == 13,
+            "vendorSell: captures live GetItemInfo sellPrice")
+        end
+        -- 4. Minimum >= 2.0s spacing even after response arrives immediately.
+        assert(not ns.AutoPriceStep(1010.5) and #sentKeys == 1, "autoprice: enforces >= 2.0s spacing after response")
+        -- 5. Unconditional 2-strike 6.0s timeout trips 60s circuit breaker.
+        assert(ns.AutoPriceStep(1012) and #sentKeys == 2, "autoprice: sends query #2 after >= 2.0s spacing")
+        -- Strike 1: 6s elapsed with no response clears in-flight and allows 1 retry.
+        assert(ns.AutoPriceStep(1019) and #sentKeys == 3, "autoprice: timeout strike 1 allows query #3")
+        -- Strike 2: 6s elapsed with no response trips 60s circuit breaker.
+        assert(not ns.AutoPriceStep(1026) and #sentKeys == 3, "autoprice: timeout strike 2 trips circuit breaker")
+        local paused, rem = ns.AutoPricePaused(1030)
+        assert(paused and rem >= 55, "autoprice: paused for 60s after 2 consecutive timeouts")
+        -- 6. AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED trips breaker immediately; QUEUED yields 10s.
+        gThr.trippedUntil, gThr.consecTimeouts, gThr.inFlightOwner, gThr.yieldUntil = 0, 0, nil, 0
+        f.onEvent(f, "AUCTION_HOUSE_THROTTLED_MESSAGE_QUEUED")
+        assert(gThr.yieldUntil > 0, "autoprice: THROTTLED_MESSAGE_QUEUED yields")
+        f.onEvent(f, "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED")
+        local pDrop = ns.AutoPricePaused()
+        assert(pDrop == true, "autoprice: THROTTLED_MESSAGE_DROPPED trips circuit breaker immediately")
+        -- 7. GoblinZero coexistence guard disables ComradeCraft auto-pricer cleanly.
+        _G.GoblinZero = {}
+        assert(ns.AutoPriceEnabled() == false and ns.HasExternalAutoPricer() == true, "autoprice: yields to GoblinZero")
+        _G.GoblinZero = oGZ
+        SlashCmdList.COMRADECRAFT("autoprice off")
+        assert(ns.AutoPriceEnabled() == false, "autoprice: slash off")
+        gThr.lastQueryAt, gThr.inFlightOwner, gThr.inFlightItem, gThr.inFlightSince = 0, nil, nil, 0
+        gThr.yieldUntil, gThr.trippedUntil, gThr.consecTimeouts = 0, 0, 0
+        ComradeCraftDB.wishlist = oWL
         f.onEvent(f, "AUCTION_HOUSE_CLOSED")
         C_AuctionHouse, AuctionHouseFrame, GetItemInfo = oCAH, oAHF, oGet
 
