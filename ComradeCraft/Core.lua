@@ -151,7 +151,7 @@ function ns.SearchAHExternal(itemID, itemName)
 end
 
 function ns.HasExternalAutoPricer()
-  if _G.GoblinZero ~= nil then
+  if type(_G.ComradeAHThrottle) == "table" and _G.ComradeAHThrottle.ownsAutoPrice == true then
     return true
   end
   for i = 1, #providerOrder do

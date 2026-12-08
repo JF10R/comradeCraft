@@ -893,7 +893,7 @@ local function MonoNow(override)
   return tonumber(override) or (GetTime and GetTime()) or time()
 end
 
--- Idempotent shared cross-addon AH throttle governor (works 100% standalone or paired with GoblinZero).
+-- Idempotent shared cross-addon AH throttle governor (works 100% standalone or with other AH addons).
 local function EnsureAHThrottle()
   local g = _G.ComradeAHThrottle
   if type(g) == "table" and type(g.CanQuery) == "function" then return g end
@@ -984,7 +984,7 @@ ns.EnsureAHThrottle = EnsureAHThrottle
 EnsureAHThrottle()
 
 function ns.AutoPriceEnabled()
-  if _G.GoblinZero ~= nil then return false end
+  if ns.HasExternalAutoPricer and ns.HasExternalAutoPricer() then return false end
   return (ComradeCraftDB and ComradeCraftDB.settings and ComradeCraftDB.settings.autoPriceAH == true) and true or false
 end
 

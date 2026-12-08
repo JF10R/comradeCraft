@@ -5189,8 +5189,8 @@ def main():
         ComradeCraftDB.ahBook, ComradeCraftDB.vendorSell, ns.PriceSource = oBook, oVS, oPS
 
         -- B. Opt-In Background AH Pricer (v0.8.1 P0 anti-throttle): default OFF, strict 1-in-flight lock,
-        --    >= 2.0s spacing, 6s timeout 2-strike 60s circuit breaker, throttle-drop/queued hooks, GoblinZero guard.
-        local oCAH, oAHF, oGet, oGZ = C_AuctionHouse, AuctionHouseFrame, GetItemInfo, _G.GoblinZero
+        --    >= 2.0s spacing, 6s timeout 2-strike 60s circuit breaker, throttle-drop/queued hooks, external pricer guard.
+        local oCAH, oAHF, oGet = C_AuctionHouse, AuctionHouseFrame, GetItemInfo
         local sentKeys, readyFlag = {}, true
         C_AuctionHouse = {
           IsThrottledMessageSystemReady = function() return readyFlag end,
@@ -5268,10 +5268,10 @@ def main():
         f.onEvent(f, "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED")
         local pDrop = ns.AutoPricePaused()
         assert(pDrop == true, "autoprice: THROTTLED_MESSAGE_DROPPED trips circuit breaker immediately")
-        -- 7. GoblinZero coexistence guard disables ComradeCraft auto-pricer cleanly.
-        _G.GoblinZero = {}
-        assert(ns.AutoPriceEnabled() == false and ns.HasExternalAutoPricer() == true, "autoprice: yields to GoblinZero")
-        _G.GoblinZero = oGZ
+        -- 7. External auto-pricer provider coexistence guard disables ComradeCraft auto-pricer cleanly.
+        ComradeCraftAPI.RegisterExternalProvider("ext_pricer_test", { ownsAutoPrice = true })
+        assert(ns.AutoPriceEnabled() == false and ns.HasExternalAutoPricer() == true, "autoprice: yields to external pricer")
+        ComradeCraftAPI.UnregisterExternalProvider("ext_pricer_test")
         SlashCmdList.COMRADECRAFT("autoprice off")
         assert(ns.AutoPriceEnabled() == false, "autoprice: slash off")
         gThr.lastQueryAt, gThr.inFlightOwner, gThr.inFlightItem, gThr.inFlightSince = 0, nil, nil, 0
