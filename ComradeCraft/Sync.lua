@@ -1081,6 +1081,7 @@ end
 
 -- Only the server-given sender can answer an invite (a peer's own `chars` list is self-declared),
 -- and only within PENDING_TTL of the last contact; entries without a time count as expired.
+-- Exact identity only: a bare "Alice" never auto-includes "Alice Smith" (shown as asking instead).
 local PENDING_TTL = 7 * 86400
 local function MatchPendingAdd(tbl, sender)
   if type(tbl) ~= "table" then return false end
@@ -1088,7 +1089,7 @@ local function MatchPendingAdd(tbl, sender)
   for pk, p in pairs(tbl) do
     local pname = (type(p) == "table" and p.name) or pk
     local fresh = type(p) == "table" and type(p.t) == "number" and (now - p.t) <= PENDING_TTL
-    if fresh and NamesMatchLoose(pname, sender) then
+    if fresh and type(pname) == "string" and ns.IsSameChar(pname, sender) then
       tbl[pk] = nil
       matched = true
     end
@@ -1488,11 +1489,13 @@ local function PeerMatches(name, peer, matcher)
   return false
 end
 
+local function ExactName(a, b)
+  return a:lower() == b:lower() or (ns.IsSameChar and ns.IsSameChar(a, b))
+end
+
 local function PeerByName(name)
   if type(name) ~= "string" or name == "" then return nil end
-  local exact = function(a, b)
-    return a:lower() == b:lower() or (ns.IsSameChar and ns.IsSameChar(a, b))
-  end
+  local exact = ExactName
   for id, peer in pairs(DB().peers) do
     if PeerMatches(name, peer, exact) then return id, peer end
   end
@@ -1507,18 +1510,56 @@ local function PeerByName(name)
 end
 Sync.PeerByName = PeerByName
 
+-- The one "First Last" for a bare first name in server-given lists (guild, group, friends) or the
+-- group; never stubs, mail or directory a stranger can fill. nil when 0 or 2+ (or not Forever).
+local function ResolveInviteName(first)
+  if not ns.TwoPartNames() or first:find("[%s%-]") then return nil end
+  local low, found = first:lower(), nil
+  local function Consider(n)
+    if type(n) ~= "string" or (issecretvalue and issecretvalue(n)) then return end
+    local bare = (n:match("^[^-]+") or n):gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s+", " ")
+    if not bare:find(" ", 1, true) or (bare:match("^%S+") or ""):lower() ~= low then return end
+    if IsLocalChar(DB(), bare) then return end
+    if found == nil then found = bare elseif found and found:lower() ~= bare:lower() then found = false end
+  end
+  if IsInGuild and IsInGuild() and GetNumGuildMembers and GetGuildRosterInfo then
+    for i = 1, (GetNumGuildMembers() or 0) do Consider((GetGuildRosterInfo(i))) end
+  end
+  local prefix = IsInRaid and IsInRaid() and "raid" or "party"
+  for i = 1, math.min(GetNumGroupMembers and GetNumGroupMembers() or 0, 40) do
+    Consider(ns.UnitFullName and ns.UnitFullName(prefix .. i))
+  end
+  if C_FriendList and C_FriendList.GetNumFriends and C_FriendList.GetFriendInfoByIndex then
+    for i = 1, (C_FriendList.GetNumFriends() or 0) do
+      local info = C_FriendList.GetFriendInfoByIndex(i)
+      Consider(info and info.name)
+    end
+  end
+  for _, p in pairs(DB().peers) do
+    if p.included then
+      Consider(p.name)
+      for n in pairs(p.names or {}) do Consider(n) end
+    end
+  end
+  return found or nil
+end
+
 -- Adds a player by name: includes immediately if already seen, else stores a pending invite
--- and whispers HELLO (retried automatically on login / sync).
-function Sync.AddByName(name)
+-- and whispers HELLO (retried automatically on login / sync). noResolve: the caller names one
+-- specific player (target, quick list, menu), so a bare first name is never swapped for a namesake.
+function Sync.AddByName(name, noResolve)
   name = type(name) == "string" and name:match("^%s*(.-)%s*$") or ""
   if name == "" then return false end
-  local short = name:match("^[^-]+") or name
   local selfName = Self()
   if selfName and NamesMatchLoose(name, selfName) then
     ns.Print(L["You cannot add yourself."])
     return false
   end
-  local id = PeerByName(name)
+  if not noResolve then name = ResolveInviteName(name) or name end
+  local short = name:match("^[^-]+") or name
+  local id, found = PeerByName(name)
+  -- A player outside the group is included at once only under the exact name typed or resolved.
+  if id and not found.included and not PeerMatches(name, found, ExactName) then id = nil end
   if id then
     local db = DB()
     for pk, p in pairs(db.pendingAdd) do
@@ -1698,7 +1739,7 @@ ns.On("PLAYER_LOGIN", function()
         local mr = GetRealmName and GetRealmName()
         if r and mr and r:gsub("[%s%-']", ""):lower() ~= mr:gsub("[%s%-']", ""):lower() then target = name end
         root:CreateDivider()
-        root:CreateButton(L["ComradeCraft: Add to group"], function() Sync.AddByName(target) end)
+        root:CreateButton(L["ComradeCraft: Add to group"], function() Sync.AddByName(target, true) end)
       end)
     end
   end

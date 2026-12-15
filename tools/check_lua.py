@@ -5669,6 +5669,59 @@ def main():
         db.pendingAdd, Sync.transport = savedPending, savedTransport
       end)() end
 
+      -- Audit 2026-12-15 N1b: a first-name-only invite never auto-includes someone who merely shares it.
+      do (function()
+        local Sync, db = ns.Sync, ComradeCraftDB
+        local savedPending, savedTransport = db.pendingAdd, Sync.transport
+        local o = { IsInGuild, GetNumGuildMembers, GetGuildRosterInfo }
+        local targets = {}
+        Sync.transport = function(_, dist, target) if dist == "WHISPER" then targets[#targets + 1] = target end end
+        local function Hello(id, sender)
+          Sync.OnMessage(Sync.Encode({ t = "H", v = Sync.PROTO, id = id, c = {} }), "WHISPER", sender)
+          return db.peers[id]
+        end
+        db.pendingAdd = { quorra = { name = "Quorra", t = time() } }
+        local other = Hello("n1b_other", "Quorra Smith")
+        assert(other and not other.included, "N1b(a): bare pending Quorra does not include sender Quorra Smith")
+        assert(other.asked, "N1b(a): Quorra Smith is shown as asking to join")
+        assert(db.pendingAdd.quorra, "N1b(a): the bare pending invite stays in place")
+        db.pendingAdd = { ["quorra jenkins"] = { name = "Quorra Jenkins", t = time() } }
+        local same = Hello("n1b_same", "Quorra Jenkins")
+        assert(same and same.included and not db.pendingAdd["quorra jenkins"], "N1b(b): exact invited name is included")
+        db.peers.n1b_same, db.peers.n1b_other = nil, nil
+        for k, r in pairs(db.remote) do if r.peer == "n1b_same" then db.remote[k] = nil end end
+        -- (c) resolve a bare first name only from one guild-mate; two guild-mates keep it bare.
+        local roster = { "Quorra Moon-Realm" }
+        IsInGuild = function() return true end
+        GetNumGuildMembers = function() return #roster end
+        GetGuildRosterInfo = function(i) return roster[i], nil, nil, nil, nil, nil, nil, nil, true, nil, "MAGE" end
+        db.pendingAdd, targets = {}, {}
+        assert(Sync.AddByName("Quorra"), "N1b(c): add by first name")
+        assert(db.pendingAdd["quorra moon"] and db.pendingAdd["quorra moon"].name == "Quorra Moon"
+          and targets[#targets] == "Quorra Moon", "N1b(c): one guild-mate Quorra Moon resolves the bare name")
+        roster = { "Quorra Moon-Realm", "Quorra Star-Realm" }
+        db.pendingAdd, targets = {}, {}
+        assert(Sync.AddByName("Quorra"), "N1b(c2): add by first name")
+        assert(db.pendingAdd.quorra and db.pendingAdd.quorra.name == "Quorra" and targets[#targets] == "Quorra",
+          "N1b(c2): two guild-mates named Quorra keep the bare name")
+        -- (d) a specific player (target, quick list, right-click) is never swapped for a namesake guild-mate.
+        roster = { "Quorra Moon-Realm" }
+        db.pendingAdd, targets = {}, {}
+        assert(Sync.AddByName("Quorra", true), "N1b(d): add a specific player by bare name")
+        assert(db.pendingAdd.quorra and db.pendingAdd.quorra.name == "Quorra" and targets[#targets] == "Quorra",
+          "N1b(d): a specific player's bare name is not resolved to guild-mate Quorra Moon")
+        -- (e) a stranger stub (it sent us a HELLO) is neither included nor used to resolve the name.
+        IsInGuild = function() return false end
+        db.pendingAdd = {}
+        assert(Hello("n1b_other", "Quorra Smith") and not db.peers.n1b_other.included, "N1b(e): stub setup")
+        assert(Sync.AddByName("Quorra"), "N1b(e): add by first name")
+        assert(not db.peers.n1b_other.included, "N1b(e): stranger stub Quorra Smith is not included by a bare add")
+        assert(db.pendingAdd.quorra and db.pendingAdd.quorra.name == "Quorra", "N1b(e): a stub is not a resolver source")
+        db.peers.n1b_other = nil
+        IsInGuild, GetNumGuildMembers, GetGuildRosterInfo = o[1], o[2], o[3]
+        db.pendingAdd, Sync.transport = savedPending, savedTransport
+      end)() end
+
       -- Audit 2026-12-15 N11: one "R" with a repeated or oversized key list sends each record once, capped.
       do (function()
         local Sync, db = ns.Sync, ComradeCraftDB

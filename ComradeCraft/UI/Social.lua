@@ -251,7 +251,7 @@ function U.RenderManage()
   end)
   local targetName = Sync.TargetPlayerName and Sync.TargetPlayerName() or nil
   local tBtn = Action(304, y + 1, targetName and L["Add %s"]:format(targetName) or L["Add target"], function()
-    if targetName then Sync.AddByName(targetName) end
+    if targetName then Sync.AddByName(targetName, true) end
   end)
   tBtn:SetWidth(140)
   tBtn:SetEnabled(targetName ~= nil)
@@ -266,7 +266,7 @@ function U.RenderManage()
       local q = quick[i]
       Label(0, y - 4, ns.ClassColored(q.name, q.class) .. "  |cff9d9d9d" .. (srcLabel[q.source] or "") .. "|r",
         "GameFontHighlight", LIST_W - 110)
-      Action(LIST_W - 100, y, L["Add"], function() Sync.AddByName(q.name) end)
+      Action(LIST_W - 100, y, L["Add"], function() Sync.AddByName(q.name, true) end)
       y = y - 26
     end
     y = y - 4
