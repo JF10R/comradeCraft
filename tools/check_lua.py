@@ -5591,18 +5591,11 @@ def main():
       assert(not ok, "log: error must be re-raised")
       assert(log[#log]:find("ERROR", 1, true) and log[#log]:find("kaboom", 1, true), "log: error line")
 
-      -- v0.9.0 standalone engines + Zone Radar options & anti-spam filter (wrapped to avoid 200-local Lua 5.1 cap)
+      -- v0.9.0 Zone Radar options & anti-spam filter (wrapped to avoid 200-local Lua 5.1 cap)
       do (function()
-        assert(type(ns.CanariHotfix) == "table" and type(ns.CanariHotfix.IsVendorFloorQuarantined) == "function", "v0.9.0: CanariHotfix loaded")
-        assert(type(ns.GalloMultiHop) == "table" and type(ns.GalloMultiHop.Solve) == "function", "v0.9.0: GalloMultiHop loaded")
-        assert(type(ns.HyperFlowBOM) == "table" and type(ns.EngineBridge) == "table", "v0.9.0: HyperFlowBOM & EngineBridge loaded")
-        local sol = ns.GalloMultiHop.Solve({
-          recipes = {},
-          books111 = { [10938] = 500, [10939] = 3000 }, -- 3x Lesser Magic (1500c) < 1x Greater Magic (3000c)
-          vendorBuy = {},
-        })
-        local minC, hops = ns.GalloMultiHop.QueryMinCost(10939)
-        assert(sol and minC == 1500 and hops >= 1, "v0.9.0: Gallo 3:1 essence fold saves 50%")
+        -- Modules with no caller are not shipped: nothing may be left behind by a stale load order.
+        assert(ns.GalloMultiHop == nil and ns.CanariHotfix == nil and ns.HyperFlowBOM == nil and ns.ExactDP == nil
+          and ns.EngineBridge == nil and ns.CRDT == nil, "v0.9.0: unused engine modules are not loaded")
 
         assert(ns.ZoneRadar.Enabled() == true and ns.ZoneRadar.FriendsOn() == true, "v0.9.0: ZoneRadar defaults ON")
         ns.ZoneRadar.SetEnabled(false)

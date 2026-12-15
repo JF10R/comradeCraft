@@ -87,7 +87,6 @@ ForeverDB.lua
 Loot.lua
 Synergies.lua
 BarterTTC.lua
-CRDT.lua
 GuildOrders.lua
 CraftableNowHub.lua
 RaidMRP.lua
@@ -106,8 +105,4 @@ UI\Group.lua
 UI\Social.lua
 Options.lua
 UI\Window.lua
-Engine\SkillUpExactDP.lua
-Engine\CanariHotfixDBC.lua
-Engine\GalloMultiHop.lua
-Engine\EngineBridge.lua
 BusRegister.lua
