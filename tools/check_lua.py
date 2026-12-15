@@ -5717,6 +5717,15 @@ def main():
         assert(Sync.AddByName("Quorra"), "N1b(e): add by first name")
         assert(not db.peers.n1b_other.included, "N1b(e): stranger stub Quorra Smith is not included by a bare add")
         assert(db.pendingAdd.quorra and db.pendingAdd.quorra.name == "Quorra", "N1b(e): a stub is not a resolver source")
+        -- (f) accepting the namesake by hand settles the bare invite; an exact invite to someone else stays.
+        db.pendingAdd = {
+          quorra = { name = "Quorra", t = time() },
+          ["quorra jenkins"] = { name = "Quorra Jenkins", t = time() },
+        }
+        Sync.Include("n1b_other")
+        assert(db.peers.n1b_other.included, "N1b(f): accepted by hand")
+        assert(not db.pendingAdd.quorra, "N1b(f): the bare invite she answered is settled, not whispered at every login")
+        assert(db.pendingAdd["quorra jenkins"], "N1b(f): an exact invite to another player stays pending")
         db.peers.n1b_other = nil
         IsInGuild, GetNumGuildMembers, GetGuildRosterInfo = o[1], o[2], o[3]
         db.pendingAdd, Sync.transport = savedPending, savedTransport

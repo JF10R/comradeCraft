@@ -1414,9 +1414,18 @@ end
 -- Group membership ------------------------------------------------------------------------
 
 function Sync.Include(id)
-  local peer = DB().peers[id]
+  local db = DB()
+  local peer = db.peers[id]
   if not peer then return end
   peer.included, peer.asked = true, nil
+  -- An invite this player answered under a looser name (bare first name) is settled: left in
+  -- place it is whispered again at every login. An exact invite to someone else never matches.
+  for pk, p in pairs(db.pendingAdd) do
+    local pname = (type(p) == "table" and p.name) or pk
+    local hit = peer.name and NamesMatchLoose(pname, peer.name)
+    for n in pairs(peer.names or {}) do hit = hit or NamesMatchLoose(pname, n) end
+    if hit then db.pendingAdd[pk] = nil end
+  end
   Invalidate()
   if peer.name then Sync.Send(Sync.Hello(), "WHISPER", peer.name) end
   RequestChanged(id)
