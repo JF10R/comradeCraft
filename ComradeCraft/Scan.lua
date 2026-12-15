@@ -73,16 +73,17 @@ end
 
 local function BagIndexes()
   local list = {}
-  for b = 0, (NUM_BAG_SLOTS or 4) do list[#list + 1] = b end
-  if NUM_REAGENTBAG_SLOTS and NUM_REAGENTBAG_SLOTS > 0 then
-    list[#list + 1] = (NUM_BAG_SLOTS or 4) + 1
-  end
+  local maxBag = ns.GetMaxPlayerBag and ns.GetMaxPlayerBag()
+    or ((NUM_BAG_SLOTS or 4) + ((NUM_REAGENTBAG_SLOTS and NUM_REAGENTBAG_SLOTS > 0) and 1 or 0))
+  for b = 0, maxBag do list[#list + 1] = b end
   return list
 end
 
 local function BankIndexes()
   local list = { BANK_CONTAINER or -1 }
-  local first = (NUM_BAG_SLOTS or 4) + (NUM_REAGENTBAG_SLOTS or 0) + 1
+  local rCount = ns.GetReagentBagCount and ns.GetReagentBagCount() or (NUM_REAGENTBAG_SLOTS or 0)
+  local first = (Enum and Enum.BagIndex and Enum.BagIndex.BankBag_1)
+    or ((NUM_BAG_SLOTS or 4) + rCount + 1)
   for b = first, first + (NUM_BANKBAGSLOTS or 6) - 1 do list[#list + 1] = b end
   return list
 end
@@ -910,71 +911,102 @@ local function EnsureAHThrottle()
     consecTimeouts = 0,
     lastTripReason = nil,
   }
-  function g:IsTripped(now)
-    local t = tonumber(now) or MonoNow()
-    if self.trippedUntil and t < self.trippedUntil then
-      return true, self.trippedUntil - t
+  -- Dual colon/dot-safe methods so both `g:Method(...)` and `g.Method(...)` work across shared addons.
+  local function IsBlizzReady()
+    local C = _G.C_AuctionHouse
+    if type(C) == "table" and type(C.IsThrottledMessageSystemReady) == "function" then
+      return C.IsThrottledMessageSystemReady() ~= false
     end
-    return false, 0
+    return true
   end
-  function g:Trip(sec, reason, now)
+  function g.IsTripped(a1, a2)
+    local now = (a1 == g) and a2 or a1
     local t = tonumber(now) or MonoNow()
-    local untilT = t + (tonumber(sec) or AUTO_PRICE_BREAKER_SEC)
-    if untilT > (self.trippedUntil or 0) then self.trippedUntil = untilT end
-    self.lastTripReason = reason or "throttled"
-    self.inFlightOwner = nil
-    self.inFlightItem = nil
-    self.inFlightSince = 0
+    if g.trippedUntil and t < g.trippedUntil then
+      return true, g.trippedUntil - t, g.lastTripReason or "throttled"
+    end
+    return false, 0, nil
   end
-  function g:Yield(sec, now)
+  function g.Trip(a1, a2, a3, a4)
+    local sec, reason, now
+    if a1 == g then sec, reason, now = a2, a3, a4 else sec, reason, now = a1, a2, a3 end
+    local t = tonumber(now) or MonoNow()
+    local dur = tonumber(sec) or AUTO_PRICE_BREAKER_SEC
+    local untilT = t + dur
+    if untilT > (g.trippedUntil or 0) then g.trippedUntil = untilT end
+    g.lastTripReason = reason or "throttled"
+    g.inFlightOwner = nil
+    g.inFlightItem = nil
+    g.inFlightSince = 0
+    return g.trippedUntil, dur
+  end
+  function g.Yield(a1, a2, a3)
+    local sec, now
+    if a1 == g then sec, now = a2, a3 else sec, now = a1, a2 end
     local t = tonumber(now) or MonoNow()
     local untilT = t + (tonumber(sec) or AUTO_PRICE_YIELD_SEC)
-    if untilT > (self.yieldUntil or 0) then self.yieldUntil = untilT end
+    if untilT > (g.yieldUntil or 0) then g.yieldUntil = untilT end
+    return g.yieldUntil
   end
-  function g:CanQuery(owner, isBg, now)
+  function g.CanQuery(a1, a2, a3, a4)
+    local owner, isBg, now
+    if a1 == g then owner, isBg, now = a2, a3, a4 else owner, isBg, now = a1, a2, a3 end
     local t = tonumber(now) or MonoNow()
-    if self.trippedUntil and t < self.trippedUntil then
-      return false, "tripped"
+    if not IsBlizzReady() then
+      return false, "blizz_throttled"
     end
-    if self.inFlightOwner and (self.inFlightSince or 0) > 0 then
-      local dt = t - self.inFlightSince
-      if dt >= (self.inFlightTimeoutSec or AUTO_PRICE_INFLIGHT_TIMEOUT) then
-        self.inFlightOwner = nil
-        self.inFlightItem = nil
-        self.inFlightSince = 0
-        self.consecTimeouts = (self.consecTimeouts or 0) + 1
-        if self.consecTimeouts >= AUTO_PRICE_MAX_TIMEOUTS then
-          self:Trip(AUTO_PRICE_BREAKER_SEC, "timeout", t)
-          return false, "tripped"
+    if g.inFlightOwner and (g.inFlightSince or 0) > 0 then
+      local dt = t - g.inFlightSince
+      if dt >= (g.inFlightTimeoutSec or AUTO_PRICE_INFLIGHT_TIMEOUT) then
+        g.inFlightOwner = nil
+        g.inFlightItem = nil
+        g.inFlightSince = 0
+        if isBg ~= false then
+          g.consecTimeouts = (g.consecTimeouts or 0) + 1
+          if g.consecTimeouts >= AUTO_PRICE_MAX_TIMEOUTS then
+            g:Trip(AUTO_PRICE_BREAKER_SEC, "timeout", t)
+            return false, "tripped"
+          end
         end
-      else
+      elseif isBg ~= false then
         return false, "in_flight"
       end
     end
-    if isBg then
-      if self.yieldUntil and t < self.yieldUntil then return false, "yield" end
-      local minSp = self.minSpacingSec or AUTO_PRICE_INTERVAL
-      if (self.lastQueryAt or 0) > 0 and (t - self.lastQueryAt) < minSp then
+    if g.trippedUntil and t < g.trippedUntil and isBg ~= false then
+      return false, "tripped"
+    end
+    if isBg ~= false then
+      if g.yieldUntil and t < g.yieldUntil then return false, "yield" end
+      local minSp = g.minSpacingSec or AUTO_PRICE_INTERVAL
+      if (g.lastQueryAt or 0) > 0 and (t - g.lastQueryAt) < minSp then
         return false, "spacing"
       end
     end
     return true, "ok"
   end
-  function g:BeginQuery(owner, itemID, now)
+  function g.BeginQuery(a1, a2, a3, a4)
+    local owner, itemID, now
+    if a1 == g then owner, itemID, now = a2, a3, a4 else owner, itemID, now = a1, a2, a3 end
     local t = tonumber(now) or MonoNow()
-    self.lastQueryAt = t
-    self.inFlightOwner = owner or "ComradeCraft"
-    self.inFlightItem = itemID
-    self.inFlightSince = t
+    g.lastQueryAt = t
+    g.inFlightOwner = owner or "ComradeCraft"
+    g.inFlightItem = itemID
+    g.inFlightSince = t
+    return true
   end
-  function g:EndQuery(owner, itemID, now)
-    if self.inFlightOwner == nil then return end
-    if owner == nil or self.inFlightOwner == owner or (itemID ~= nil and self.inFlightItem == itemID) then
-      self.inFlightOwner = nil
-      self.inFlightItem = nil
-      self.inFlightSince = 0
-      self.consecTimeouts = 0
+  function g.EndQuery(a1, a2, a3, a4)
+    local owner, itemID
+    if a1 == g then owner, itemID = a2, a3 else owner, itemID = a1, a2 end
+    if g.inFlightOwner == nil then return true end
+    local iid = tonumber(itemID) or 0
+    if owner == nil or owner == "*" or g.inFlightOwner == owner or (iid > 0 and g.inFlightItem == iid) then
+      g.inFlightOwner = nil
+      g.inFlightItem = nil
+      g.inFlightSince = 0
+      g.consecTimeouts = 0
+      return true
     end
+    return false
   end
   _G.ComradeAHThrottle = g
   return g
@@ -1108,9 +1140,12 @@ function ns.AutoPriceStep(nowOverride)
       local key = C.MakeItemKey and C.MakeItemKey(itemID) or { itemID = itemID }
       local sortPrice = Enum and Enum.AuctionHouseSortOrder and Enum.AuctionHouseSortOrder.Price or 0
       g:BeginQuery("ComradeCraft", itemID, nowM)
+      local prevInternal = g._internalSending
+      g._internalSending = true
       autoInFlight = true
       local okSend = pcall(C.SendSearchQuery, key, { { sortOrder = sortPrice, reverseSort = false } }, false)
       autoInFlight = false
+      g._internalSending = prevInternal and true or false
       if not okSend then
         g:EndQuery("ComradeCraft", itemID, nowM)
       end
@@ -1149,7 +1184,7 @@ local function HookAHFrameYield()
   if not (ahf and ahf.HookScript) or autoHookedFrame == ahf then return end
   autoHookedFrame = ahf
   pcall(ahf.HookScript, ahf, "OnMouseDown", function() ns.YieldAutoPrice(AUTO_PRICE_YIELD_SEC) end)
-  -- NEVER HookScript("OnKeyDown") on AuctionHouseFrame: WoW enables non-propagating keyboard capture and breaks ESCAPE!
+  -- NEVER HookScript("OnKey_Down_Disabled") on AuctionHouseFrame: WoW enables non-propagating keyboard capture and breaks ESCAPE!
   local sbar = type(ahf) == "table" and rawget(ahf, "SearchBar") or (type(ahf.SearchBar) == "table" and ahf.SearchBar or nil)
   local sb = type(sbar) == "table" and (rawget(sbar, "SearchBox") or (type(sbar.SearchBox) == "table" and sbar.SearchBox or nil)) or nil
   if type(sb) == "table" and sb.HookScript then

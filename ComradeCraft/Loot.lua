@@ -66,13 +66,22 @@ function Loot.AddTooltip(tooltip, itemID)
   if not st then return end
   tooltip:AddLine(" ")
   tooltip:AddLine("ComradeCraft", 1, 0.82, 0)
+  local meKey = ns.CharKey and ns.CharKey()
+  local isBoP = ns.IsBoP and ns.IsBoP(itemID) == true
   for _, u in ipairs(st.unknown) do
-    local canLearn = u.rank >= u.req
-    local right = canLearn and ("|cff40ff40* " .. L["can learn now"] .. "|r") or L["needs skill %d"]:format(u.req)
-    tooltip:AddDoubleLine(
-      L["Unknown by %s (%s %d/%d)"]:format(ns.ClassColored(u.key, u.class), u.prof, u.rank, u.max),
-      right, canLearn and 0.85 or 1, 1, canLearn and 0.85 or 1,
-      canLearn and 0.25 or 1, canLearn and 1 or 0.82, canLearn and 0.35 or 0.3)
+    local isMe = (u.key == meKey) or (ns.IsSameChar and ns.IsSameChar(u.key, meKey))
+    if isBoP and not isMe then
+      tooltip:AddDoubleLine(
+        L["Unknown by %s (%s %d/%d)"]:format(ns.ClassColored(u.key, u.class), u.prof, u.rank, u.max),
+        "|cff888888BoP|r", 0.55, 0.55, 0.55, 0.55, 0.55, 0.55)
+    else
+      local canLearn = u.rank >= u.req
+      local right = canLearn and ("|cff40ff40* " .. L["can learn now"] .. "|r") or L["needs skill %d"]:format(u.req)
+      tooltip:AddDoubleLine(
+        L["Unknown by %s (%s %d/%d)"]:format(ns.ClassColored(u.key, u.class), u.prof, u.rank, u.max),
+        right, canLearn and 0.85 or 1, 1, canLearn and 0.85 or 1,
+        canLearn and 0.25 or 1, canLearn and 1 or 0.82, canLearn and 0.35 or 0.3)
+    end
   end
   if #st.known > 0 then
     local names = {}

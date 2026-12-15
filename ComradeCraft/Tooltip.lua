@@ -181,7 +181,12 @@ local function Hooked(tooltip, id)
 end
 ns.TooltipHook = Hooked
 
-if TooltipDataProcessor and Enum and Enum.TooltipDataType then
+local kit = type(_G) == "table" and rawget(_G, "ComradeTooltipKit") or nil
+if type(kit) == "table" and type(kit.RegisterItemSection) == "function" then
+  kit.RegisterItemSection("craft_item_info", 30, function(tooltip, ctx)
+    if ctx and ctx.itemID then Hooked(tooltip, ctx.itemID) end
+  end)
+elseif TooltipDataProcessor and Enum and Enum.TooltipDataType then
   TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tooltip, data)
     if type(tooltip) == "table" and type(tooltip[0]) == "userdata" and tooltip ~= GameTooltip and tooltip ~= ItemRefTooltip then return end
     if data and data.id then Hooked(tooltip, data.id) end
@@ -246,7 +251,7 @@ end
 local function SpellName(id)
   local name = (C_Spell and C_Spell.GetSpellName and C_Spell.GetSpellName(id))
     or (GetSpellInfo and GetSpellInfo(id))
-  return name or ("spell:" .. id)
+  return name or (_G.ComradeCraft and id and _G.ComradeCraft.GetRecipeDisplayName and _G.ComradeCraft.GetRecipeDisplayName(id)) or ("spell:" .. tostring(id or 0))
 end
 ns.ItemName, ns.SpellName = ItemName, SpellName
 
@@ -744,7 +749,11 @@ function ns.DescribeNeed(p, c, full)
         made[item] = true
         if toMake > 0 then
           detail = ReagentList(sub, craftsToMake)
-          text = ns.L["Craft %d %s (%s)"]:format(toMake, ItemName(item), detail)
+          if qty > 1 then
+            text = ("%dx %s (-> %d %s: %s)"):format(craftsToMake, SpellName(sub), toMake, ItemName(item), detail)
+          else
+            text = ns.L["Craft %d %s (%s)"]:format(toMake, ItemName(item), detail)
+          end
           if fromStock > 0 then
             text = text .. ns.L[" + %d from stock"]:format(fromStock)
             detail = detail .. ns.L[" + %d from stock"]:format(fromStock)
@@ -756,15 +765,21 @@ function ns.DescribeNeed(p, c, full)
           detail = ns.L["already in your bags"]
         end
         entries[#entries + 1] = { kind = "craft", spell = sub, item = item, text = text, stock = toMake == 0,
-          fromStock = fromStock, wanted = wanted,
+          fromStock = fromStock, wanted = wanted, yield = qty,
           n = toMake > 0 and toMake or fromStock, crafts = craftsToMake, label = ItemName(item), detail = detail }
       end
     end
     local mainRec = ns.Recipes and ns.Recipes[step.spell]
-    entries[#entries + 1] = { kind = "craft", spell = step.spell, item = mainRec and mainRec[5] or 0,
-      text = ns.L["Craft %dx %s (%s)"]:format(Up(step.crafts), SpellName(step.spell),
-        ReagentList(step.spell, Up(step.crafts))),
-      n = Up(step.crafts), crafts = Up(step.crafts), label = SpellName(step.spell), detail = ReagentList(step.spell, Up(step.crafts)) }
+    local mainQty = mainRec and math.max(1, mainRec[6] or 1) or 1
+    local mainItem = mainRec and mainRec[5] or 0
+    local mainCrafts = Up(step.crafts)
+    if mainItem and mainItem ~= 0 then
+      stock[mainItem] = (stock[mainItem] or 0) + mainCrafts * mainQty
+    end
+    entries[#entries + 1] = { kind = "craft", spell = step.spell, item = mainItem, yield = mainQty,
+      text = ns.L["Craft %dx %s (%s)"]:format(mainCrafts, SpellName(step.spell),
+        ReagentList(step.spell, mainCrafts)),
+      n = mainCrafts, crafts = mainCrafts, label = SpellName(step.spell), detail = ReagentList(step.spell, mainCrafts) }
     local v, ok = MatsCost(step.spell, Up(step.crafts), made)
     stepCost, stepComplete = stepCost + v, stepComplete and ok
     local range = ("%d-%d"):format(step.from, step.to)

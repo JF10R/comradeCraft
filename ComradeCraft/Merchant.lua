@@ -82,12 +82,14 @@ function Merchant.RecipeItems()
     if id and not seen[id] then
       local st = ns.Loot.RecipeStatus(id)
       if st and #st.unknown > 0 then
-        local bop = ns.IsBoP and ns.IsBoP(id)
+        -- Strictly require confirmed non-BoP (`false`) before recommending a vendor recipe for another char!
+        local tradeable = (not ns.IsBoP) or (ns.IsBoP(id) == false)
         local who, canLearn, forMe = {}, false, false
         for _, u in ipairs(st.unknown) do
-          if not bop or u.key == meKey then
+          local isMe = (u.key == meKey) or (ns.IsSameChar and ns.IsSameChar(u.key, meKey))
+          if tradeable or isMe then
             if u.rank >= u.req then canLearn = true end
-            if u.key == meKey then forMe = true end
+            if isMe then forMe = true end
             who[#who + 1] = ns.DisplayName(u.key)
           end
         end

@@ -34,6 +34,28 @@ local function Print(msg)
 end
 ns.Print = Print
 
+-- WoW Forever 1.60.1 bag-slot helpers (supports Reagent Bag 5 even when NUM_REAGENTBAG_SLOTS is nil).
+function ns.GetReagentBagCount()
+  local n = (type(NUM_REAGENTBAG_SLOTS) == "number" and NUM_REAGENTBAG_SLOTS)
+    or (Constants and Constants.InventoryConstants and Constants.InventoryConstants.NumReagentBagSlots)
+    or 0
+  if n <= 0 then
+    local base = NUM_BAG_SLOTS or 4
+    local total = (type(NUM_TOTAL_EQUIPPED_BAG_SLOTS) == "number" and NUM_TOTAL_EQUIPPED_BAG_SLOTS) or 0
+    if total > base then n = total - base end
+  end
+  if n <= 0 and C_Container and C_Container.GetContainerNumSlots then
+    local extra = (NUM_BAG_SLOTS or 4) + 1
+    local bankFirst = Enum and Enum.BagIndex and Enum.BagIndex.BankBag_1
+    if (not bankFirst or bankFirst > extra) and (C_Container.GetContainerNumSlots(extra) or 0) > 0 then n = 1 end
+  end
+  return n
+end
+
+function ns.GetMaxPlayerBag()
+  return (NUM_BAG_SLOTS or 4) + ns.GetReagentBagCount()
+end
+
 -- Generic external provider registry (100% standalone: optional companion addons may register
 -- callbacks without hardcoding globals). Supported optional methods on `tbl`:
 --   getBook(itemID, house)          -> { p1, q1, p2, qty, levels = { { price, qty }, ... } } | nil
@@ -350,7 +372,7 @@ local function JoinSurname(first, surname)
   return first .. tail
 end
 
--- Full character name of `unit`: on WoW Forever joins First + Surname ("Jhf Mage"),
+-- Full character name of `unit`: on WoW Forever joins First + Surname ("First Surname"),
 -- never silently dropping the 2nd return value of UnitNameUnmodified / UnitName.
 function ns.UnitFullName(unit)
   unit = unit or "player"
@@ -918,7 +940,7 @@ local function CleanBrokenCharKeys()
     local cleanBare = bare:gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s+", " ")
     local surname = cleanBare:match("%s+(%S+)$")
     local nr = NormRealm(r)
-    -- Also repair Forever keys where surname was mistaken for realm ("Jhf Mage-Mage"),
+    -- Also repair Forever keys where surname was mistaken for realm ("First Surname-Mage"),
     -- and unify Forever regionally-unique two-part names across realm spelling variants.
     local bogusSurname = surname and nr ~= "" and nr == NormRealm(surname)
     if (nr == "" or aliases[nr] or bogusSurname or (twoPart and surname ~= nil)) and normCur ~= "" then
@@ -971,7 +993,7 @@ local function CleanBrokenCharKeys()
       end
     end
   end
-  -- Forever migration: upgrade legacy first-name-only keys ("Mirandaa-<realm>", "Jhf-<realm>")
+  -- Forever migration: upgrade legacy first-name-only keys ("Mirandaa-<realm>", "First-<realm>")
   -- to full two-part names using current player, existing 2-word chars, and same-realm guildmates
   -- (never friends list or names belonging to known peers/remote/directory entries).
   if realm and twoPart then
@@ -1136,7 +1158,7 @@ end
 -- Every character the group views show: this account's characters plus the ones received
 -- from peers the player included (Sync.lua). Local characters always win on a key clash,
 -- and any residual duplicates (realm spelling or 1-word/2-word Forever variants) are collapsed
--- so a character — especially the active player — can never appear twice.
+-- so a character - especially the active player - can never appear twice.
 -- Built once per frame (GetTime) and shared: callers must not modify the returned table.
 local allMemo, allMemoT, allMemoDB
 function ns.InvalidateAllChars()
@@ -1495,7 +1517,27 @@ end
 -- Recomputes the current character's needs and redraws the window, coalesced: a burst
 -- of events (Create All, looting) triggers one recompute 0.3 s after the last one.
 -- Defers heavy recomputation while in combat so mid-fight looting/consumables cause zero spikes.
-local refreshPending, refreshTimer, combatRefreshPending, auditDirty = false, false, false, false
+local function IsAnyCraftStationOpen()
+  local f = _G and _G.ComradeCraftFrame
+  if f and f.IsShown and f:IsShown() then return true end
+  if AuctionHouseFrame and AuctionHouseFrame.IsShown and AuctionHouseFrame:IsShown() then return true end
+  if MailFrame and MailFrame.IsShown and MailFrame:IsShown() then return true end
+  if MerchantFrame and MerchantFrame.IsShown and MerchantFrame:IsShown() then return true end
+  if BankFrame and BankFrame.IsShown and BankFrame:IsShown() then return true end
+  if TradeFrame and TradeFrame.IsShown and TradeFrame:IsShown() then return true end
+  if TradeSkillFrame and TradeSkillFrame.IsShown and TradeSkillFrame:IsShown() then return true end
+  return false
+end
+
+local refreshPending, refreshTimer, combatRefreshPending, auditDirty, needsDeferred = false, false, false, false, false
+function ns.FlushDeferredNeeds()
+  if not needsDeferred then return end
+  needsDeferred = false
+  if ns.UpdateNeeds and ComradeCraftDB and ComradeCraftDB.chars then
+    ns.UpdateNeeds(ns.CharData())
+  end
+end
+
 function ns.RequestRefresh(keepAudit)
   if not keepAudit then auditDirty = true end
   if InCombatLockdown and InCombatLockdown() then
@@ -1503,7 +1545,15 @@ function ns.RequestRefresh(keepAudit)
     return
   end
   local mailOpen = MailFrame and MailFrame.IsShown and MailFrame:IsShown() and true or false
-  if refreshPending and not (mailOpen and C_Timer and C_Timer.NewTimer) then return end
+  local ahOpen = AuctionHouseFrame and AuctionHouseFrame.IsShown and AuctionHouseFrame:IsShown() and true or false
+  local anyOpen = IsAnyCraftStationOpen()
+  local isLiveWoW = type(UIParent) == "table" and type(rawget(UIParent, 0)) == "userdata"
+  -- Coalesce burst events cleanly in live WoW:
+  --   * Open world (no station): 5.0s idle coalesce + defer heavy UpdateNeeds DP until a station/window opens!
+  --   * AH / Mailbox open: 1.5s trailing coalesce so rapid posting / Open-All mail NEVER runs UpdateNeeds() between clicks!
+  --   * Craft / TradeSkill / Bank / Merchant / Trade: 0.30s responsive refresh
+  local delay = (isLiveWoW and (ahOpen or mailOpen)) and 1.50 or ((isLiveWoW and not anyOpen) and 5.0 or (mailOpen and 0.75 or 0.30))
+  if refreshPending and not (C_Timer and C_Timer.NewTimer) then return end
   local function run()
     refreshPending = false
     refreshTimer = nil
@@ -1518,7 +1568,15 @@ function ns.RequestRefresh(keepAudit)
     if ns.ClearGiveCache then ns.ClearGiveCache() end
     if ns.PruneInTransit then ns.PruneInTransit() end
     if ns.Reserve and ns.Reserve.Prune then ns.Reserve.Prune() end
-    if ns.UpdateNeeds and ComradeCraftDB and ComradeCraftDB.chars then ns.UpdateNeeds(ns.CharData()) end
+    local stationOpenNow = IsAnyCraftStationOpen()
+    local liveNow = type(UIParent) == "table" and type(rawget(UIParent, 0)) == "userdata"
+    if liveNow and not stationOpenNow then
+      -- Open-world farming: NEVER freeze WoW for 650-850ms recomputing 1-300 DP while ComradeCraft is closed!
+      needsDeferred = true
+    else
+      needsDeferred = false
+      if ns.UpdateNeeds and ComradeCraftDB and ComradeCraftDB.chars then ns.UpdateNeeds(ns.CharData()) end
+    end
     if ns.Alerts then ns.Alerts.CheckMats() end
     if ns.Wishlist then ns.Wishlist.CheckReady() ns.Wishlist.RefreshTracker() end
     if ns.RefreshFarm then ns.RefreshFarm() end -- farming tracker + completed assignments
@@ -1537,18 +1595,39 @@ function ns.RequestRefresh(keepAudit)
   if C_Timer and C_Timer.NewTimer then
     if refreshTimer and refreshTimer.Cancel then refreshTimer:Cancel() end
     refreshPending = true
-    refreshTimer = C_Timer.NewTimer(mailOpen and 0.75 or 0.30, run)
+    refreshTimer = C_Timer.NewTimer(delay, run)
   elseif C_Timer and C_Timer.After then
     refreshPending = true
-    C_Timer.After(0.3, run)
+    C_Timer.After(delay, run)
   else
     run()
   end
 end
+for _, stEv in ipairs({ "AUCTION_HOUSE_SHOW", "MAIL_SHOW", "MERCHANT_SHOW", "BANKFRAME_OPENED", "TRADE_SHOW", "TRADE_SKILL_SHOW" }) do
+  ns.On(stEv, function()
+    if needsDeferred then
+      if C_Timer and C_Timer.After and type(UIParent) == "table" and type(rawget(UIParent, 0)) == "userdata" then
+        C_Timer.After(0.12, ns.FlushDeferredNeeds)
+      else
+        ns.FlushDeferredNeeds()
+      end
+    end
+  end)
+end
 ns.On("PLAYER_REGEN_ENABLED", function()
   if combatRefreshPending then
     combatRefreshPending = false
-    ns.RequestRefresh(not auditDirty)
+    if C_Timer and C_Timer.After and type(UIParent) == "table" and type(rawget(UIParent, 0)) == "userdata" then
+      C_Timer.After(1.20, function()
+        if not (InCombatLockdown and InCombatLockdown()) then
+          ns.RequestRefresh(not auditDirty)
+        else
+          combatRefreshPending = true
+        end
+      end)
+    else
+      ns.RequestRefresh(not auditDirty)
+    end
   end
 end)
 

@@ -69,7 +69,10 @@ ns.On("AUCTION_HOUSE_SHOW", function()
   local map = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
   if map and NEUTRAL_MAPS[map] then neutralAH = true end
 end)
-ns.On("AUCTION_HOUSE_CLOSED", function() neutralAH = false end)
+ns.On("AUCTION_HOUSE_CLOSED", function()
+  neutralAH = false
+  if ns.InvalidateNeedsCache then ns.InvalidateNeedsCache() end
+end)
 function ns.IsNeutralAH() return neutralAH end
 local AH_REF_TTL = 7 * 86400 -- scanned prices kept this long as deal benchmarks (ns.ReferencePrice)
 
@@ -100,14 +103,18 @@ local NIL = {}
 function ns.BeginPriceMemo()
   memoDepth = memoDepth + 1
   if memoDepth == 1 then
-    memo = { tsm = {}, auc = {}, ps = {}, resale = {}, sold = {}, de = {}, opts = {} }
+    memo = { tsm = {}, auc = {}, ps = {}, resale = {}, sold = {}, de = {}, opts = {}, iv = {}, bop = {}, rlc = {} }
   end
 end
 function ns.EndPriceMemo()
   if memoDepth <= 1 then memo, memoDepth = nil, 0 else memoDepth = memoDepth - 1 end
 end
 function ns.ClearPriceMemo()
-  if memo then memo = { tsm = {}, auc = {}, ps = {}, resale = {}, sold = {}, de = {}, opts = {} } end
+  if memo then memo = { tsm = {}, auc = {}, ps = {}, resale = {}, sold = {}, de = {}, opts = {}, iv = {}, bop = {}, rlc = {} } end
+  if ns.InvalidateNeedsCache then ns.InvalidateNeedsCache() end
+end
+function ns.GetPriceMemo()
+  return memo
 end
 
 local function HasTSM() return TSM_API ~= nil and TSM_API.GetCustomPriceValue ~= nil end
@@ -261,12 +268,25 @@ end
 -- Value of one item in copper: merchant buy price for vendor reagents, else AH price if a
 -- source is plugged in (ns.PriceSource), else merchant sell price. Min 1.
 function ns.ItemValue(item)
+  if memo then
+    local c = memo.iv[item]
+    if c ~= nil then return c end
+  end
   local p = ns.ItemPrices and ns.ItemPrices[item]
-  if ns.IsVendorItem(item) and p and p[2] > 0 then return p[2] end
-  local v = ns.PriceSource and ns.PriceSource(item)
-  if v and v > 0 then return v end
-  if p then v = p[1] end
-  return math.max(1, v or 1)
+  local res
+  if ns.IsVendorItem(item) and p and p[2] > 0 then
+    res = p[2]
+  else
+    local v = ns.PriceSource and ns.PriceSource(item)
+    if v and v > 0 then
+      res = v
+    else
+      if p then v = p[1] end
+      res = math.max(1, v or 1)
+    end
+  end
+  if memo then memo.iv[item] = res end
+  return res
 end
 
 -- AH deposit, per item: measured when you post (Shopping.lua), else merchant price x ratio.
@@ -370,18 +390,28 @@ end
 -- True for Bind on Pickup (1) and Quest (4) items: cannot be auctioned or mailed to others.
 function ns.IsBoP(item)
   if not item or item == 0 then return false end
+  if memo then
+    local c = memo.bop[item]
+    if c ~= nil then return c ~= NIL and c or nil end
+  end
   local get = (C_Item and C_Item.GetItemInfo) or GetItemInfo
   local bind = get and select(14, get(item))
   local meta = bind == nil and ns.ItemMeta and ns.ItemMeta[item]
   if meta then bind = meta[1] end -- cold cache: the client's own data (ItemSparse)
   if bind == nil then -- not cached yet: ask the client ONCE; never loop on non-existent hotfix/SoD IDs
-    if ns.bindFailed and ns.bindFailed[item] then return nil end
+    if ns.bindFailed and ns.bindFailed[item] then
+      if memo then memo.bop[item] = NIL end
+      return nil
+    end
     ns.bindUnknown = ns.bindUnknown or {} -- plans re-run once settled (UI/Window.lua)
     ns.bindUnknown[item] = true
     if ns.RequestItemData then ns.RequestItemData(item) end
+    if memo then memo.bop[item] = NIL end
     return nil
   end
-  return bind == 1 or bind == 4
+  local res = bind == 1 or bind == 4
+  if memo then memo.bop[item] = res end
+  return res
 end
 
 -- What you can expect to sell an item for: the lowest of the live price, TSM's market value,
@@ -412,8 +442,13 @@ end
 -- What one crafted item brings back, three ways: merchant sell price, disenchant (AH value
 -- of its mats; nil if unknown), auction house (price - 5% cut - expected deposit loss; nil
 -- without a price source or for BoP items). deposit = the full deposit, for display.
+local EMPTY_RESALE = { vendor = 0 }
 function ns.ResaleOptions(item)
-  if not item or item == 0 then return { vendor = 0 } end
+  if not item or item == 0 then return EMPTY_RESALE end
+  if memo then
+    local c = memo.opts[item]
+    if c ~= nil then return c end
+  end
   local p = ns.ItemPrices and ns.ItemPrices[item]
   local vendor = p and p[1] or 0
   if vendor == 0 then
@@ -429,6 +464,7 @@ function ns.ResaleOptions(item)
     o.deposit = ns.AuctionDeposit(item)
     o.ah = ah * 0.95 - o.deposit * ns.DepositLoss(item)
   end
+  if memo then memo.opts[item] = o end
   return o
 end
 

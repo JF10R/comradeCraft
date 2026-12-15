@@ -50,12 +50,16 @@ function ns.UnitCost(item, can, memo, depth, visiting)
   visiting[item] = true
   local best, via, truncated = ns.BuyCost(item, 1), nil, depth >= 4
   if depth < 4 then
-    for _, spell in ipairs(ProducersOf(item) or {}) do
-      if can[spell] and not (ns.IsCooldownRecipe and ns.IsCooldownRecipe(spell)) then
-        local c, subTrunc = ns.RecipeMatsCost(spell, can, memo, depth + 1, visiting)
-        if subTrunc then truncated = true end
-        c = c and c / math.max(1, ns.Recipes[spell][6])
-        if c and (not best or c < best) then best, via = c, spell end
+    local prods = ProducersOf(item)
+    if prods then
+      for i = 1, #prods do
+        local spell = prods[i]
+        if can[spell] and not (ns.IsCooldownRecipe and ns.IsCooldownRecipe(spell)) then
+          local c, subTrunc = ns.RecipeMatsCost(spell, can, memo, depth + 1, visiting)
+          if subTrunc then truncated = true end
+          c = c and c / math.max(1, ns.Recipes[spell][6])
+          if c and (not best or c < best) then best, via = c, spell end
+        end
       end
     end
   end

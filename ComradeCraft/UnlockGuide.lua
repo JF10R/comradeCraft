@@ -685,7 +685,7 @@ end
 -- =========================================================================
 -- Human-Capital Milestone Planner (v10.0.0 WP5)
 -- Strictly resolves requiredSkill from LibProfessionDB-1.0 (difficulty[1] /
--- requiredSkill) — NEVER confusing Recipes.lua r[2] (yellowSkill) for reqSkill!
+-- requiredSkill) - NEVER confusing Recipes.lua r[2] (yellowSkill) for reqSkill!
 -- Checks ComradeCraftDB.chars[ck].known + cooldowns FIRST and excludes any
 -- already-known spell from locked unlock targets.
 -- =========================================================================

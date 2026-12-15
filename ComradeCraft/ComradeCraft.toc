@@ -106,4 +106,8 @@ UI\Group.lua
 UI\Social.lua
 Options.lua
 UI\Window.lua
+Engine\SkillUpExactDP.lua
+Engine\CanariHotfixDBC.lua
+Engine\GalloMultiHop.lua
+Engine\EngineBridge.lua
 BusRegister.lua

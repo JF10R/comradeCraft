@@ -11,6 +11,39 @@ local ALERT_COOLDOWN = 600 -- seconds per zone before re-toasting on entry
 local lastZoneAlert = {}
 
 local G = type(_G) == "table" and _G or {}
+local SECONDARY_LINES = { [129] = true, [185] = true, [356] = true } -- First Aid, Cooking, Fishing
+
+function Radar.Enabled()
+  local db = G.ComradeCraftDB
+  if db and db.settings and db.settings.zoneRadar == false then return false end
+  return true
+end
+
+function Radar.SetEnabled(on)
+  local db = G.ComradeCraftDB
+  if not db then return end
+  db.settings = db.settings or {}
+  db.settings.zoneRadar = on and true or false
+  if ns.Alerts and ns.Alerts.Set then ns.Alerts.Set("zone", on and true or false) end
+  Radar.Invalidate()
+  if ns.RefreshWindow then ns.RefreshWindow() end
+end
+
+function Radar.FriendsOn()
+  local db = G.ComradeCraftDB
+  if db and db.settings and db.settings.zoneRadarFriends == false then return false end
+  return true
+end
+
+function Radar.SetFriendsOn(on)
+  local db = G.ComradeCraftDB
+  if not db then return end
+  db.settings = db.settings or {}
+  db.settings.zoneRadarFriends = on and true or false
+  Radar.Invalidate()
+  if ns.RefreshWindow then ns.RefreshWindow() end
+end
+
 local function GetBus()
   if type(G.LibStub) == "table" and type(G.LibStub.GetLibrary) == "function" then
     local lib = G.LibStub:GetLibrary("LibComradeBus-1.0", true)
@@ -181,7 +214,7 @@ function Radar.GetQuestCraft(itemOrSpellID)
     res.badge = "[Quest]"
     return res
   end
-  -- Live check via LibComradeBus quest.forItem@1 or ComradeRoadmapAPI
+  -- Live check via LibComradeBus quest.forItem@1 or 
   local checkItem = itemOrSpellID
   if ns.Recipes and ns.Recipes[itemOrSpellID] and (ns.Recipes[itemOrSpellID][5] or 0) > 0 then
     checkItem = ns.Recipes[itemOrSpellID][5]
@@ -201,7 +234,7 @@ function Radar.GetQuestCraft(itemOrSpellID)
       }
     end
   end
-  local rm = G.ComradeRoadmapAPI
+  local rm = nil
   if type(rm) == "table" and type(rm.GetUpcomingCraftableQuestItems) == "function" then
     local ok, list = pcall(rm.GetUpcomingCraftableQuestItems)
     if ok and type(list) == "table" then
@@ -342,6 +375,56 @@ function Radar.ScorePatternValue(entry)
   }
 end
 
+local function IsTradeableToOthers(itemID)
+  if not (itemID and itemID > 0) then return false end
+  if not ns.IsBoP then return true end
+  -- Strictly require confirmed non-BoP (`false`). BoP (`true`) or cold-cache (`nil`, triggers RequestItemData)
+  -- must NEVER trigger a "buy/farm for friend" toast!
+  return ns.IsBoP(itemID) == false
+end
+
+local function IsMeKey(ckey, meKey)
+  if not (ckey and meKey) then return false end
+  return ckey == meKey or (ns.IsSameChar and ns.IsSameChar(ckey, meKey)) or false
+end
+
+-- Anti-spam relevance gate for friends & idle secondary professions (Cooking/First Aid/Fishing):
+-- prevents low-level vendor/drop spam when a friend (or bank alt) has unlevelled Cooking/First Aid
+-- or an unknown recipe far outside their current skill window.
+local function IsRelevantRadarTarget(ckey, charData, line, rank, reqSkill, curCharKey, isRareOrBiS)
+  local isMe = IsMeKey(ckey, curCharKey)
+  if isMe then return true end
+  local isPeer = charData and charData.peer and true or false
+  if isPeer and not Radar.FriendsOn() then return false end
+  rank = tonumber(rank) or 0
+  reqSkill = tonumber(reqSkill) or 0
+  local clvl = tonumber(charData and charData.level) or 0
+  if line and SECONDARY_LINES[line] then
+    local hasPlan = charData and charData.needs and charData.needs[line] ~= nil
+    if (rank <= 20 and clvl >= 15) or (isPeer and not hasPlan and rank < 125) then
+      return false
+    end
+  end
+  if isPeer and (not isRareOrBiS) and reqSkill > 0 then
+    if reqSkill < rank - 40 or reqSkill > rank + 40 then
+      return false
+    end
+  end
+  return true
+end
+
+local function FormatRadarWho(names, includesMe, profName, isVendor)
+  if #names == 0 then return "" end
+  local tag = table.concat(names, ", ")
+  local profSuffix = (profName and profName ~= "") and (" (" .. profName .. ")") or ""
+  if includesMe and #names == 1 then
+    return L["For you"] .. profSuffix
+  elseif not includesMe then
+    return (isVendor and L["Buy for %s"] or L["For %s"]):format(tag) .. profSuffix
+  end
+  return tag .. profSuffix
+end
+
 -- Returns scored high-value detour candidates in `uiMap` (or across all maps if uiMap == nil).
 function Radar.GetHighValueDetours(uiMap, opts)
   opts = type(opts) == "table" and opts or {}
@@ -349,11 +432,24 @@ function Radar.GetHighValueDetours(uiMap, opts)
   local fcode = (mineFaction == "Alliance" or mineFaction == "A") and "A"
     or ((mineFaction == "Horde" or mineFaction == "H") and "H" or nil)
   local minProfit = tonumber(opts.minProfit) or 0
+  local meKey = ns.CharKey and ns.CharKey()
   local out = {}
   for _, v in ipairs(Radar.HIGH_VALUE_VENDORS) do
     local mapMatch = (not uiMap) or (v.uiMap == uiMap)
     local facMatch = (not fcode) or v.faction == "AH" or v.faction == fcode
-    if mapMatch and facMatch then
+    local bopBlocked = false
+    if mapMatch and facMatch and v.recipeItem and v.recipeItem > 0 and ns.IsBoP and ns.IsBoP(v.recipeItem) == true then
+      -- BoP recipe cannot be flipped on AH or traded to friends: only show if current char can learn it.
+      local st = ns.Loot and ns.Loot.RecipeStatus and ns.Loot.RecipeStatus(v.recipeItem)
+      local selfNeeds = false
+      if st and st.unknown then
+        for _, u in ipairs(st.unknown) do
+          if IsMeKey(u.key, meKey) then selfNeeds = true; break end
+        end
+      end
+      bopBlocked = not selfNeeds
+    end
+    if mapMatch and facMatch and not bopBlocked then
       local sc = Radar.ScorePatternValue(v)
       if sc and (sc.estProfit >= minProfit or sc.score > 0) then
         out[#out + 1] = {
@@ -483,6 +579,7 @@ function Radar.Scan(uiMap)
   if not uiMap then return {}, nil end
   local now = time and time() or 0
   local ckey = tostring(uiMap) .. "|" .. tostring(radarGen) .. "|" .. tostring(ComradeCraftDB)
+    .. "|" .. tostring(Radar.FriendsOn())
     .. "|" .. tostring(LibQuestieDB) .. "|" .. tostring(UnitFactionGroup and UnitFactionGroup("player"))
   if radarCache and radarCacheKey == ckey and (now - radarCache.t) <= 3 then
     return radarCache.out, radarCache.zoneName
@@ -516,7 +613,8 @@ function Radar.Scan(uiMap)
           local clvl = tonumber(c.level) or (ckey == curCharKey and UnitLevel and tonumber(UnitLevel("player"))) or 60
           if clvl >= reqLvl then
             for _, p in pairs(c.professions or {}) do
-              if p.skillLine == line and (p.max or 0) <= cap and (p.rank or 0) >= cap - 25 then
+              if p.skillLine == line and (p.max or 0) <= cap and (p.rank or 0) >= cap - 25
+                and IsRelevantRadarTarget(ckey, c, line, p.rank, cap, curCharKey, true) then
                 who[#who + 1] = ns.DisplayName(ckey)
                 if ckey == curCharKey then includesMe = true end
               end
@@ -541,18 +639,32 @@ function Radar.Scan(uiMap)
   end
 
   -- 2. Verified ForeverDB vendors in this zone selling recipes unknown by someone in the group.
+  -- Strictly filter out BoP (or uncached-bind) recipes unless the CURRENT character needs them!
   if ns.ForeverDB and ns.ForeverDB.AllVendors and ns.Loot and ns.Loot.RecipeStatus then
     for itemID, v in pairs(ns.ForeverDB.AllVendors()) do
       if v.map == uiMap then
         local st = ns.Loot.RecipeStatus(itemID)
         if st and st.unknown and #st.unknown > 0 then
-          local who = {}
-          for i = 1, math.min(3, #st.unknown) do who[#who + 1] = ns.DisplayName(st.unknown[i].key) end
-          Push("fv:" .. itemID, {
-            kind = "vendor", prio = 2, item = itemID, npc = v.npc, npcName = v.name,
-            x = v.x, y = v.y, label = ns.ItemName and ns.ItemName(itemID) or ("item:" .. itemID),
-            who = table.concat(who, ", "),
-          })
+          local tradeable = IsTradeableToOthers(itemID)
+          local who, includesMe = {}, false
+          local profName = (st.line and ns.ProfName and ns.ProfName(st.line)) or (st.unknown[1] and st.unknown[1].prof) or ""
+          for i = 1, #st.unknown do
+            local u = st.unknown[i]
+            local isMe = IsMeKey(u.key, curCharKey)
+            local chData = chars[u.key]
+            if (tradeable or isMe) and IsRelevantRadarTarget(u.key, chData, st.line, u.rank, st.req, curCharKey, st.isRankBook) then
+              who[#who + 1] = ns.DisplayName(u.key)
+              if isMe then includesMe = true end
+              if #who >= 3 then break end
+            end
+          end
+          if #who > 0 then
+            Push("fv:" .. itemID, {
+              kind = "vendor", prio = 2, item = itemID, npc = v.npc, npcName = v.name,
+              x = v.x, y = v.y, label = ns.ItemName and ns.ItemName(itemID) or ("item:" .. itemID),
+              who = FormatRadarWho(who, includesMe, profName, true),
+            })
+          end
         end
       end
     end
@@ -561,10 +673,13 @@ function Radar.Scan(uiMap)
   -- 3. Unlearned BiS patterns (for self or group) whose vendor, rare mob, or targeted drop is in `uiMap`.
   local lib = LibStub and LibStub("LibProfessionDB-1.0", true)
   local patSpells = {}
-  local meKey = ns.CharKey and ns.CharKey()
+  local meKey = curCharKey
   if meKey and ns.Audit and ns.Audit.PatternsForCrafter then
     for _, p in ipairs(ns.Audit.PatternsForCrafter(meKey)) do
-      patSpells[p.spell] = p
+      patSpells[p.spell] = {
+        spell = p.spell, item = p.item, recipeItem = p.recipeItem,
+        forList = p.forList, crafter = meKey,
+      }
     end
   end
   if ns.Audit and ns.Audit.Run then
@@ -573,36 +688,56 @@ function Radar.Scan(uiMap)
         if not patSpells[p.spell] then
           patSpells[p.spell] = {
             spell = p.spell, item = p.item, recipeItem = p.recipeItem,
-            forList = { { key = grp.targetKey } },
+            forList = { { key = grp.targetKey } }, crafter = p.crafter,
           }
         end
       end
     end
   end
   for spell, p in pairs(patSpells) do
-    local src = lib and lib.GetRecipeSources and lib:GetRecipeSources(spell)
-    if src then
-      local who = {}
-      for i = 1, math.min(3, #(p.forList or {})) do
-        who[#who + 1] = ns.DisplayName(p.forList[i].key)
+    local recItem = p.recipeItem or 0
+    local canLearnSelf = IsMeKey(p.crafter, meKey)
+    local rec = ns.Recipes and ns.Recipes[spell]
+    local patLine = rec and rec[1] or nil
+    local patReq = rec and rec[2] or 0
+    local crafterCh = p.crafter and chars[p.crafter] or nil
+    local crafterRank = 0
+    if crafterCh and patLine then
+      for _, pr in pairs(crafterCh.professions or {}) do
+        if pr.skillLine == patLine then crafterRank = pr.rank or 0; break end
       end
-      local whoTxt = table.concat(who, ", ")
+    end
+    local recAllowed = (canLearnSelf or (recItem > 0 and IsTradeableToOthers(recItem)))
+      and IsRelevantRadarTarget(p.crafter, crafterCh, patLine, crafterRank, patReq, meKey, true)
+    local src = recAllowed and lib and lib.GetRecipeSources and lib:GetRecipeSources(spell) or nil
+    if src then
+      local who, includesMe = {}, false
+      for i = 1, math.min(3, #(p.forList or {})) do
+        local fk = p.forList[i].key
+        if IsMeKey(fk, meKey) or Radar.FriendsOn() or not (chars[fk] and chars[fk].peer) then
+          who[#who + 1] = ns.DisplayName(fk)
+          if IsMeKey(fk, meKey) then includesMe = true end
+        end
+      end
+      local profName = patLine and ns.ProfName and ns.ProfName(patLine) or ""
+      local whoVend = FormatRadarWho(who, includesMe, profName, true)
+      local whoDrop = FormatRadarWho(who, includesMe, profName, false)
       local patLabel = (p.item and p.item ~= 0 and ns.ItemName and ns.ItemName(p.item)) or ns.SpellName(spell)
       -- Vendors in this zone
       for _, e in ipairs(src.vendor or {}) do
-        if FriendlyNpc(e.id) then
+        if #who > 0 and FriendlyNpc(e.id) then
           local sp = SpawnInMap(e.id, uiMap, ndb, zdb)
           if sp then
             Push("pv:" .. spell .. ":" .. e.id, {
               kind = "vendor", prio = 2, spell = spell, item = p.recipeItem or p.item or 0,
-              npc = e.id, npcName = sp.name, x = sp.x, y = sp.y, label = patLabel, who = whoTxt,
+              npc = e.id, npcName = sp.name, x = sp.x, y = sp.y, label = patLabel, who = whoVend,
             })
           end
         end
       end
       -- Rare mobs or targeted drops (<= 30 mobs) in this zone
       local drops = src.drop
-      if drops and #drops > 0 and (drops.total or #drops) <= 30 then
+      if #who > 0 and drops and #drops > 0 and (drops.total or #drops) <= 30 then
         local rate = ns.DropRateText and ns.DropRateText(p.recipeItem, spell)
         for _, e in ipairs(drops) do
           local sp = SpawnInMap(e.id, uiMap, ndb, zdb)
@@ -611,7 +746,7 @@ function Radar.Scan(uiMap)
               kind = sp.rare and "rare" or "pattern", prio = sp.rare and 1 or 3,
               spell = spell, item = p.recipeItem or p.item or 0,
               npc = e.id, npcName = sp.name, rare = sp.rare,
-              x = sp.x, y = sp.y, rate = rate, label = patLabel, who = whoTxt,
+              x = sp.x, y = sp.y, rate = rate, label = patLabel, who = whoDrop,
             })
             break -- one representative spawn per pattern in this zone
           end
@@ -620,18 +755,29 @@ function Radar.Scan(uiMap)
     end
   end
 
-  -- 4. Peer/local observed Forever rare drops in this zone.
+  -- 4. Peer/local observed Forever rare drops in this zone (skip BoP drops unless current char needs the recipe).
   if ns.ForeverDB and ns.ForeverDB.ObservedDropsInMap then
     for _, d in ipairs(ns.ForeverDB.ObservedDropsInMap(uiMap)) do
       if d.rare then
-        local pct = ns.ForeverDB.DropRate(d.item) -- post-discovery estimate, not raw d/k
-        local rate = pct and ("%.1f%%"):format(pct) or nil
-        Push("fd:" .. d.item .. ":" .. (d.npc or 0), {
-          kind = "rare", prio = 1, item = d.item, npc = d.npc, npcName = d.name or "Rare",
-          rare = true, x = d.x, y = d.y, rate = rate,
-          label = ns.ItemName and ns.ItemName(d.item) or ("item:" .. d.item),
-          who = L["Group"],
-        })
+        local okDrop = IsTradeableToOthers(d.item)
+        if not okDrop and ns.Loot and ns.Loot.RecipeStatus then
+          local st = ns.Loot.RecipeStatus(d.item)
+          if st and st.unknown then
+            for _, u in ipairs(st.unknown) do
+              if IsMeKey(u.key, curCharKey) then okDrop = true; break end
+            end
+          end
+        end
+        if okDrop then
+          local pct = ns.ForeverDB.DropRate(d.item) -- post-discovery estimate, not raw d/k
+          local rate = pct and ("%.1f%%"):format(pct) or nil
+          Push("fd:" .. d.item .. ":" .. (d.npc or 0), {
+            kind = "rare", prio = 1, item = d.item, npc = d.npc, npcName = d.name or "Rare",
+            rare = true, x = d.x, y = d.y, rate = rate,
+            label = ns.ItemName and ns.ItemName(d.item) or ("item:" .. d.item),
+            who = L["Group"],
+          })
+        end
       end
     end
   end
@@ -644,29 +790,39 @@ function Radar.Scan(uiMap)
     for _, row in ipairs(plan) do
       if matHits >= 6 then break end
       if (row.toGet or 0) > 0 and not (ns.IsVendorItem and ns.IsVendorItem(row.item)) then
-        local npcs = idb.npcDrops(row.item)
-        if type(npcs) == "table" then
-          local best
-          for i = 1, math.min(#npcs, 40) do
-            local sp = SpawnInMap(npcs[i], uiMap, ndb, zdb)
-            if sp then
-              if not best or (sp.rare and not best.rare) then best = { id = npcs[i], sp = sp } end
-              if sp.rare then break end
-            end
+        local tradeable = IsTradeableToOthers(row.item)
+        local who, includesMe = {}, false
+        for i = 1, #(row.by or {}) do
+          local b = row.by[i]
+          local isMe = IsMeKey(b.key, curCharKey)
+          local chData = chars[b.key]
+          if (tradeable or isMe) and (isMe or Radar.FriendsOn() or not (chData and chData.peer)) then
+            who[#who + 1] = ns.DisplayName(b.key)
+            if isMe then includesMe = true end
+            if #who >= 2 then break end
           end
-          if best then
-            local who = {}
-            for i = 1, math.min(2, #(row.by or {})) do
-              who[#who + 1] = ns.DisplayName(row.by[i].key)
+        end
+        if #who > 0 then
+          local npcs = idb.npcDrops(row.item)
+          if type(npcs) == "table" then
+            local best
+            for i = 1, math.min(#npcs, 40) do
+              local sp = SpawnInMap(npcs[i], uiMap, ndb, zdb)
+              if sp then
+                if not best or (sp.rare and not best.rare) then best = { id = npcs[i], sp = sp } end
+                if sp.rare then break end
+              end
             end
-            Push("mat:" .. row.item, {
-              kind = best.sp.rare and "rare" or "mat", prio = best.sp.rare and 1 or 4,
-              item = row.item, n = row.toGet, npc = best.id, npcName = best.sp.name,
-              rare = best.sp.rare, x = best.sp.x, y = best.sp.y,
-              label = ("%dx %s"):format(row.toGet, ns.ItemName and ns.ItemName(row.item) or ("item:" .. row.item)),
-              who = table.concat(who, ", "),
-            })
-            matHits = matHits + 1
+            if best then
+              Push("mat:" .. row.item, {
+                kind = best.sp.rare and "rare" or "mat", prio = best.sp.rare and 1 or 4,
+                item = row.item, n = row.toGet, npc = best.id, npcName = best.sp.name,
+                rare = best.sp.rare, x = best.sp.x, y = best.sp.y,
+                label = ("%dx %s"):format(row.toGet, ns.ItemName and ns.ItemName(row.item) or ("item:" .. row.item)),
+                who = table.concat(who, ", "),
+              })
+              matHits = matHits + 1
+            end
           end
         end
       end
@@ -687,7 +843,7 @@ function Radar.Scan(uiMap)
   return out, zoneName
 end
 
--- Places a waypoint (ComradeRoadmap arrow+path or TomTom) on a ZoneRadar entry.
+-- Places a waypoint (external quest guide arrow+path or TomTom) on a ZoneRadar entry.
 function Radar.Waypoint(e)
   if not (e and e.uiMap and e.x and e.y) then return false end
   local title = ("%s (%s)"):format(e.npcName or "?", e.label or "ComradeCraft")
@@ -709,6 +865,7 @@ end
 
 local function OnZoneChanged()
   if not ComradeCraftDB then return end
+  if not Radar.Enabled() then return end
   if ns.Alerts and ns.Alerts.On and not ns.Alerts.On("zone") then return end
   local uiMap = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
   if not uiMap then return end

@@ -1699,7 +1699,13 @@ ns.On("PLAYER_LOGIN", function()
 end)
 ns.On("PLAYER_ENTERING_WORLD", function() Sync.Flush() end)
 ns.On("ZONE_CHANGED_NEW_AREA", function() Sync.Flush() end)
-ns.On("PLAYER_REGEN_ENABLED", function() Sync.FlushCombatQueue() end)
+ns.On("PLAYER_REGEN_ENABLED", function()
+  if C_Timer and C_Timer.After then
+    C_Timer.After(1.20, function() Sync.FlushCombatQueue() end)
+  else
+    Sync.FlushCombatQueue()
+  end
+end)
 
 -- Commands --------------------------------------------------------------------------------
 

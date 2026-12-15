@@ -33,7 +33,8 @@ end
 
 local function FindInBags(item)
   if not (C_Container and C_Container.GetContainerItemInfo) then return nil end
-  local lastBag = (NUM_BAG_SLOTS or 4) + ((NUM_REAGENTBAG_SLOTS and NUM_REAGENTBAG_SLOTS > 0) and 1 or 0)
+  local lastBag = ns.GetMaxPlayerBag and ns.GetMaxPlayerBag()
+    or ((NUM_BAG_SLOTS or 4) + ((NUM_REAGENTBAG_SLOTS and NUM_REAGENTBAG_SLOTS > 0) and 1 or 0))
   for bag = 0, lastBag do
     for slot = 1, C_Container.GetContainerNumSlots(bag) or 0 do
       local info = C_Container.GetContainerItemInfo(bag, slot)
@@ -61,7 +62,8 @@ end
 
 local function HasLockedInBags(item)
   if not (C_Container and C_Container.GetContainerItemInfo) then return false end
-  local lastBag = (NUM_BAG_SLOTS or 4) + ((NUM_REAGENTBAG_SLOTS and NUM_REAGENTBAG_SLOTS > 0) and 1 or 0)
+  local lastBag = ns.GetMaxPlayerBag and ns.GetMaxPlayerBag()
+    or ((NUM_BAG_SLOTS or 4) + ((NUM_REAGENTBAG_SLOTS and NUM_REAGENTBAG_SLOTS > 0) and 1 or 0))
   for bag = 0, lastBag do
     for slot = 1, C_Container.GetContainerNumSlots(bag) or 0 do
       local info = C_Container.GetContainerItemInfo(bag, slot)

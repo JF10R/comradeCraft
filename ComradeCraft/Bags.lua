@@ -719,8 +719,15 @@ end
 ns.On("PLAYER_REGEN_ENABLED", function()
   if combatBagRefresh then
     combatBagRefresh = false
-    HookBagAddons()
-    if AnyBagOpen() then QueueRefresh() end
+    if C_Timer and C_Timer.After then
+      C_Timer.After(0.20, function()
+        HookBagAddons()
+        if AnyBagOpen() then QueueRefresh() end
+      end)
+    else
+      HookBagAddons()
+      if AnyBagOpen() then QueueRefresh() end
+    end
   end
 end)
 ns.On("PLAYER_ENTERING_WORLD", function()

@@ -497,7 +497,7 @@ end
 GS.ItemFacts = ItemFacts
 
 -- Scores a single item (itemID or itemLink) for character c using LibComradeBus item.score@1
--- when ComradeGear is present, falling back cleanly to standalone spec weights.
+-- when external gear advisor is present, falling back cleanly to standalone spec weights.
 -- Returns score, how when stats/DPS were read, or nil when no data is available.
 function GS.ScoreItem(itemOrLink, c, offHand)
   if itemOrLink and type(c) == "table" and c.class then
@@ -508,7 +508,7 @@ function GS.ScoreItem(itemOrLink, c, offHand)
     if type(bus) == "table" and type(bus.HasProvider) == "function" and bus.HasProvider("item.score@1") then
       local busScore, busHow = bus.Query("item.score@1", "scoreForChar", c, itemOrLink, offHand)
       if type(busScore) == "number" and busScore > 0 then
-        return busScore, busHow or "comradegear"
+        return busScore, busHow or "external"
       end
     end
   end

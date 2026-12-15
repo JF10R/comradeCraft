@@ -320,7 +320,7 @@ local function EvaluateClassRelevance(spellID, outItem, line, charData)
       return true, util.reason, 40
     end
   end
-  -- 2. Bus item.upgrade@1 (ComradeGear live scorer when installed)
+  -- 2. Bus item.upgrade@1 (external gear advisor live scorer when installed)
   local bus = GetBus()
   if outItem and outItem > 0 and bus and bus.HasProvider("item.upgrade@1") then
     local up, gain, pct = bus.Query("item.upgrade@1", "eval", outItem, charData)

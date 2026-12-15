@@ -170,12 +170,16 @@ local function Cooldown(spell)
   local start, duration
   if C_Spell and C_Spell.GetSpellCooldown then
     local cd = C_Spell.GetSpellCooldown(spell)
-    if type(cd) == "table" then start, duration = cd.startTime, cd.duration end
+    if type(cd) ~= "table" then return nil end
+    start, duration = cd.startTime, cd.duration
   elseif GetSpellCooldown then
     start, duration = GetSpellCooldown(spell)
+  else
+    return nil
   end
+  if start == nil or duration == nil then return nil end
   if Secret(start) or Secret(duration) then return nil end
-  return start or 0, duration or 0
+  return start, duration
 end
 
 local function ItemCooldown(itemID)
@@ -184,9 +188,12 @@ local function ItemCooldown(itemID)
     start, duration = C_Container.GetItemCooldown(itemID)
   elseif GetItemCooldown then
     start, duration = GetItemCooldown(itemID)
+  else
+    return nil
   end
+  if start == nil or duration == nil then return nil end
   if Secret(start) or Secret(duration) then return nil end
-  return start or 0, duration or 0
+  return start, duration
 end
 
 local function CooldownDisplayInfo(spell)
@@ -208,8 +215,39 @@ end
 -- Transmutes share one cooldown category with different lengths (10 min to 47 h): every member
 -- reports the cast one's lock, which is right for readyAt but not for the per-spell length.
 local castAt = {} -- [spell] = GetTime() of the player's own successful cast
+local function MirrorCooldownsToDB(c)
+  local meKey = ns.CharKey and ns.CharKey()
+  if not (meKey and ComradeCraftDB and type(c) == "table" and type(c.cooldowns) == "table") then return end
+  ComradeCraftDB.cooldowns = ComradeCraftDB.cooldowns or {}
+  if next(c.cooldowns) then
+    local copy = {}
+    for spell, readyAt in pairs(c.cooldowns) do copy[spell] = readyAt end
+    ComradeCraftDB.cooldowns[meKey] = copy
+  else
+    ComradeCraftDB.cooldowns[meKey] = nil
+  end
+  -- Keep ComradeCraft Core DB in sync when present so both engines share authoritative cooldowns.
+  local coreChars = ComradeCraftDB and ComradeCraftDB.chars
+  local coreChar = coreChars and coreChars[meKey]
+  if type(coreChar) == "table" then
+    coreChar.cooldowns = coreChar.cooldowns or {}
+    for spell, readyAt in pairs(c.cooldowns) do coreChar.cooldowns[spell] = readyAt end
+  end
+end
+
 ns.On("UNIT_SPELLCAST_SUCCEEDED", function(unit, _, spell)
-  if unit == "player" and spell and GetTime then castAt[spell] = GetTime() end
+  if unit ~= "player" or not spell then return end
+  if GetTime then castAt[spell] = GetTime() end
+  local cdLen = ns.RecipeCooldowns and tonumber(ns.RecipeCooldowns[spell]) or 0
+  if cdLen > LONG_CD and ComradeCraftDB and ComradeCraftDB.chars then
+    local c = ns.CharData()
+    c.cooldowns = c.cooldowns or {}
+    local targetReady = math.floor(Now() + cdLen)
+    if (tonumber(c.cooldowns[spell]) or 0) < targetReady - 60 then
+      c.cooldowns[spell] = targetReady
+      MirrorCooldownsToDB(c)
+    end
+  end
 end)
 
 local UINT32_ROLLOVER = 4294967.296 -- 2^32 ms in seconds (WoW GetTime() wrap after PC reboot)
@@ -245,14 +283,15 @@ function Alerts.ScanCooldowns()
     for spell in pairs(set) do
       local start, duration = Cooldown(spell)
       if not duration then
-        -- unknown now (secret value): keep what we had
+        -- unknown now (secret value or unloaded spell cache): keep what we had
       elseif duration > LONG_CD then
         c.cooldowns[spell] = math.floor(nowS + RemainingCooldown(start, duration, nowG))
         local k = start .. ":" .. duration
         long[spell], shared[k] = { start, duration, k }, (shared[k] or 0) + 1
-      elseif duration == 0 and c.cooldowns[spell] and c.cooldowns[spell] > nowS + 60 then
-        c.cooldowns[spell] = nowS -- reset early (a game change): ready
       end
+      -- Never clobber a valid future cooldown when GetSpellCooldown transiently returns 0,0
+      -- (e.g. during boat/continent transitions or unloaded tradeskill spell cache); real
+      -- cooldowns expire naturally at nowS >= readyAt, and TRADE_SKILL_SHOW is authoritative.
     end
   end
   -- Scan item-use profession cooldowns (e.g. Salt Shaker #15846 -> spell 19566, 71h).
@@ -263,13 +302,11 @@ function Alerts.ScanCooldowns()
       local start, duration = ItemCooldown(itemID)
       local sp = info.spell
       if not duration then
-        -- secret value in combat: keep existing timestamp
+        -- secret value in combat or uncached item: keep existing timestamp
       elseif duration > LONG_CD then
         c.cooldowns[sp] = math.floor(nowS + RemainingCooldown(start, duration, nowG))
         local k = "item:" .. itemID .. ":" .. start .. ":" .. duration
         long[sp], shared[k] = { start, duration, k }, 1
-      elseif duration == 0 and c.cooldowns[sp] and c.cooldowns[sp] > nowS + 60 then
-        c.cooldowns[sp] = nowS
       end
     end
   end
@@ -281,17 +318,47 @@ function Alerts.ScanCooldowns()
     if own and x[2] > (len[spell] or 0) then len[spell] = math.floor(x[2]) end
   end
   -- Mirror into unified cross-alt ComradeCraftDB.cooldowns[charKey][spell] = readyAt.
-  local meKey = ns.CharKey and ns.CharKey()
-  if meKey then
-    ComradeCraftDB.cooldowns = ComradeCraftDB.cooldowns or {}
-    if next(c.cooldowns) then
-      local copy = {}
-      for spell, readyAt in pairs(c.cooldowns) do copy[spell] = readyAt end
-      ComradeCraftDB.cooldowns[meKey] = copy
-    else
-      ComradeCraftDB.cooldowns[meKey] = nil
+  MirrorCooldownsToDB(c)
+end
+
+-- Authoritative TradeSkill cooldown reader (called on TRADE_SKILL_SHOW / TRADE_SKILL_UPDATE).
+-- Unlike GetSpellCooldown, GetTradeSkillCooldown(i) reflects true server cooldown state for open
+-- profession recipes (including Mooncloth #18560) and safely restores/clears stale timestamps.
+function Alerts.ScanTradeSkillCooldowns()
+  if not (ComradeCraftDB and ComradeCraftDB.chars) then return end
+  if InCombatLockdown and InCombatLockdown() then return end
+  if type(GetNumTradeSkills) ~= "function" or type(GetTradeSkillInfo) ~= "function" or type(GetTradeSkillCooldown) ~= "function" then
+    return
+  end
+  if C_TradeSkillUI and ((C_TradeSkillUI.IsTradeSkillLinked and C_TradeSkillUI.IsTradeSkillLinked())
+      or (C_TradeSkillUI.IsTradeSkillGuild and C_TradeSkillUI.IsTradeSkillGuild())) then
+    return
+  end
+  local n = tonumber(GetNumTradeSkills()) or 0
+  if n <= 0 then return end
+  local c = ns.CharData()
+  c.cooldowns = c.cooldowns or {}
+  local nowS, changed = Now(), false
+  for i = 1, n do
+    local sName, sType = GetTradeSkillInfo(i)
+    if sType and sType ~= "header" and sName then
+      local link = type(GetTradeSkillRecipeLink) == "function" and GetTradeSkillRecipeLink(i) or nil
+      local spell = type(link) == "string" and tonumber(link:match("enchant:(%d+)") or link:match("spell:(%d+)")) or nil
+      if not spell and ns.RecipeByName then spell = ns.RecipeByName[sName] end
+      if spell then
+        local cd = tonumber(GetTradeSkillCooldown(i))
+        if cd and cd > LONG_CD then
+          c.cooldowns[spell] = math.floor(nowS + cd + 0.5)
+          changed = true
+        elseif (not cd or cd <= 0) and c.cooldowns[spell] and c.cooldowns[spell] > nowS + 60 then
+          -- Authoritative confirmation from the open TradeSkill window that this recipe has no cooldown.
+          c.cooldowns[spell] = nowS
+          changed = true
+        end
+      end
     end
   end
+  if changed then MirrorCooldownsToDB(c) end
 end
 
 local CD_SOON_WINDOW = 7200 -- 2 hours pre-ready heads-up for tracked profession cooldowns
@@ -477,7 +544,9 @@ local function ScheduleCooldownScan()
 end
 ns.On("SPELL_UPDATE_COOLDOWN", ScheduleCooldownScan)
 ns.On("BAG_UPDATE_COOLDOWN", ScheduleCooldownScan)
-ns.On("PLAYER_REGEN_ENABLED", function() Alerts.ScanCooldowns() end)
+ns.On("PLAYER_REGEN_ENABLED", ScheduleCooldownScan)
+ns.On("TRADE_SKILL_SHOW", function() Alerts.ScanTradeSkillCooldowns() end)
+ns.On("TRADE_SKILL_UPDATE", function() Alerts.ScanTradeSkillCooldowns() end)
 ns.On("PLAYER_LOGIN", function()
   if not C_Timer then return end
   C_Timer.After(6, function()

@@ -123,42 +123,50 @@ local function BuildPanel()
   genHead:SetPoint("TOPLEFT", 16, -274)
   genHead:SetText(L["Interface"])
 
-  MakeCheck(16, -294, L["Show minimap button"],
+  MakeCheck(16, -290, L["Show minimap button"],
     function() return not (ComradeCraftDB and ComradeCraftDB.minimap and ComradeCraftDB.minimap.hide) end,
     function(on) if ns.SetMinimapShown then ns.SetMinimapShown(on) end end)
 
-  MakeCheck(236, -294, L["Play sound notifications"],
+  MakeCheck(236, -290, L["Play sound notifications"],
     function() return not (ComradeCraftDB and ComradeCraftDB.settings and ComradeCraftDB.settings.sounds == false) end,
     function(on)
       ComradeCraftDB.settings = ComradeCraftDB.settings or {}
       ComradeCraftDB.settings.sounds = on
     end)
 
-  MakeCheck(16, -322, L["Highlight items for your group in your bags (and focus a recipient's items when mailing)."],
+  MakeCheck(16, -316, L["Highlight items for your group in your bags (and focus a recipient's items when mailing)."],
     function() return ns.Bags and ns.Bags.On() or false end,
     function(on) if ns.Bags then ns.Bags.Set(on) end end)
 
-  MakeCheck(16, -350, L["Show the step panel next to the profession window."],
+  MakeCheck(16, -342, L["Show the step panel next to the profession window."],
     function() return ns.TrackerOn and ns.TrackerOn() or false end,
     function(on) if ns.SetTracker then ns.SetTracker(on) end end)
 
-  MakeCheck(16, -378, L["Show the wishlist tracker on screen (pinned crafts)."],
+  MakeCheck(16, -368, L["Show the wishlist tracker on screen (pinned crafts)."],
     function() return ns.Wishlist and ns.Wishlist.TrackerOn() or false end,
     function(on) if ns.Wishlist then ns.Wishlist.SetTracker(on) end end)
 
-  MakeCheck(16, -406, L["Show the farming tracker (your farming assignments from the Group plan)."],
+  MakeCheck(16, -394, L["Show the farming tracker (your farming assignments from the Group plan)."],
     function() return ns.FarmTrackerOn and ns.FarmTrackerOn() or false end,
     function(on) if ns.SetFarmTracker then ns.SetFarmTracker(on) end end)
 
-  MakeCheck(16, -434, L["Auto-price unpriced/stale AH items in background"],
+  MakeCheck(16, -420, L["Show Zone Radar (alerts & panel for local vendors, rare drops, and patterns)."],
+    function() return ns.ZoneRadar and ns.ZoneRadar.Enabled and ns.ZoneRadar.Enabled() or false end,
+    function(on) if ns.ZoneRadar and ns.ZoneRadar.SetEnabled then ns.ZoneRadar.SetEnabled(on) end end)
+
+  MakeCheck(16, -446, L["Zone Radar: include friends' vendor buys & drops (skips idle Cooking/First Aid)."],
+    function() return ns.ZoneRadar and ns.ZoneRadar.FriendsOn and ns.ZoneRadar.FriendsOn() or false end,
+    function(on) if ns.ZoneRadar and ns.ZoneRadar.SetFriendsOn then ns.ZoneRadar.SetFriendsOn(on) end end)
+
+  MakeCheck(16, -472, L["Auto-price unpriced/stale AH items in background"],
     function() return ns.AutoPriceEnabled and ns.AutoPriceEnabled() or false end,
     function(on) if ns.SetAutoPriceEnabled then ns.SetAutoPriceEnabled(on) end end)
 
-  MakeCheck(16, -462, L["Offer 97% AH C.O.D. on missing mats"],
+  MakeCheck(16, -498, L["Offer 97% AH C.O.D. on missing mats"],
     function() return ns.Requests and ns.Requests.CodBidsOn and ns.Requests.CodBidsOn() or false end,
     function(on) if ns.Requests and ns.Requests.SetCodBids then ns.Requests.SetCodBids(on) end end)
 
-  MakeCheck(16, -490, L["Share anonymous recipe & price sketches in party/guild"],
+  MakeCheck(16, -524, L["Share anonymous recipe & price sketches in party/guild"],
     function() return ns.ForeverDB and ns.ForeverDB.PartySyncOn and ns.ForeverDB.PartySyncOn() or false end,
     function(on) if ns.ForeverDB and ns.ForeverDB.SetPartySync then ns.ForeverDB.SetPartySync(on) end end)
 

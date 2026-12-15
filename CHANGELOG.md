@@ -1,5 +1,30 @@
 # ComradeCraft
 
+## v0.9.0
+
+A major performance, usability, and accuracy release: ~6x faster plan updates with zero combat stutter, automatic craft/essence-conversion savings, smarter Zone Radar with new Options toggles and low-level friend spam protection, clearer tab & tool names, and critical cooldown, BoP, and recipe-source fixes.
+
+### Performance & Smooth Gameplay (~6x Faster, -85% Memory Churn)
+- **Instant Plan Caching**: Unrelated looting or bag changes no longer trigger full leveling-route recalculations (`< 0.1 ms` fast path; full recalculation cut from `~319 ms` to `~51 ms` with `85%` less garbage collection).
+- **Zero Combat & Open-World Stutter**: Heavy plan updates defer automatically while no crafting, AH, bank, mailbox, merchant, or trade window is open, and bag overlays / guild sync stagger smoothly after leaving combat.
+
+### Smarter Zone Radar & Clearer Options
+- **New Zone Radar Toggles in Options** (`Esc -> Options -> AddOns -> ComradeCraft`):
+  - **Show Zone Radar**: Turn both zone-entry popup alerts and the `Zone Radar` section in `Group` on or off in one click.
+  - **Include friends' vendor buys & drops**: Toggle friend recipe/drop alerts separately while keeping your own.
+- **No More Low-Level Cooking / First Aid Friend Spam**: Zone Radar now automatically skips friends' unlevelled secondary professions (*Cooking*, *First Aid*, *Fishing*) and vendor/drop recipes far outside their current skill range, and clearly labels every alert (`For you (Tailoring)` vs `Buy for Friend (Blacksmithing)`).
+- **Clearer Module & Tab Names**: Renamed `Planners & Hub` -> `Craft Hub & Tools`, `Raid MRP` -> `Raid Prep`, `Worth-Getting` -> `Recommended Recipes to Learn`, and `LoginCanary` -> `Recipe Auto-Check`.
+
+### Smarter Pricing, Cooldowns, BoP & Recipe Sources
+- **Cheaper Craft & 3:1 Essence Conversions**: Automatically detects when crafting sub-reagents or converting `3x Lesser <-> 1x Greater` Enchanting Essences beats buying directly on the Auction House, showing exact savings in reagent costs and item tooltips.
+- **Vendor-Price Hotfix Protection**: Guards resale and salvage math against server-side vendor-sell hotfixes not yet reflected in client item data.
+- **Sticky Leveling Plans**: Buying materials along your active route no longer unexpectedly flips your recommended recipe chain mid-shopping unless a strictly cheaper route saves at least `5%` of remaining spend.
+- **Accurate Multi-Day Cooldowns (`Mooncloth`, `Salt Shaker`, Transmutes)**: Fixed false "Ready" alerts on multi-day cooldowns across sessions and reloads.
+- **Strict BoP & Cold-Cache Protection for Friends**: Zone Radar, Merchant, Mail, and Loot tooltips never recommend buying or mailing Bind-on-Pickup (or uncached) patterns for friends.
+- **Audited Holiday & Container Recipe Sources**: Fixed misattributed seasonal and container patterns (e.g., *Elixir of Frost Power* -> *Winter Veil (Smokywood Pastures Gift)*, *Knot Thimblejack's Cache*, Silithus clippings, Lunar Festival) and filtered invalid drop NPCs.
+- **Clear Multi-Yield Craft Steps**: Multi-yield steps now show both craft count and total output (`Nx (->M)`), and shared bus costs divide cleanly by actual yield.
+- **Reliable WoW Forever Reagent Bag Support**: Inventory, bank, mail, and trade scans now always detect Reagent Bag slots (`Bag 5`) via `Constants.InventoryConstants.NumReagentBagSlots` and `NUM_TOTAL_EQUIPPED_BAG_SLOTS`.
+
 ## v0.8.1
 
 Urgent bugfix release resolving Auction House soft-throttling (`"No items found"` / stalled AH searches) introduced by aggressive default background auto-pricing. No new features were added in this release.

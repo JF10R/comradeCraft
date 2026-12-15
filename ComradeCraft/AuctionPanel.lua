@@ -285,7 +285,7 @@ function AH.SearchItem(itemID)
   if ns.YieldAutoPrice then ns.YieldAutoPrice(8.0) end
   local get = (C_Item and C_Item.GetItemInfo) or GetItemInfo
   local name = (get and get(itemID)) or (ns.CachedItemName and ns.CachedItemName(itemID)) or nil
-  -- 0. External AH Terminal provider (registered companion AH tab — stays in-tab, 0ms, zero Auctionator freeze).
+  -- 0. External AH Terminal provider (registered companion AH tab - stays in-tab, 0ms, zero Auctionator freeze).
   if ns.SearchAHExternal and ns.SearchAHExternal(itemID, name) then
     return true
   end
@@ -726,13 +726,18 @@ end
 ns.On("AUCTION_HOUSE_SHOW", function()
   isOpen, dismissed, recorded = true, false, {}
   PruneSeen()
-  CreatePanel()
   pinnedMats, cachedPatterns, cachedBargainWant = nil, nil, nil
-  Draw()
-  if not panel and C_Timer and C_Timer.After then
-    C_Timer.After(0.1, function()
-      if isOpen and not panel then Draw() end
+  local isLiveWoW = type(UIParent) == "table" and type(rawget(UIParent, 0)) == "userdata"
+  if isLiveWoW and C_Timer and C_Timer.After then
+    -- Stagger panel creation/draw 1-2 frames after AUCTION_HOUSE_SHOW so 22 handlers don't freeze the opening frame!
+    C_Timer.After(0.08, function()
+      if not isOpen then return end
+      CreatePanel()
+      Draw()
     end)
+  else
+    CreatePanel()
+    Draw()
   end
 end)
 ns.On("AUCTION_HOUSE_CLOSED", function()

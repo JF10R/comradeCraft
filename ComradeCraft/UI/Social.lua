@@ -317,7 +317,7 @@ function U.RenderManage()
     { "cooldown", L["A profession cooldown is ready on one of your characters."] },
     { "requests", L["A craft request arrives or changes."] },
     { "keep", L["At a merchant or the auction house: items in your bags that your group needs."] },
-    { "zone", L["Rare drops, vendors, patterns and materials useful to your group right here."] },
+    { "zone", L["Zone Radar: popups when entering a zone with local vendors, rare drops, or patterns for you/friends."] },
     { "upgrade", L["A group member can craft an upgrade for you (off by default)."] } }) do
     Check(0, y + 2, ns.Alerts.On(a[1]), function(on) ns.Alerts.Set(a[1], on) end)
     local _, ah = Label(30, y - 4, a[2], nil, LIST_W - 30)
@@ -679,7 +679,7 @@ function U.RenderPlanners(filter)
     y = y - h - 4
   end
 
-  SectionHeader("1. Craftable Now Hub (/comrade hub)")
+  SectionHeader("1. Craft Now Across Alts (/comrade hub)")
   local hubRows = (ns.CraftableNowHub and ns.CraftableNowHub.ScanCraftableNow and ns.CraftableNowHub.ScanCraftableNow({})) or {}
   local shownHub = 0
   for i = 1, #hubRows do
@@ -700,7 +700,7 @@ function U.RenderPlanners(filter)
   end
   y = y - 8
 
-  SectionHeader("2. Worth-Getting Unlearned Recipes (/comrade worth)")
+  SectionHeader("2. Recommended Recipes to Learn (/comrade worth)")
   local wgRows = (ns.WorthGetting and ns.WorthGetting.Scan and ns.WorthGetting.Scan({ limit = 6 })) or {}
   local shownWg = 0
   for i = 1, #wgRows do
@@ -718,7 +718,7 @@ function U.RenderPlanners(filter)
   end
   y = y - 8
 
-  SectionHeader("3. Trainer Cap & Specialization Unlocks (/comrade unlocks)")
+  SectionHeader("3. Next Skill Caps & Specializations (/comrade unlocks)")
   local ch = ns.CharData and ns.CharData() or nil
   local unl = (ch and ns.UnlockGuide and ns.UnlockGuide.GetUpcomingPitStopUnlocks and ns.UnlockGuide.GetUpcomingPitStopUnlocks(ch, {})) or {}
   local shownUnl = 0
@@ -737,11 +737,11 @@ function U.RenderPlanners(filter)
   end
   y = y - 8
 
-  SectionHeader("4. Raid Consumable MRP & Guild Orders (/comrade mrp | /comrade orders)")
+  SectionHeader("4. Raid Prep & Guild Orders (/comrade mrp | /comrade orders)")
   if ns.RaidMRP and ns.RaidMRP.Plan then
     local plan = ns.RaidMRP.Plan({ name = "Raid40" }, {})
     local shCnt = plan and plan.shortages and #plan.shortages or 0
-    local _, h = Label(12, y, ("Raid MRP: %d reagent shortages · Est. %s"):format(shCnt, (ns.Money and ns.Money(plan and plan.estShortageCopper or 0)) or "0c"))
+    local _, h = Label(12, y, ("Raid Prep: %d missing reagents · Est. %s"):format(shCnt, (ns.Money and ns.Money(plan and plan.estShortageCopper or 0)) or "0c"))
     y = y - h - 4
   end
   if ns.GuildOrders then
@@ -760,11 +760,10 @@ function U.RenderPlanners(filter)
     local st = ns.LoginCanary.GetStatus()
     if type(st) == "table" then
       y = y - 4
-      local _, h = Label(0, y, ("|cff8896a8LoginCanary: scanned %d/%d recipes · %d live patches · %.1f ms|r"):format(
+      local _, h = Label(0, y, ("|cff8896a8Recipe Auto-Check: %d/%d verified · %d live updates · %.1f ms|r"):format(
         tonumber(st.scanned) or 0, tonumber(st.total) or 0, tonumber(st.patched) or 0, tonumber(st.elapsedMs) or 0))
       y = y - h - 4
     end
   end
   return math.max(1, -y)
 end
-

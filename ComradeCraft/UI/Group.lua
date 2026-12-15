@@ -547,11 +547,11 @@ end
   end
 
   -- Zone & Dungeon Radar: rare drops, vendors, BiS patterns & mats useful to your group right here.
-  if ns.ZoneRadar and ns.ZoneRadar.Scan then
+  if ns.ZoneRadar and ns.ZoneRadar.Scan and (not ns.ZoneRadar.Enabled or ns.ZoneRadar.Enabled()) then
     local okZ, zHits, zName = pcall(ns.ZoneRadar.Scan)
     if okZ and type(zHits) == "table" and #zHits > 0 then
-      y = y - SectionBar(0, y, LIST_W, "|cff66e89a" .. L["In your zone: %s"]:format(zName or "?") .. "|r",
-        L["Rare drops, vendors, patterns and materials useful to your group right here."]) - 6
+      y = y - SectionBar(0, y, LIST_W, "|cff66e89a" .. L["Zone Radar: %s"]:format(zName or "?") .. "|r",
+        L["Local vendors, rare drops, and patterns for you or your group (toggle in Options)."]) - 6
       for i = 1, math.min(#zHits, 6) do
         local h = zHits[i]
         local badge = h.rare and "|cffff80ff[Rare]|r " or (h.kind == "vendor" and "|cffffd100[Vendor]|r " or "")
@@ -918,4 +918,3 @@ function U.RenderGroupPlan()
   local _, th = Label(0, y, "|cffffd100" .. text .. "|r", "GameFontNormal")
   return -y + th + 4
 end
-

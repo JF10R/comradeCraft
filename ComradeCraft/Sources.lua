@@ -190,22 +190,30 @@ function ns.StationPlaceText(place)
   return ("%s %d, %d"):format(info and info.name or "?", place.x, place.y)
 end
 
--- Unified navigation helper: prefers ComradeRoadmap's 3D Arrow + road pathing when active,
--- falling back cleanly to TomTom when Roadmap is absent.
+-- Unified navigation helper: uses any registered LibComradeBus nav.waypoint@1 provider when active,
+-- falling back cleanly to TomTom when absent.
+local function GetNavBus()
+  if type(_G.LibStub) == "table" and type(_G.LibStub.GetLibrary) == "function" then
+    local b = _G.LibStub:GetLibrary("LibComradeBus-1.0", true)
+    if b then return b end
+  end
+  return type(_G.LibComradeBus) == "table" and _G.LibComradeBus or nil
+end
+
 function ns.HasWaypointNav()
-  local rm = _G.ComradeRoadmapAPI
-  if type(rm) == "table" and type(rm.SetExternalWaypoint) == "function" then
-    if type(rm.HasNavigation) ~= "function" or rm.HasNavigation() then return true end
+  local bus = GetNavBus()
+  if bus and type(bus.HasProvider) == "function" and bus.HasProvider("nav.waypoint@1") then
+    return true
   end
   return (TomTom and TomTom.AddWaypoint) and true or false
 end
 
 function ns.SetWaypoint(uiMap, x, y, title)
   if not (uiMap and type(x) == "number" and type(y) == "number") then return false, nil end
-  local rm = _G.ComradeRoadmapAPI
-  if type(rm) == "table" and type(rm.SetExternalWaypoint) == "function" then
-    local ok, set = pcall(rm.SetExternalWaypoint, uiMap, x, y, title, { source = "ComradeCraft" })
-    if ok and set then return true, "roadmap" end
+  local bus = GetNavBus()
+  if bus and type(bus.HasProvider) == "function" and bus.HasProvider("nav.waypoint@1") then
+    local ok, set = pcall(bus.Query, "nav.waypoint@1", "set", uiMap, x, y, title)
+    if ok and set then return true, "bus" end
   end
   if TomTom and TomTom.AddWaypoint then
     local ok = pcall(TomTom.AddWaypoint, TomTom, uiMap, x / 100, y / 100,
@@ -215,7 +223,7 @@ function ns.SetWaypoint(uiMap, x, y, title)
   return false, nil
 end
 
--- Waypoint to the nearest known station (ComradeRoadmap arrow+path or TomTom), or the place in chat.
+-- Waypoint to the nearest known station (external quest guide arrow+path or TomTom), or the place in chat.
 function ns.WaypointStation(focus)
   local place = ns.NearestStation(focus)
   local name = ns.StationName(focus)
@@ -286,11 +294,40 @@ function ns.HasEligibleTrainer(spell, rank)
   return nil
 end
 
+-- Polluted CMaNGOS world-loot template / TBC NPC IDs that do not actually drop targeted Classic/Forever recipes.
+local BOGUS_DROP_NPCS = {
+  [193] = true, [1045] = true, [1060] = true, [1200] = true, [1492] = true, [1493] = true, [1494] = true,
+  [16577] = true, [16591] = true, [16810] = true, [16855] = true, [17102] = true,
+}
+-- Recipes whose authoritative Classic/Forever source is a seasonal/event or dungeon container, NOT a mob drop
+-- (protects against external LibProfessionDB-1.0 versions that carry scraped bogus 0.02% mob drops).
+local CONTAINER_ONLY_SPELLS = {
+  [21913] = 17726, [21923] = 17726, [21943] = 17726, -- Winter Veil (Edge of Winter, Elixir of Frost Power, Gloves of the Greatfather)
+  [24901] = 20469,                                   -- Runed Stygian Leggings (Silithus Twilight Text)
+  [22866] = 18789, [22867] = 18789, [22868] = 18789, [22869] = 18789, [22870] = 18789, -- Dire Maul Knot Thimblejack's Cache
+  [22921] = 18789, [22922] = 18789, [22923] = 18789, [22926] = 18789, [22927] = 18789, [22928] = 18789, [23079] = 18789,
+}
+-- Curated labels for iconic event/dungeon containers (avoids NPC ID collisions in SourceNames, e.g. 17726).
+local CONTAINER_LABELS = {
+  [17726] = { name = "Winter Veil (Smokywood Pastures Gift)", event = true },
+  [20469] = { name = "Decoded True Believer Clippings (Silithus)" },
+  [18789] = { name = "Knot Thimblejack's Cache (Dire Maul)" },
+  [15699] = { name = "Small Brown-Wrapped Package (Un'Goro)" },
+  [21740] = { name = "Lunar Festival", event = true },
+  [21741] = { name = "Lunar Festival", event = true },
+  [21742] = { name = "Lunar Festival", event = true },
+  [21743] = { name = "Lunar Festival", event = true },
+}
+
 -- Where a recipe comes from: { kind = { total, list = { { npc, name, place } } } }, each list
 -- sorted nearest first (same map as the player, by distance). nil when nothing is known.
 function ns.RecipeSources(spell)
   local lib = Lib()
   local src = lib and lib.GetRecipeSources and lib:GetRecipeSources(spell)
+  local contOverride = CONTAINER_ONLY_SPELLS[spell]
+  if contOverride then
+    src = { container = { { id = contOverride, name = CONTAINER_LABELS[contOverride] and CONTAINER_LABELS[contOverride].name or nil }, total = 1 } }
+  end
   local r = ns.Recipes[spell]
   -- Trainers you visited who actually offered this recipe (exact Forever positions) join the list.
   local visited = {}
@@ -337,13 +374,24 @@ function ns.RecipeSources(spell)
     local list = src[kind] or (kind == "trainer" and #visited > 0 and {} or nil)
       or (kind == "vendor" and fv and {} or nil)
     if list then
-      local entries = {}
+      local entries, droppedBogus = {}, 0
       for _, e in ipairs(list) do
         local x = { id = e.id, name = e.name }
-        if kind == "container" then -- ids are items (lockboxes, clams): no spawn place
-          x.name = ns.ItemName and ns.ItemName(e.id) or x.name
+        if kind == "container" then -- ids are items (lockboxes, clams, holiday gifts): no spawn place
+          local cl = CONTAINER_LABELS[e.id]
+          if cl then
+            x.name = cl.name
+            x.event = cl.event and true or nil
+          else
+            local iname = ns.ItemName and ns.ItemName(e.id) or nil
+            x.name = (iname and not iname:find("^Item%d+$")) and iname or ("#" .. tostring(e.id))
+          end
         elseif kind ~= "quest" then
-          if (kind == "trainer" or kind == "vendor") and not Friendly(e.id) then x = nil end
+          if kind == "drop" and BOGUS_DROP_NPCS[e.id] then
+            x = nil
+            droppedBogus = droppedBogus + 1
+          end
+          if x and (kind == "trainer" or kind == "vendor") and not Friendly(e.id) then x = nil end
           if x and kind == "trainer" and r and TrainerDisqualified(e.id, spell, r[1]) then x = nil end
           if x then
             local best, bestD
@@ -382,7 +430,10 @@ function ns.RecipeSources(spell)
         end
       end
       table.sort(entries, function(a, b) return (a.dist or 0) < (b.dist or 0) end)
-      if #entries > 0 then out[kind] = { total = math.max(list.total or 0, #entries), list = entries } end
+      if #entries > 0 then
+        local adjTotal = math.max(0, (list.total or #entries) - droppedBogus)
+        out[kind] = { total = math.max(adjTotal, #entries), list = entries }
+      end
     end
   end
   return next(out) and out or nil

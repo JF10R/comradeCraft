@@ -431,7 +431,7 @@ function Solver.LiquidationProfile(itemID, opts)
   local dePostage = (not stackable and opts and opts.dePostage ~= nil) and tonumber(opts.dePostage) or (not stackable and POSTAGE_PER_STACK or 0)
   local deEV = deRaw > 0 and math.max(0, deRaw * DE_RECOVERY_FACTOR - dePostage) or 0
   local deNet = math.max(vendorSell, deEV)
-  -- Demand-capped DE absorption (P1 §2: DE mats only absorb a bounded share of mass-route output;
+  -- Demand-capped DE absorption (P1 2: DE mats only absorb a bounded share of mass-route output;
   -- beyond deAbsorbCap, excess items liquidate strictly at unlimited NPC vendorSell!).
   local deAbsorbCap = 0
   if deEV > vendorSell then

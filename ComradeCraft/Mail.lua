@@ -26,7 +26,7 @@ function Mail.IsOpen() return isOpen end
 local function MaxAttachments() return ATTACHMENTS_MAX_SEND or 12 end
 
 -- Group character whose name matches what was typed in the recipient box (handles Forever
--- two-part names with spaces, e.g. "Mirandaa Jenkins" / "Jhf Mage", and bare first names).
+-- two-part names with spaces, e.g. "Mirandaa Jenkins" / "First Surname", and bare first names).
 function Mail.KeyForName(name)
   if type(name) ~= "string" then return nil end
   local norm = name:lower():gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s+", " ")
@@ -180,7 +180,7 @@ function Mail.ItemsFor(to)
   local bound = meData and meData.bound or {}
   if ns.Loot and ns.Loot.RecipeStatus then
     for item, count in pairs(bags) do
-      if (count - (already[item] or 0)) > 0 and not bound[item] and not (ns.IsBoP and ns.IsBoP(item)) then
+      if (count - (already[item] or 0)) > 0 and not bound[item] and (not ns.IsBoP or ns.IsBoP(item) == false) then
         local st = ns.Loot.RecipeStatus(item)
         if st and st.unknown then
           for _, u in ipairs(st.unknown) do
@@ -300,7 +300,7 @@ function Mail.Recipients()
   local bound = ns.CharData().bound or {}
   if ns.Loot and ns.Loot.RecipeStatus then
     for item, count in pairs(bags) do
-      if count > 0 and not bound[item] and not (ns.IsBoP and ns.IsBoP(item)) then
+      if count > 0 and not bound[item] and (not ns.IsBoP or ns.IsBoP(item) == false) then
         local st = ns.Loot.RecipeStatus(item)
         if st and st.unknown then
           for _, u in ipairs(st.unknown) do
@@ -364,7 +364,8 @@ end
 -- First bag slot holding `item` that is not locked (includes Reagent Bag): bag, slot, stack count.
 local function FindInBags(item)
   if not (C_Container and C_Container.GetContainerItemInfo) then return nil end
-  local lastBag = (NUM_BAG_SLOTS or 4) + ((NUM_REAGENTBAG_SLOTS and NUM_REAGENTBAG_SLOTS > 0) and 1 or 0)
+  local lastBag = ns.GetMaxPlayerBag and ns.GetMaxPlayerBag()
+    or ((NUM_BAG_SLOTS or 4) + ((NUM_REAGENTBAG_SLOTS and NUM_REAGENTBAG_SLOTS > 0) and 1 or 0))
   for bag = 0, lastBag do
     for slot = 1, C_Container.GetContainerNumSlots(bag) or 0 do
       local info = C_Container.GetContainerItemInfo(bag, slot)
@@ -1149,11 +1150,16 @@ end
 ns.On("MAIL_SHOW", function()
   dismissed = false
   HookSendMail()
-  SyncMailboxPanel()
-  -- Postbox builds and shows PostboxFrame lazily on MAIL_SHOW; re-anchor one tick later.
-  if C_Timer and C_Timer.After then
-    C_Timer.After(0, SyncMailboxPanel)
-    C_Timer.After(0.2, SyncMailboxPanel)
+  local isLiveWoW = type(UIParent) == "table" and type(rawget(UIParent, 0)) == "userdata"
+  if isLiveWoW and C_Timer and C_Timer.After then
+    -- Defer 1-2 frames off MAIL_SHOW (Postbox builds lazily anyway) instead of running 3 full syncs in 200ms!
+    C_Timer.After(0.06, SyncMailboxPanel)
+    C_Timer.After(0.25, SyncMailboxPanel)
+  else
+    SyncMailboxPanel()
+    if C_Timer and C_Timer.After then
+      C_Timer.After(0, SyncMailboxPanel)
+    end
   end
 end)
 ns.On("MAIL_SEND_SUCCESS", function()
@@ -1179,7 +1185,7 @@ ns.On("BAG_UPDATE_DELAYED", function()
   if not isOpen then return end
   if not (C_Timer and C_Timer.NewTimer) then return OnMailChanged() end
   if mailBagTimer and mailBagTimer.Cancel then mailBagTimer:Cancel() end
-  mailBagTimer = C_Timer.NewTimer(0.25, function()
+  mailBagTimer = C_Timer.NewTimer(0.75, function()
     mailBagTimer = nil
     if isOpen then OnMailChanged() end
   end)

@@ -13,17 +13,18 @@ local isOpen, dismissed = false, false
 
 local function BankBagIndexes()
   local list = { BANK_CONTAINER or -1 }
-  local first = (NUM_BAG_SLOTS or 4) + (NUM_REAGENTBAG_SLOTS or 0) + 1
+  local rCount = ns.GetReagentBagCount and ns.GetReagentBagCount() or (NUM_REAGENTBAG_SLOTS or 0)
+  local first = (Enum and Enum.BagIndex and Enum.BagIndex.BankBag_1)
+    or ((NUM_BAG_SLOTS or 4) + rCount + 1)
   for b = first, first + (NUM_BANKBAGSLOTS or 6) - 1 do list[#list + 1] = b end
   return list
 end
 
 local function PlayerBagIndexes()
   local list = {}
-  for b = 0, (NUM_BAG_SLOTS or 4) do list[#list + 1] = b end
-  if NUM_REAGENTBAG_SLOTS and NUM_REAGENTBAG_SLOTS > 0 then
-    list[#list + 1] = (NUM_BAG_SLOTS or 4) + 1
-  end
+  local maxBag = ns.GetMaxPlayerBag and ns.GetMaxPlayerBag()
+    or ((NUM_BAG_SLOTS or 4) + ((NUM_REAGENTBAG_SLOTS and NUM_REAGENTBAG_SLOTS > 0) and 1 or 0))
+  for b = 0, maxBag do list[#list + 1] = b end
   return list
 end
 

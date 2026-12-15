@@ -353,6 +353,9 @@ local function PatternSourceText(spell, recipeItem)
         end
         return base .. ahTxt, kind
       end
+      if kind == "container" and first.event then
+        return ("event: %s"):format(who) .. ahTxt, kind
+      end
       return ("%s: %s"):format(L[kind], who) .. ahTxt, kind
     end
   end

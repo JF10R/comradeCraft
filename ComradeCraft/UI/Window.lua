@@ -122,7 +122,7 @@ local function RenderSide(sel)
   Add("manage", L["Manage group"], ns.Plural(inGroup, "%d player", "%d players")
     .. (requests > 0 and ("  |cff80ff80" .. ns.Plural(requests, "%d request", "%d requests") .. "|r") or ""),
     nil, requests > 0)
-  Add("planners", "Planners & Hub", "|cff9d9d9dHub · Worth · MRP · Orders|r")
+  Add("planners", "Craft Hub & Tools", "|cff9d9d9dCraft Now · Recipes · Raid Prep · Orders|r")
 
   -- Visual divider between navigation views and character sheets.
   if not sideDiv then
@@ -387,8 +387,8 @@ function ns.RefreshWindow()
     frame.gatherBox:Hide()
     h = U.RenderManage()
   elseif ui.sel == "planners" then
-    frame.title:SetText("Planners & Hub")
-    frame.sub:SetText("Craftable Now Hub, Worth-Getting Recipes, Unlocks, Raid MRP & Opt-in Guild Orders.")
+    frame.title:SetText("Craft Hub & Tools")
+    frame.sub:SetText("Craft Now across alts, Recommended Recipes, Skill Unlocks, Raid Prep & Opt-in Guild Orders.")
     frame.planTab:Hide()
     frame.craftTab:Hide()
     frame.removeBtn:Hide()
@@ -841,6 +841,7 @@ local function CreateWindow()
 
   U.frame = f
   f:SetScript("OnShow", function()
+    if ns.FlushDeferredNeeds then ns.FlushDeferredNeeds() end
     if f.SetScale and ns.UIScale then f:SetScale(ns.UIScale()) end
     ns.RefreshWindow()
   end)
@@ -856,7 +857,7 @@ function ns.ToggleWindow()
 end
 
 -- Only redraw on GET_ITEM_INFO_RECEIVED when an item WE actually needed just finished caching
--- (ignores background item loads from TSM, Auctionator, Questie, tooltips, etc. — zero lag loop!).
+-- (ignores background item loads from TSM, Auctionator, Questie, tooltips, etc. - zero lag loop!).
 local pending, replan, replanTimer = false, false, nil
 local function FlushSettledReplan()
   replanTimer = nil
@@ -991,7 +992,7 @@ ns.On("PLAYER_LOGIN", function()
   local LDB = LibStub and LibStub("LibDataBroker-1.1", true)
   local Icon = LibStub and LibStub("LibDBIcon-1.0", true)
   if not LDB then return end
-  ldbObj = LDB:NewDataObject("ComradeCraft", {
+  local spec = {
     type = "data source",
     label = "ComradeCraft",
     text = "ComradeCraft",
@@ -1006,10 +1007,19 @@ ns.On("PLAYER_LOGIN", function()
       tt:AddLine(" ")
       tt:AddLine(L["Left-click: open window  |  Right-click: options"], 1, 1, 1)
     end,
-  })
+  }
+  ldbObj = (LDB.GetDataObjectByName and LDB:GetDataObjectByName("ComradeCraft")) or LDB:NewDataObject("ComradeCraft", spec)
+  if ldbObj then
+    for k, v in pairs(spec) do ldbObj[k] = v end
+  end
   ns.UpdateLDB()
-  if Icon then
+  if Icon and ldbObj then
     ComradeCraftDB.minimap = ComradeCraftDB.minimap or {}
-    Icon:Register("ComradeCraft", ldbObj, ComradeCraftDB.minimap)
+    local already = Icon.IsRegistered and Icon:IsRegistered("ComradeCraft")
+    if not already then
+      pcall(Icon.Register, Icon, "ComradeCraft", ldbObj, ComradeCraftDB.minimap)
+    elseif Icon.Refresh then
+      pcall(Icon.Refresh, Icon, "ComradeCraft", ComradeCraftDB.minimap)
+    end
   end
 end)

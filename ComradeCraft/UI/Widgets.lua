@@ -457,8 +457,11 @@ local function PlaceStep(x, y, w, e, own, zebra)
       or e.kind == "trainer" and "Interface\\GossipFrame\\TrainerGossipIcon"
       or e.item and e.item ~= 0 and select(3, ItemInfo(e.item))
       or (C_Spell and C_Spell.GetSpellTexture and C_Spell.GetSpellTexture(e.spell)) or 134400)
+    local multiYield = (not e.stock) and ((e.yield or 1) > 1) and ((e.crafts or 0) > 0) and (e.n and e.n ~= e.crafts)
     if e.stock then
       s.count:SetText(e.n and ("|cff34d399" .. e.n .. "x|r") or "")
+    elseif multiYield then
+      s.count:SetText(e.crafts .. "x")
     else
       s.count:SetText(e.n and (e.n .. "x") or "")
     end
@@ -466,6 +469,10 @@ local function PlaceStep(x, y, w, e, own, zebra)
     s.text:SetPoint("TOPLEFT", 58, -3)
     s.text:SetWidth(w - 62)
     local titleTxt
+    local baseLabel = tostring(e.label or e.text)
+    if multiYield then
+      baseLabel = baseLabel .. string.format(" |cff94a3b8(->%d)|r", e.n)
+    end
     if e.kind == "learn" then
       titleTxt = "|cff66ccff" .. (e.buy and L["Buy recipe: %s"] or L["Learn %s"]):format(e.label or "") .. "|r"
     elseif e.kind == "quest" then
@@ -473,9 +480,9 @@ local function PlaceStep(x, y, w, e, own, zebra)
     elseif e.stock then
       titleTxt = "|cff34d399[OK] " .. tostring(e.label or e.text) .. "|r"
     elseif (e.fromStock or 0) > 0 and (e.wanted or 0) > 0 then
-      titleTxt = tostring(e.label or e.text) .. string.format("  |cff34d399(%d/%d)|r", e.fromStock, e.wanted)
+      titleTxt = baseLabel .. string.format("  |cff34d399(%d/%d)|r", e.fromStock, e.wanted)
     else
-      titleTxt = (e.label or e.text)
+      titleTxt = baseLabel
     end
     s.text:SetText(titleTxt)
     s.detail:ClearAllPoints()

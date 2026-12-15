@@ -909,7 +909,7 @@ def main():
       ns.SetRouteMode("Test-Realm", "simple") -- whole pass + Plan tab with the simple route
       ns.RefreshWindow()
       do
-      ns.UpdateNeeds(c) -- other routes: computed only when the comparison asks (lazy), then kept
+      ns.UpdateNeeds(c, true) -- other routes: computed only when the comparison asks (lazy), then kept
       local ln = c.needs[197]
       local la = ln.alts == nil and ns.NeedAlts(ln)
       assert(la and #la == 2 and la[1].mode == "cheap" and la[2].mode == "profit" and ns.NeedAlts(ln) == la
@@ -2857,16 +2857,16 @@ def main():
             and ComradeCraftDB.chars["Jhf Mage-CAMWOW US1 Realm 3 PvE"].bank[2589] == 36,
             "self-mail fix: known recipes & bank preserved on merge")
           -- New alt with no usable realm at all: borrows the account's realm instead of never saving.
-          UnitName = function() return "Jhf", "Nainsuline" end
+          UnitName = function() return "Aldric", "Stonebeard" end
           local savedCVar = GetCVar
           GetCVar = function() return "" end
           ComradeCraftDB.chars["Jhf Mage-CAMWOW US1 Realm 3 PvE"].updated = 2 ^ 40 -- latest character
           ns.ResetRealmCache()
-          assert(ns.CharKey() == "Jhf Nainsuline-CAMWOW US1 Realm 3 PvE",
+          assert(ns.CharKey() == "Aldric Stonebeard-CAMWOW US1 Realm 3 PvE",
             "new alt: borrows the account realm, got " .. tostring(ns.CharKey()))
           ns.CharData()
-          assert(ComradeCraftDB.chars["Jhf Nainsuline-CAMWOW US1 Realm 3 PvE"], "new alt: saved")
-          ComradeCraftDB.chars["Jhf Nainsuline-CAMWOW US1 Realm 3 PvE"] = nil
+          assert(ComradeCraftDB.chars["Aldric Stonebeard-CAMWOW US1 Realm 3 PvE"], "new alt: saved")
+          ComradeCraftDB.chars["Aldric Stonebeard-CAMWOW US1 Realm 3 PvE"] = nil
           -- Friend's DB with only first-name keys and no realm from the game: logging in on
           -- "Naine Tincelle" upgrades the stale "Naine-<realm>" key instead of never saving.
           local savedChars = ComradeCraftDB.chars
@@ -5590,6 +5590,60 @@ def main():
       local ok = pcall(SlashCmdList.COMRADECRAFT, "boom")
       assert(not ok, "log: error must be re-raised")
       assert(log[#log]:find("ERROR", 1, true) and log[#log]:find("kaboom", 1, true), "log: error line")
+
+      -- v0.9.0 standalone engines + Zone Radar options & anti-spam filter (wrapped to avoid 200-local Lua 5.1 cap)
+      do (function()
+        assert(type(ns.CanariHotfix) == "table" and type(ns.CanariHotfix.IsVendorFloorQuarantined) == "function", "v0.9.0: CanariHotfix loaded")
+        assert(type(ns.GalloMultiHop) == "table" and type(ns.GalloMultiHop.Solve) == "function", "v0.9.0: GalloMultiHop loaded")
+        assert(type(ns.HyperFlowBOM) == "table" and type(ns.EngineBridge) == "table", "v0.9.0: HyperFlowBOM & EngineBridge loaded")
+        local sol = ns.GalloMultiHop.Solve({
+          recipes = {},
+          books111 = { [10938] = 500, [10939] = 3000 }, -- 3x Lesser Magic (1500c) < 1x Greater Magic (3000c)
+          vendorBuy = {},
+        })
+        local minC, hops = ns.GalloMultiHop.QueryMinCost(10939)
+        assert(sol and minC == 1500 and hops >= 1, "v0.9.0: Gallo 3:1 essence fold saves 50%")
+
+        assert(ns.ZoneRadar.Enabled() == true and ns.ZoneRadar.FriendsOn() == true, "v0.9.0: ZoneRadar defaults ON")
+        ns.ZoneRadar.SetEnabled(false)
+        assert(ns.ZoneRadar.Enabled() == false and not ns.Alerts.On("zone"), "v0.9.0: ZoneRadar toggle syncs alerts")
+        ns.ZoneRadar.SetEnabled(true)
+        assert(ns.ZoneRadar.Enabled() == true and ns.Alerts.On("zone"), "v0.9.0: ZoneRadar re-enabled")
+        -- Idle friend Cooking (L35, rank 5/75) must NOT spam ZoneRadar ForeverDB vendor alerts
+        local oldPeer = ComradeCraftDB.peers["IdleCookFriend-Realm"]
+        ComradeCraftDB.peers["IdleCookFriend-Realm"] = {
+          included = true,
+          chars = {
+            ["IdleCookFriend-Realm"] = {
+              peer = "IdleCookFriend-Realm", class = "WARRIOR", level = 35,
+              professions = { Cooking = { skillLine = 185, rank = 5, max = 75 } },
+              known = { [185] = {} },
+            },
+          },
+        }
+        ComradeCraftDB.foreverDB = ComradeCraftDB.foreverDB or {}
+        ComradeCraftDB.foreverDB.vendors = ComradeCraftDB.foreverDB.vendors or {}
+        ComradeCraftDB.foreverDB.vendors[2697] = { npc = 99991, name = "Test Cook Vendor", map = 1429, x = 50, y = 50 } -- Recipe: Goretusk Liver Pie (Cooking 55)
+        ns.ZoneRadar.Invalidate()
+        local zh = ns.ZoneRadar.Scan(1429)
+        local sawIdleCook = false
+        for _, h in ipairs(zh) do if h.item == 2697 and tostring(h.who):find("IdleCookFriend", 1, true) then sawIdleCook = true end end
+        assert(not sawIdleCook, "v0.9.0: idle friend Cooking must not spam ZoneRadar")
+        ComradeCraftDB.peers["IdleCookFriend-Realm"] = oldPeer
+        if ComradeCraftDB.foreverDB and ComradeCraftDB.foreverDB.vendors then ComradeCraftDB.foreverDB.vendors[2697] = nil end
+        -- Dual colon/dot-safe shared _G.ComradeAHThrottle contract
+        local th = ns.EnsureAHThrottle()
+        th.BeginQuery("external_owned", 0, 1000)
+        assert(th.inFlightOwner == "external_owned", "v0.9.0: dot BeginQuery works")
+        th.Yield(8.0, 1000)
+        assert(th.yieldUntil >= 1008, "v0.9.0: dot Yield works")
+        th.EndQuery("external_owned", 0, 1001)
+        assert(th.inFlightOwner == nil, "v0.9.0: dot EndQuery works")
+        th:BeginQuery("ComradeCraft", 2589, 1002)
+        assert(th.inFlightOwner == "ComradeCraft" and th.inFlightItem == 2589, "v0.9.0: colon BeginQuery works")
+        th:EndQuery("ComradeCraft", 2589, 1003)
+        th.yieldUntil, th.lastQueryAt = 0, 0
+      end)() end
 
       assert(#__errors == 0, "event handler errors: " .. table.concat(__errors, " / "))
       local n = 0 for _ in pairs(ns.Recipes) do n = n + 1 end

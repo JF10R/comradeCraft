@@ -1,4 +1,4 @@
--- BusRegister.lua (ComradeCraft — Native LibComradeBus-1.0 Registration, MIT License)
+-- BusRegister.lua (ComradeCraft - Native LibComradeBus-1.0 Registration, MIT License)
 -- Registers craft.cost@1, craft.reserve@1, and craft.unlock@1 on LibComradeBus-1.0,
 -- consumes price.* ports when available, and exposes /comrade health & /comrade perf.
 
@@ -19,7 +19,7 @@ local tonumber, type, pcall = tonumber, type, pcall
 local function RecipeCost(spellID)
   local r = ns.Recipes and ns.Recipes[spellID]
   if not r then return nil end
-  local mats = r[6]
+  local mats = type(r[7]) == "table" and r[7] or r[6]
   if type(mats) ~= "table" then return nil end
   local total = 0
   for i = 1, #mats, 2 do
@@ -40,7 +40,9 @@ local function ItemCraftCost(itemID)
   local best, bestSpell = nil, nil
   for spell, r in pairs(ns.Recipes) do
     if r[5] == itemID then
-      local c = RecipeCost(spell)
+      local rc = RecipeCost(spell)
+      local outQ = (type(r[7]) == "table" and tonumber(r[6])) or 1
+      local c = rc and math.floor(rc / math.max(1, outQ) + 0.5) or nil
       if c and (not best or c < best) then
         best, bestSpell = c, spell
       end
@@ -49,33 +51,50 @@ local function ItemCraftCost(itemID)
   return best, bestSpell
 end
 
+local _busFloorMemo, _busDeMemo = {}, {}
+if type(ns.On) == "function" then
+  ns.On("AUCTION_HOUSE_CLOSED", function() _busFloorMemo, _busDeMemo = {}, {} end)
+  ns.On("COMMODITY_SEARCH_RESULTS_UPDATED", function(iid) if iid then _busFloorMemo[iid] = nil end end)
+  ns.On("ITEM_SEARCH_RESULTS_UPDATED", function(ik) if type(ik) == "table" and ik.itemID then _busFloorMemo[ik.itemID] = nil end end)
+end
 local function WrapPriceDetection(bus)
   if ns._busPriceWrapped or type(ns.DetectPriceSource) ~= "function" then return end
   ns._busPriceWrapped = true
   local origDetect = ns.DetectPriceSource
+  local origDE = ns.DisenchantPrice
   ns.DetectPriceSource = function(justRecordedLive)
     origDetect(justRecordedLive)
     if bus.HasProvider("price.floor@1") then
-      local prevFn = ns.PriceSource
-      ns.PriceSource = function(item)
+      local prevFn = (ns.PriceSource ~= ns._busPriceFn) and ns.PriceSource or nil
+      ns._busPriceFn = function(item)
+        if not item then return nil end
         local live = ns.LiveAHPrice and ns.LiveAHPrice(item, 6 * 3600)
         if live and live > 0 then return live end
-        local bp = bus.Query("price.floor@1", "get", item)
-        if type(bp) == "number" and bp > 0 then return bp end
-        if prevFn then return prevFn(item) end
-        return nil
+        local m = _busFloorMemo[item]
+        if m == nil then
+          local bp = bus.Query("price.floor@1", "get", item)
+          if type(bp) == "number" and bp > 0 then m = bp
+          elseif prevFn then m = prevFn(item) or false
+          else m = false end
+          _busFloorMemo[item] = m
+        end
+        return m or nil
       end
-      if not ns.PriceSourceName then
-        ns.PriceSourceName = "ComradeBus"
-      end
+      ns.PriceSource = ns._busPriceFn
+      if not ns.PriceSourceName then ns.PriceSourceName = "ComradeBus" end
     end
     if bus.HasProvider("price.de@1") then
-      local prevDE = ns.DisenchantPrice
       ns.DisenchantPrice = function(item)
-        local bde = bus.Query("price.de@1", "get", item)
-        if type(bde) == "number" and bde > 0 then return bde end
-        if prevDE then return prevDE(item) end
-        return nil
+        if not item then return nil end
+        local m = _busDeMemo[item]
+        if m == nil then
+          local bde = bus.Query("price.de@1", "get", item)
+          if type(bde) == "number" and bde > 0 then m = bde
+          elseif origDE then m = origDE(item) or false
+          else m = false end
+          _busDeMemo[item] = m
+        end
+        return m or nil
       end
     end
   end

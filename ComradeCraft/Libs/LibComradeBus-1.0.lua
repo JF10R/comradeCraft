@@ -331,7 +331,25 @@ local function ScanSelfBags()
   local getInfo = type(G.C_Container) == "table" and G.C_Container.GetContainerItemInfo or nil
   local getLegacy = G.GetContainerItemInfo
   if type(getSlots) == "function" then
-    for bag = 0, 4 do
+    local baseBags = (type(G.NUM_BAG_SLOTS) == "number" and G.NUM_BAG_SLOTS) or 4
+    local rCount = (type(G.NUM_REAGENTBAG_SLOTS) == "number" and G.NUM_REAGENTBAG_SLOTS)
+      or (type(G.Constants) == "table" and type(G.Constants.InventoryConstants) == "table"
+          and tonumber(G.Constants.InventoryConstants.NumReagentBagSlots))
+      or 0
+    if rCount <= 0 then
+      local totBags = (type(G.NUM_TOTAL_EQUIPPED_BAG_SLOTS) == "number" and G.NUM_TOTAL_EQUIPPED_BAG_SLOTS) or 0
+      if totBags > baseBags then rCount = totBags - baseBags end
+    end
+    if rCount <= 0 then
+      local extra = baseBags + 1
+      local bankFirst = type(G.Enum) == "table" and type(G.Enum.BagIndex) == "table" and tonumber(G.Enum.BagIndex.BankBag_1) or nil
+      if not bankFirst or bankFirst > extra then
+        local okE, nE = pcall(getSlots, extra)
+        if okE and not IsSecret(nE) and (tonumber(nE) or 0) > 0 then rCount = 1 end
+      end
+    end
+    local maxBag = baseBags + math_max(0, rCount)
+    for bag = 0, maxBag do
       local okS, nSlots = pcall(getSlots, bag)
       nSlots = (okS and not IsSecret(nSlots) and tonumber(nSlots)) or 0
       for slot = 1, nSlots do
