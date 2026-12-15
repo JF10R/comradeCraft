@@ -45,7 +45,7 @@ Case("SV v2 migration cleans polluted fullNames and skillups", function()
     version = 1,
     accountId = "acct-self",
     chars = {
-      ["Jhf Mage-Realm"] = {
+      ["Dorin Mage-Realm"] = {
         class = "MAGE", level = 60, updated = 100,
         professions = { Tailoring = { skillLine = 197, rank = 100, max = 150 } },
         needs = {
@@ -67,31 +67,31 @@ Case("SV v2 migration cleans polluted fullNames and skillups", function()
     },
     fullNames = {
       stranger = "Stranger Danger",
-      jhf = "Jhf Impostor", -- conflicts with local Jhf Mage
+      dorin = "Dorin Impostor", -- conflicts with local Dorin Mage
       bob = "Bob Smith",    -- valid included peer
     },
     skillups = { raw = { { spell = 1 } }, colors = { orange = { n = 100, gained = 0, expected = 100 } } },
   }
-  UnitName = function() return "Jhf", "Mage" end
-  UnitNameUnmodified = function() return "Jhf", "Mage" end
+  UnitName = function() return "Dorin", "Mage" end
+  UnitNameUnmodified = function() return "Dorin", "Mage" end
   UnitClass = function() return "Mage", "MAGE" end
   GetRealmName = function() return "Realm" end
   ns.handlers.ADDON_LOADED("ComradeCraft")
   assert(ComradeCraftDB.version == 2, "version bumped to 2")
   assert(ComradeCraftDB.fullNames.stranger == nil, "stranger purged from fullNames")
-  assert(ComradeCraftDB.fullNames.jhf == nil, "conflicting jhf purged from fullNames")
+  assert(ComradeCraftDB.fullNames.dorin == nil, "conflicting dorin purged from fullNames")
   assert(ComradeCraftDB.fullNames.bob == "Bob Smith", "valid peer bob preserved")
   assert(not next(ComradeCraftDB.skillups.colors), "poisoned skillups.colors reset on v2")
   assert(ComradeCraftDB.remote["Ghost-Realm"] == nil, "excluded peer remote record dropped")
-  assert(ComradeCraftDB.chars["Jhf Mage-Realm"].needs[197].alts == nil, "persisted need.alts stripped")
-  assert(ComradeCraftDB.chars["Jhf Mage-Realm"].needs[333] == nil, "malformed old need removed")
+  assert(ComradeCraftDB.chars["Dorin Mage-Realm"].needs[197].alts == nil, "persisted need.alts stripped")
+  assert(ComradeCraftDB.chars["Dorin Mage-Realm"].needs[333] == nil, "malformed old need removed")
 end)
 
 -- 2. RememberFullName never overwrites existing or ambiguous first names.
 Case("RememberFullName ambiguity guard", function()
-  ComradeCraftDB = { chars = { ["Jhf Mage-Realm"] = { class = "MAGE" }, ["Jhf Priest-Realm"] = { class = "PRIEST" } }, fullNames = {} }
-  ns.RememberFullName("Jhf Mage")
-  assert(ComradeCraftDB.fullNames.jhf == nil, "ambiguous local first name not stored")
+  ComradeCraftDB = { chars = { ["Dorin Mage-Realm"] = { class = "MAGE" }, ["Dorin Priest-Realm"] = { class = "PRIEST" } }, fullNames = {} }
+  ns.RememberFullName("Dorin Mage")
+  assert(ComradeCraftDB.fullNames.dorin == nil, "ambiguous local first name not stored")
   ns.RememberFullName("Mira Jenkins")
   assert(ComradeCraftDB.fullNames.mira == "Mira Jenkins", "unique full name stored")
   ns.RememberFullName("Mira Stranger")
@@ -134,23 +134,23 @@ Case("Directory.Whisper handles two-part names", function()
   ChatFrame_SendTell = function(who) told = who end
   ComradeCraftDB = {
     chars = {},
-    peers = { p1 = { included = true, name = "Jhf Mage" } },
-    directory = { ["Jhf Mage-Realm"] = { peer = "p1", name = "Jhf Mage", seen = time(), p = {}, r = {} } },
+    peers = { p1 = { included = true, name = "Dorin Mage" } },
+    directory = { ["Dorin Mage-Realm"] = { peer = "p1", name = "Dorin Mage", seen = time(), p = {}, r = {} } },
   }
   ns.Directory.Invalidate()
-  ns.Directory.Whisper("Jhf Mage-Realm")
-  assert(told == "Jhf Mage" and opened == nil, "SendTell used instead of broken /w split")
+  ns.Directory.Whisper("Dorin Mage-Realm")
+  assert(told == "Dorin Mage" and opened == nil, "SendTell used instead of broken /w split")
 end)
 
 -- 5. Sync: class-aware UpgradedKey + Mesh Sync refuses unshared zombie + AcceptAlt updates peer.name.
 Case("Sync UpgradedKey class disambiguation, Mesh unshare guard, AcceptAlt", function()
   local chars = {
-    ["Jhf Mage-Realm"] = { cl = "MAGE", u = 200 },
-    ["Jhf Priest-Realm"] = { cl = "PRIEST", u = 200 },
+    ["Dorin Mage-Realm"] = { cl = "MAGE", u = 200 },
+    ["Dorin Priest-Realm"] = { cl = "PRIEST", u = 200 },
   }
-  assert(ns.Sync.UpgradedKey("Jhf-Realm", chars, {}, "MAGE") == "Jhf Mage-Realm", "UpgradedKey disambiguates by class")
-  assert(ns.Sync.UpgradedKey("Jhf-Realm", chars, {}, "PRIEST") == "Jhf Priest-Realm", "UpgradedKey picks Priest")
-  assert(ns.Sync.UpgradedKey("Jhf-Realm", chars, {}, nil) == nil, "ambiguous without class returns nil")
+  assert(ns.Sync.UpgradedKey("Dorin-Realm", chars, {}, "MAGE") == "Dorin Mage-Realm", "UpgradedKey disambiguates by class")
+  assert(ns.Sync.UpgradedKey("Dorin-Realm", chars, {}, "PRIEST") == "Dorin Priest-Realm", "UpgradedKey picks Priest")
+  assert(ns.Sync.UpgradedKey("Dorin-Realm", chars, {}, nil) == nil, "ambiguous without class returns nil")
 
   -- AcceptAlt updates peer.name and sends HELLO to the new alt.
   local sent = {}

@@ -2649,8 +2649,8 @@ def main():
         ComradeCraftDB.chars["LegacyOnly-Realm"], ComradeCraftDB.chars["Vez Stone-Realm"] = nil, nil
         -- Forever UnitFullName: joins 2 return values (first, surname) without dropping surname.
         local oldUN = UnitName
-        UnitName = function() return "Jhf", "Mage" end
-        assert(ns.UnitFullName("player") == "Jhf Mage", "forever fullname: joins First + Surname")
+        UnitName = function() return "Dorin", "Mage" end
+        assert(ns.UnitFullName("player") == "Dorin Mage", "forever fullname: joins First + Surname")
         UnitName = oldUN
         f.onEvent(f, "MAIL_CLOSED")
         assert(not ComradeCraftMailPanel:IsShown(), "postbox: mail panel hidden on MAIL_CLOSED")
@@ -2838,29 +2838,29 @@ def main():
         end
         -- #15 Never suggest mailing items to yourself (Forever surname-as-realm repair, remote shadow, used intermediates).
         do
-          -- 1. Corrupted "Jhf Mage-Mage" key merges into "Jhf Mage-Realm" EVEN when GetRealmName() returns ""!
+          -- 1. Corrupted "Dorin Mage-Mage" key merges into "Dorin Mage-Realm" EVEN when GetRealmName() returns ""!
           local savedRealmFn = GetRealmName
           local savedUnitFn = UnitName
           GetRealmName = function() return "" end
-          UnitName = function() return "Jhf", "Mage" end
-          ComradeCraftDB.chars["Jhf Mage-Mage"] = { class = "MAGE", bags = { [2589] = 21 }, updated = 200 }
-          ComradeCraftDB.chars["Jhf Mage-CAMWOW US1 Realm 3 PvE"] = { class = "MAGE", bank = { [2589] = 36 },
+          UnitName = function() return "Dorin", "Mage" end
+          ComradeCraftDB.chars["Dorin Mage-Mage"] = { class = "MAGE", bags = { [2589] = 21 }, updated = 200 }
+          ComradeCraftDB.chars["Dorin Mage-CAMWOW US1 Realm 3 PvE"] = { class = "MAGE", bank = { [2589] = 36 },
             known = { [197] = { [2963] = true } }, updated = 100 }
           f.onEvent(f, "PLAYER_ENTERING_WORLD")
-          assert(ns.CharKey() == "Jhf Mage-CAMWOW US1 Realm 3 PvE",
+          assert(ns.CharKey() == "Dorin Mage-CAMWOW US1 Realm 3 PvE",
             "self-mail fix: RealmName skips bogus surname 'Mage', got " .. tostring(ns.CharKey()))
-          assert(ComradeCraftDB.chars["Jhf Mage-CAMWOW US1 Realm 3 PvE"] and not ComradeCraftDB.chars["Jhf Mage-Mage"],
+          assert(ComradeCraftDB.chars["Dorin Mage-CAMWOW US1 Realm 3 PvE"] and not ComradeCraftDB.chars["Dorin Mage-Mage"],
             "self-mail fix: corrupted surname-as-realm key merged cleanly")
-          assert(ComradeCraftDB.chars["Jhf Mage-CAMWOW US1 Realm 3 PvE"].known
-            and ComradeCraftDB.chars["Jhf Mage-CAMWOW US1 Realm 3 PvE"].known[197]
-            and ComradeCraftDB.chars["Jhf Mage-CAMWOW US1 Realm 3 PvE"].bank
-            and ComradeCraftDB.chars["Jhf Mage-CAMWOW US1 Realm 3 PvE"].bank[2589] == 36,
+          assert(ComradeCraftDB.chars["Dorin Mage-CAMWOW US1 Realm 3 PvE"].known
+            and ComradeCraftDB.chars["Dorin Mage-CAMWOW US1 Realm 3 PvE"].known[197]
+            and ComradeCraftDB.chars["Dorin Mage-CAMWOW US1 Realm 3 PvE"].bank
+            and ComradeCraftDB.chars["Dorin Mage-CAMWOW US1 Realm 3 PvE"].bank[2589] == 36,
             "self-mail fix: known recipes & bank preserved on merge")
           -- New alt with no usable realm at all: borrows the account's realm instead of never saving.
           UnitName = function() return "Aldric", "Stonebeard" end
           local savedCVar = GetCVar
           GetCVar = function() return "" end
-          ComradeCraftDB.chars["Jhf Mage-CAMWOW US1 Realm 3 PvE"].updated = 2 ^ 40 -- latest character
+          ComradeCraftDB.chars["Dorin Mage-CAMWOW US1 Realm 3 PvE"].updated = 2 ^ 40 -- latest character
           ns.ResetRealmCache()
           assert(ns.CharKey() == "Aldric Stonebeard-CAMWOW US1 Realm 3 PvE",
             "new alt: borrows the account realm, got " .. tostring(ns.CharKey()))
@@ -2888,19 +2888,19 @@ def main():
           ComradeCraftDB.peers = ComradeCraftDB.peers or {}
           ComradeCraftDB.peers["p-dup"] = { included = true, name = "Friend" }
           ComradeCraftDB.remote = ComradeCraftDB.remote or {}
-          ComradeCraftDB.remote["Jhf Mage-CAMWOWUS1Realm3PvE"] = { peer = "p-dup", class = "MAGE",
+          ComradeCraftDB.remote["Dorin Mage-CAMWOWUS1Realm3PvE"] = { peer = "p-dup", class = "MAGE",
             needs = { [197] = { name = "Tailoring", items = { [2589] = 215 }, gross = { [2589] = 215 }, when = { [2589] = 2 } } } }
           local allC = ns.AllChars()
-          assert(allC["Jhf Mage-CAMWOW US1 Realm 3 PvE"] and not allC["Jhf Mage-CAMWOWUS1Realm3PvE"],
+          assert(allC["Dorin Mage-CAMWOW US1 Realm 3 PvE"] and not allC["Dorin Mage-CAMWOWUS1Realm3PvE"],
             "self-mail fix: remote duplicate shadowed")
-          local glSelf = ns.GiveList("Jhf Mage-CAMWOW US1 Realm 3 PvE")
+          local glSelf = ns.GiveList("Dorin Mage-CAMWOW US1 Realm 3 PvE")
           for _, g in ipairs(glSelf) do
-            assert(not ns.IsSameChar(g.to, "Jhf Mage-CAMWOW US1 Realm 3 PvE"), "self-mail fix: never give to self")
+            assert(not ns.IsSameChar(g.to, "Dorin Mage-CAMWOW US1 Realm 3 PvE"), "self-mail fix: never give to self")
           end
           -- 3. Owned intermediates in need.used are reserved by Surplus (never marked spare).
           local ic = { bags = { [2996] = 21 }, needs = { [197] = { gross = { [2589] = 215 }, used = { [2996] = 21 } } } }
           assert(ns.Surplus(ic, 2996) == 0, "self-mail fix: owned intermediate in need.used has 0 surplus")
-          ComradeCraftDB.chars["Jhf Mage-CAMWOW US1 Realm 3 PvE"], ComradeCraftDB.remote["Jhf Mage-CAMWOWUS1Realm3PvE"], ComradeCraftDB.peers["p-dup"] = nil, nil, nil
+          ComradeCraftDB.chars["Dorin Mage-CAMWOW US1 Realm 3 PvE"], ComradeCraftDB.remote["Dorin Mage-CAMWOWUS1Realm3PvE"], ComradeCraftDB.peers["p-dup"] = nil, nil, nil
         end
         -- #16 Bank companion panel, essence conversion hints, BoE pattern AH search, 1-click chat share.
         do
@@ -3530,37 +3530,37 @@ def main():
           local savedUC = UnitClass
           local savedUL = UnitLevel
           RegionalUniqueNamesEnabled = function() return true end
-          UnitNameUnmodified = function() return "Jhf", "Mage" end
+          UnitNameUnmodified = function() return "Dorin", "Mage" end
           UnitClass = function() return "Mage", "MAGE" end
           UnitLevel = function() return 34 end
-          ComradeCraftDB.chars["Jhf Mage-Realm"] = { class = "MAGE", level = 34, updated = 2000, shared = true, bags = {}, professions = {}, known = {} }
-          ComradeCraftDB.chars["Jhf Priest-Realm"] = { class = "PRIEST", level = 20, updated = 1500, bags = {}, professions = {}, known = {} }
-          ComradeCraftDB.chars["Jhf-Realm"] = { class = "MAGE", level = 33, updated = 1000, listed = true, bags = {}, professions = {}, known = {} }
-          ComradeCraftDB.chars["Jhf Mage-RealmAlias"] = { class = "MAGE", level = 33, updated = 900, bags = {}, professions = {}, known = {} }
+          ComradeCraftDB.chars["Dorin Mage-Realm"] = { class = "MAGE", level = 34, updated = 2000, shared = true, bags = {}, professions = {}, known = {} }
+          ComradeCraftDB.chars["Dorin Priest-Realm"] = { class = "PRIEST", level = 20, updated = 1500, bags = {}, professions = {}, known = {} }
+          ComradeCraftDB.chars["Dorin-Realm"] = { class = "MAGE", level = 33, updated = 1000, listed = true, bags = {}, professions = {}, known = {} }
+          ComradeCraftDB.chars["Dorin Mage-RealmAlias"] = { class = "MAGE", level = 33, updated = 900, bags = {}, professions = {}, known = {} }
           ComradeCraftDB.peers["p-dup"] = { included = true, name = "Alice", chars = {} }
-          ComradeCraftDB.remote["Jhf Mage-OtherSpelling"] = { peer = "p-dup", class = "MAGE", level = 33, updated = 1200, bags = {}, professions = {}, known = {} }
-          ComradeCraftDB.remote["Jhf-Realm"] = { peer = "p-dup", class = "MAGE", level = 33, updated = 1100, bags = {}, professions = {}, known = {} }
+          ComradeCraftDB.remote["Dorin Mage-OtherSpelling"] = { peer = "p-dup", class = "MAGE", level = 33, updated = 1200, bags = {}, professions = {}, known = {} }
+          ComradeCraftDB.remote["Dorin-Realm"] = { peer = "p-dup", class = "MAGE", level = 33, updated = 1100, bags = {}, professions = {}, known = {} }
           -- Incoming peer DATA for our own char under another realm spelling must be ignored.
-          local dupEnc = ns.Sync.Encode({ t = "D", v = ns.Sync.PROTO, id = "p-dup", key = "Jhf Mage-RelayRealm",
+          local dupEnc = ns.Sync.Encode({ t = "D", v = ns.Sync.PROTO, id = "p-dup", key = "Dorin Mage-RelayRealm",
             rec = { class = "MAGE", level = 32, updated = 1300, professions = {}, known = {}, owned = {} } })
           ns.Sync.OnMessage(dupEnc, "WHISPER", "Alice")
-          assert(ComradeCraftDB.remote["Jhf Mage-RelayRealm"] == nil, "sync D: refuses remote copy of own character")
-          -- CleanBrokenCharKeys merges 1-word (class-disambiguated even with Jhf Priest!) + realm alias + purges remote.
+          assert(ComradeCraftDB.remote["Dorin Mage-RelayRealm"] == nil, "sync D: refuses remote copy of own character")
+          -- CleanBrokenCharKeys merges 1-word (class-disambiguated even with Dorin Priest!) + realm alias + purges remote.
           f.onEvent(f, "PLAYER_LOGIN")
-          assert(ComradeCraftDB.chars["Jhf-Realm"] == nil, "dedup: merged 1-word Jhf (MAGE) into Jhf Mage despite Jhf Priest")
-          assert(ComradeCraftDB.chars["Jhf Mage-RealmAlias"] == nil, "dedup: merged Forever realm-alias duplicate")
-          assert(ComradeCraftDB.chars["Jhf Mage-Realm"].level == 34 and not ComradeCraftDB.chars["Jhf Mage-Realm"].listed,
+          assert(ComradeCraftDB.chars["Dorin-Realm"] == nil, "dedup: merged 1-word Dorin (MAGE) into Dorin Mage despite Dorin Priest")
+          assert(ComradeCraftDB.chars["Dorin Mage-RealmAlias"] == nil, "dedup: merged Forever realm-alias duplicate")
+          assert(ComradeCraftDB.chars["Dorin Mage-Realm"].level == 34 and not ComradeCraftDB.chars["Dorin Mage-Realm"].listed,
             "dedup: kept newer level 34 record with its own flags")
-          assert(ComradeCraftDB.chars["Jhf Priest-Realm"] ~= nil, "dedup: untouched distinct alt Jhf Priest")
-          assert(ComradeCraftDB.remote["Jhf Mage-OtherSpelling"] == nil and ComradeCraftDB.remote["Jhf-Realm"] == nil,
+          assert(ComradeCraftDB.chars["Dorin Priest-Realm"] ~= nil, "dedup: untouched distinct alt Dorin Priest")
+          assert(ComradeCraftDB.remote["Dorin Mage-OtherSpelling"] == nil and ComradeCraftDB.remote["Dorin-Realm"] == nil,
             "dedup: purged stale remote copies of own character")
           local allNow, mageCount = ns.AllChars(), 0
           for k, rec in pairs(allNow) do
-            if rec.class == "MAGE" and k:find("Jhf", 1, true) then mageCount = mageCount + 1 end
+            if rec.class == "MAGE" and k:find("Dorin", 1, true) then mageCount = mageCount + 1 end
           end
           assert(mageCount == 1, "AllChars: active character appears strictly once")
           -- Cleanup test fixtures.
-          ComradeCraftDB.chars["Jhf Mage-Realm"], ComradeCraftDB.chars["Jhf Priest-Realm"] = nil, nil
+          ComradeCraftDB.chars["Dorin Mage-Realm"], ComradeCraftDB.chars["Dorin Priest-Realm"] = nil, nil
           ComradeCraftDB.peers["p-dup"] = nil
           RegionalUniqueNamesEnabled, UnitNameUnmodified, UnitClass, UnitLevel = savedRU, savedUNU, savedUC, savedUL
 
@@ -3583,8 +3583,8 @@ def main():
           local savedBags3, savedWl3 = me.bags, ComradeCraftDB.wishlist
           me.bags = { [10998] = 3 } -- 3x Lesser Astral Essence, 0 Greater
           ComradeCraftDB.wishlist = {
-            { id = "conv-1", char = ns.CharKey(), spell = 999601, item = 0, qty = 1, forWho = "Jhf Mage", pinned = true },
-            { id = "conv-2", char = ns.CharKey(), spell = 999601, item = 0, qty = 1, forWho = "Jhf Mage", pinned = true },
+            { id = "conv-1", char = ns.CharKey(), spell = 999601, item = 0, qty = 1, forWho = "Dorin Mage", pinned = true },
+            { id = "conv-2", char = ns.CharKey(), spell = 999601, item = 0, qty = 1, forWho = "Dorin Mage", pinned = true },
           }
           ns.Wishlist.CheckReady()
           assert(#alertsCaptured == 1, "wishlist alert: deduplicates identical spell+forWho toasts")
@@ -4845,7 +4845,7 @@ def main():
         db.fullNames = { wo = "Wo Dalf", naine = "Naine Autre" } -- a stale remembered name: their own sender name wins
         assert(ns.DisplayName("Vezareth-") == "Vezareth Ironcrest" and ns.DisplayName("Naine-Realm") == "Naine Tincelle"
           and ns.DisplayName("Wo-Realm") == "Wo Dalf" and ns.DisplayName("Mini-Realm") == "Mini"
-          and ns.DisplayName("Jhf Mage-Realm") == "Jhf Mage", "names: full name shown when known")
+          and ns.DisplayName("Dorin Mage-Realm") == "Dorin Mage", "names: full name shown when known")
         assert(ns.ClassColored("Vezareth-", "PALADIN"):find("Vezareth Ironcrest", 1, true), "names: class-colored label")
         -- Mail form: the To: box gets the full name.
         local oTP, oBox, oSub, oFrame = ns.TwoPartNames, SendMailNameEditBox, SendMailSubjectEditBox, SendMailFrame

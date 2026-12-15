@@ -1,6 +1,6 @@
 # Tests the Battle.net profile API for Forever (profile + /professions). Reads ../.env.
-# Usage: pwsh tools/bnet-test.ps1 -Character jhf-mage
-param([string]$Character = 'jhf-mage')
+# Usage: pwsh tools/bnet-test.ps1 -Character dorin-mage
+param([string]$Character = 'dorin-mage')
 
 $envFile = Join-Path $PSScriptRoot '..\.env'
 if (-not (Test-Path $envFile)) { throw ".env introuvable : copier .env.example vers .env" }
