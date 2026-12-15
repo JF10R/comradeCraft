@@ -1,4 +1,4 @@
--- Reserve: tag/lock items in your bags or bank for a specific group member ("for Mirandaa").
+-- Reserve: tag/lock items in your bags or bank for a specific group member ("for Alice").
 -- Locally: distinct violet border + lock icon in bags, anti-sell warning at merchants/AH,
 -- auto-queued in Bank withdraw & Mail/Trade for that recipient, and auto-cleared once sent.
 -- Synced to your group so the recipient sees "Reserved for you by X" before you even mail it.

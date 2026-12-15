@@ -30,7 +30,7 @@ Static guides ignore what is already in your bags and bank. Economy addons ignor
 | Guessing which crafts sell or forgetting `Mooncloth` / `Salt Shaker` CDs | **Real Goldmaking** (realm sales pace) + **Multi-Alt Cooldown Portfolio** with reliable multi-day timers & 2h heads-up |
 | Missing trainer caps, spec unlocks, or high-ROI recipes | **Recommended Recipes to Learn** (payback + solo danger warnings) + full **75/150/225/300 Unlock & Spec Guide** |
 | Chaotic guild craft requests & raid-night consumable prep | **Guild Crafting Orders Board** (30m claim lock) + **Raid Prep Planner** with `!CC1:` chat/Discord share |
-| AH soft-throttles, combat stutter, or heavy external dependencies | **100% Standalone**, safe opt-in AH pricer (`<= 0.5 q/s`), **6x faster** (`< 0.1 ms` cached) & zero combat lag |
+| AH soft-throttles, combat stutter, or heavy external dependencies | **100% Standalone**, safe opt-in AH pricer (`<= 0.5 q/s`), **cached plan updates** & zero combat lag |
 | Friends on different schedules or switching alts constantly | **Conflict-Free CRDT Sync + Mesh & Guild Relay + Shared Bank Alts** + 1-hour mail in-transit tracking |
 
 <p align="center">
@@ -42,9 +42,9 @@ Static guides ignore what is already in your bags and bank. Economy addons ignor
 ## Key Features
 
 ### 1. Dynamic Leveling, Sticky Plans & Smart Pricing
-- **Cheapest, Simplest, or Profitable Routes**: Live cost per 75-point milestone factoring vendor sell, disenchant value, server vendor-price hotfixes, and realistic AH resale (after AH cut & deposits). **Sticky plans** keep your active route stable while shopping unless a cheaper path saves at least `5%`.
+- **Cheapest, Simplest, or Profitable Routes**: Live cost per 75-point milestone factoring vendor sell, disenchant value, and realistic AH resale (after AH cut & deposits). **Sticky plans** keep your active route stable while shopping unless a cheaper path saves at least `5%`.
 - **Target Skill & Budget**: Type your target skill and gold budget — every step shows `cost · resale · net` in green or red, reinvests sales from earlier crafts, and greys out what exceeds your budget.
-- **Automatic Make-vs-Buy & 3:1 Essence Math**: Automatically detects when crafting sub-reagents or converting `3x Lesser <-> 1x Greater` Enchanting Essences beats buying direct on the AH, showing exact savings in reagent costs and tooltips.
+- **Automatic Make-vs-Buy & 3:1 Essence Math**: Flags when buying an intermediate on the AH beats crafting it, and applies `3x Lesser <-> 1x Greater` essence math across plans, surplus, mail, bags, and right-click conversion hints.
 - **Full 75 / 150 / 225 / 300 Unlock & Specialization Guide**: All 12 professions (Alliance & Horde), Expert/Artisan trainers, rank-unlock books (Cooking, First Aid, Fishing), Artisan quests, and specializations — with cap-approach banners and 1-click TomTom waypoints.
 - **Standalone Market Depth + Safe Opt-In AH Pricer**: Integrates automatically with TSM or Auctionator when present, or runs 100% standalone with built-in realm prices, 1-click **Price mats**, and an opt-in background auto-pricer capped at `<= 0.5 queries/sec` with an automatic throttle circuit breaker (never causes *"No items found"* AH stalls).
 - **1-Click Shopping Export**: Instant Auctionator shopping lists or copy-ready TSM exact search strings & groups.
@@ -133,8 +133,8 @@ Static guides ignore what is already in your bags and bank. Economy addons ignor
 ## Performance, Privacy & Languages
 
 - **100% Blizzard ToS-Compliant**: Human-in-the-loop only — 1 click = 1 action, zero automation, zero unsolicited whispers.
-- **6x Faster & Zero Combat Lag**: `< 0.1 ms` cached plan updates, 85% lower garbage collection, combat-deferred refreshes (`PLAYER_REGEN_ENABLED`), diffed bag scans, and Obsidian & Gold UI polish.
-- **Privacy-First**: Nothing leaves your client until you opt in. Full records go only by addon whisper to mutually added friends; Guild Directory shares only professions & recipes. Zero external servers.
+- **Cached Plans & Zero Combat Lag**: plan results are cached and reused when their inputs did not change, combat-deferred refreshes (`PLAYER_REGEN_ENABLED`), diffed bag scans, and Obsidian & Gold UI polish.
+- **Privacy**: Full character records go only by addon whisper to mutually added friends, for the characters you mark shared (or as a bank alt); the Guild Directory is opt-in and shares only professions & recipes. Sent by default, each tagged with your ComradeCraft account id (random, but persistent and the same on all your characters): a guild presence signal at login, repeated when your shared data changes if you have added friends (no character data; turn off with *Send a presence signal to the guild at login* in **Manage group**, or `/comrade guildping off`), and shared game data (recipe data and skill-up ranges; vendor, NPC, crafting-station, drop and disenchant observations with map positions; a price sketch from your AH scans) to your guild once per session and to your party or instance group at most every 5 minutes (turn off with *Share anonymous recipe & price sketches in party/guild* in `Esc -> Options -> AddOns -> ComradeCraft`; the guild copy also stops when the presence signal is off). Zero external servers.
 - **Native WoW Forever 1.60.1**: Full two-part `"First Last"` name support, Reagent Bag (`Bag 5`) support, auto-migration, and live recipe difficulty calibration.
 - **7 Languages**: English, French, German, Spanish, Italian, Brazilian Portuguese, and Russian.
 

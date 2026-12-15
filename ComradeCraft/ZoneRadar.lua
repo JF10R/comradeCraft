@@ -214,7 +214,7 @@ function Radar.GetQuestCraft(itemOrSpellID)
     res.badge = "[Quest]"
     return res
   end
-  -- Live check via LibComradeBus quest.forItem@1 or 
+  -- Live check via LibComradeBus quest.forItem@1, when a provider is registered.
   local checkItem = itemOrSpellID
   if ns.Recipes and ns.Recipes[itemOrSpellID] and (ns.Recipes[itemOrSpellID][5] or 0) > 0 then
     checkItem = ns.Recipes[itemOrSpellID][5]

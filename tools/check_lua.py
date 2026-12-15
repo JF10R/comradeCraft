@@ -5645,6 +5645,213 @@ def main():
         th.yieldUntil, th.lastQueryAt = 0, 0
       end)() end
 
+      -- Audit 2026-12-15 N1: a pending add matches only the authenticated sender, and only for 7 days.
+      do (function()
+        local Sync, db = ns.Sync, ComradeCraftDB
+        local savedPending, savedTransport = db.pendingAdd, Sync.transport
+        Sync.transport = function() end
+        local function Hello(id, sender, chars)
+          Sync.OnMessage(Sync.Encode({ t = "H", v = Sync.PROTO, id = id, c = chars or {} }), "WHISPER", sender)
+          return db.peers[id]
+        end
+        local summary = { ["Friendo-Realm"] = { u = 1, cl = "MAGE", lv = 20, p = {} } }
+        db.pendingAdd = { friendo = { name = "Friendo", t = time() } }
+        local evil = Hello("n1evil", "Mallory", summary)
+        assert(evil and not evil.included, "N1: stranger listing a pending name in its HELLO chars is not included")
+        assert(db.pendingAdd.friendo, "N1: stranger HELLO leaves the pending invite in place")
+        local good = Hello("n1good", "Friendo", summary)
+        assert(good and good.included, "N1: the invited player answering is included")
+        db.pendingAdd = { friendo = { name = "Friendo", t = time() - 8 * 86400 } }
+        local stale = Hello("n1stale", "Friendo", summary)
+        assert(stale and not stale.included, "N1: a pending invite older than 7 days does not auto-include")
+        for _, id in ipairs({ "n1evil", "n1good", "n1stale" }) do db.peers[id] = nil end
+        for k, r in pairs(db.remote) do if r.peer == "n1good" then db.remote[k] = nil end end
+        db.pendingAdd, Sync.transport = savedPending, savedTransport
+      end)() end
+
+      -- Audit 2026-12-15 N11: one "R" with a repeated or oversized key list sends each record once, capped.
+      do (function()
+        local Sync, db = ns.Sync, ComradeCraftDB
+        local me = db.chars[ns.CharKey()]
+        local savedTransport, savedShared = Sync.transport, me.shared
+        local dSent = 0
+        Sync.transport = function(txt)
+          local m = Sync.Decode(txt)
+          if m and m.t == "D" then dSent = dSent + 1 end
+        end
+        me.shared = true
+        db.peers.n11p = { included = true, name = "Pal", names = { Pal = true }, chars = {} }
+        db.peers.n11o = { included = true, name = "Orig", names = { Orig = true }, chars = {} }
+        local k = {}
+        for i = 1, 200 do k[i] = ns.CharKey() end
+        Sync.OnMessage(Sync.Encode({ t = "R", v = Sync.PROTO, id = "n11p", k = k }), "WHISPER", "Pal")
+        assert(dSent == 1, "N11: repeated key in R sends the record once, got " .. dSent)
+        local own = {}
+        for i = 1, 60 do
+          own[i] = "N11Own" .. i .. "-Realm"
+          db.chars[own[i]] = { class = "MAGE", level = 10, shared = true, updated = 100 }
+        end
+        dSent = 0
+        Sync.OnMessage(Sync.Encode({ t = "R", v = Sync.PROTO, id = "n11p", k = own }), "WHISPER", "Pal")
+        for i = 1, 60 do db.chars[own[i]] = nil end
+        assert(dSent == 50, "N11: own-record requests capped at 50, got " .. dSent)
+        local rk = {}
+        for i = 1, 60 do
+          local key = "N11Char" .. i .. "-Realm"
+          db.remote[key] = { peer = "n11o", class = "MAGE", level = 10, updated = 100 }
+          rk[#rk + 1] = { p = "n11o", k = key }
+          rk[#rk + 1] = { p = "n11o", k = key }
+        end
+        dSent = 0
+        Sync.OnMessage(Sync.Encode({ t = "R", v = Sync.PROTO, id = "n11p", rk = rk }), "WHISPER", "Pal")
+        assert(dSent == 50, "N11: relay requests deduped and capped at 50 records, got " .. dSent)
+        for i = 1, 60 do db.remote["N11Char" .. i .. "-Realm"] = nil end
+        db.peers.n11p, db.peers.n11o = nil, nil
+        Sync.transport, me.shared = savedTransport, savedShared
+      end)() end
+
+      -- Audit 2026-12-15 N12: a peer-supplied crdt table is never merged into SavedVariables.
+      do (function()
+        local Sync, db = ns.Sync, ComradeCraftDB
+        local savedTransport, savedState = Sync.transport, db.crdtState
+        Sync.transport = function() end
+        db.crdtState = nil
+        db.peers.n12p = { included = true, name = "Crdt", names = { Crdt = true },
+          chars = { ["CrdtAlt-Realm"] = { u = 1, p = {} } } }
+        Sync.OnMessage(Sync.Encode({ t = "D", v = Sync.PROTO, id = "n12p", key = "CrdtAlt-Realm",
+          rec = { class = "MAGE", level = 10, updated = 100, owned = { [2589] = 1 }, professions = {}, known = {} },
+          crdt = { clock = 5, entries = { junk = { value = "x", ts = 5, node = "evil" } } } }), "WHISPER", "Crdt")
+        assert(db.remote["CrdtAlt-Realm"] and db.remote["CrdtAlt-Realm"].peer == "n12p", "N12: the D record itself is stored")
+        assert(db.crdtState == nil, "N12: peer crdt payload is not merged into db.crdtState")
+        db.remote["CrdtAlt-Realm"], db.peers.n12p = nil, nil
+        Sync.transport, db.crdtState = savedTransport, savedState
+      end)() end
+
+      -- Audit 2026-12-15 N9: GuildOrders validates every incoming field and caps stored orders.
+      do (function()
+        local GO, db = ns.GuildOrders, ComradeCraftDB
+        local savedGO, savedOn, savedReq, savedTr = db.guildOrders, db.settings.guildOrders, GO.requireGuild, GO.transport
+        db.guildOrders = nil
+        GO.SetEnabled(true)
+        GO.requireGuild = false
+        local wire
+        GO.transport = function(t) wire = t return true end
+        local own = GO.PostOrder(2963, { qty = 2, tipCopper = 500, now = 1000, buyer = "Buyer-Realm" })
+        assert(own and wire, "N9: PostOrder broadcasts a wire")
+        db.guildOrders.orders[own.id] = nil
+        local okRT = GO.OnMessage(wire, "GUILD", "Buyer", { now = 1001 })
+        assert(okRT and GO.GetOrder(own.id) and GO.GetOrder(own.id).qty == 2, "N9: a real PostOrder wire is accepted")
+        local function Feed(msg, now)
+          local base = { v = 1, op = "POST", id = "n9", buyer = "B-Realm", spell = 2963, item = 0, qty = 1, tip = 0,
+            matCost = 0, matsMode = "crafter", status = "OPEN", claimExp = 0, ts = 1, node = "B-Realm", created = 0 }
+          for k, v in pairs(msg) do base[k] = v end
+          local ok, res = pcall(GO.OnMessage, ns.Sync.Encode(base), "GUILD", "B", { now = now or 2000 })
+          return ok, res
+        end
+        local ok1, r1 = Feed({ id = "n9s", spell = "abc" })
+        assert(ok1 and r1 == false and not GO.GetOrder("n9s"), "N9: string spell dropped without a Lua error")
+        local ok2, r2 = Feed({ id = "n9t", ts = "zz" })
+        assert(ok2 and r2 == false and not GO.GetOrder("n9t"), "N9: string ts dropped without a Lua error")
+        local ok3, r3 = Feed({ id = string.rep("x", 100) })
+        assert(ok3 and r3 == false and not GO.GetOrder(string.rep("x", 100)), "N9: over-long id dropped")
+        local ok4, r4 = Feed({ id = { 1 } })
+        assert(ok4 and r4 == false, "N9: table id dropped")
+        local ok5, r5 = Feed({ id = "n9q", qty = 1e9 })
+        assert(ok5 and r5 == false and not GO.GetOrder("n9q"), "N9: out-of-range qty dropped")
+        local ok6, r6 = Feed({ id = "n9b", buyer = { "x" } })
+        assert(ok6 and r6 == false and not GO.GetOrder("n9b"), "N9: non-string buyer dropped")
+        for i = 1, 250 do Feed({ id = "n9c" .. i }, 3000 + i) end
+        local n = 0
+        for _ in pairs(db.guildOrders.orders) do n = n + 1 end
+        assert(n == 200, "N9: stored orders capped at 200, got " .. n)
+        assert(GO.GetOrder("n9c250") and not GO.GetOrder("n9c1") and not GO.GetOrder(own.id), "N9: oldest orders evicted first")
+        db.guildOrders, db.settings.guildOrders, GO.requireGuild, GO.transport = savedGO, savedOn, savedReq, savedTr
+      end)() end
+
+      -- Audit 2026-12-15 C4: inside a price-memo window IsBoP keeps false / true / nil on repeat lookups.
+      do (function()
+        local oGII = GetItemInfo
+        GetItemInfo = function(id)
+          if id == 99997 then return "BoP", "|Hitem:99997|h", 2, 20, 1, "", "", 1, "", 134400, 500, 0, 0, 1 end
+          if id == 99996 then return nil end
+          return oGII(id)
+        end
+        ns.BeginPriceMemo()
+        local f1, f2 = ns.IsBoP(2589), ns.IsBoP(2589)
+        local t1, t2 = ns.IsBoP(99997), ns.IsBoP(99997)
+        local u1, u2 = ns.IsBoP(99996), ns.IsBoP(99996)
+        ns.EndPriceMemo()
+        GetItemInfo = oGII
+        if ns.bindUnknown then ns.bindUnknown[99996] = nil end
+        assert(f1 == false and f2 == false, "C4: memoized non-BoP stays false, got " .. tostring(f2))
+        assert(t1 == true and t2 == true, "C4: memoized BoP stays true")
+        assert(u1 == nil and u2 == nil, "C4: memoized unknown stays nil")
+      end)() end
+
+      -- Audit 2026-12-15 C1: "skip this recipe" and "Reset skipped" recompute the cached plan.
+      do (function()
+        local db, me = ComradeCraftDB, ns.CharData()
+        local savedSel, savedTab, savedSkip = db.ui.sel, db.ui.tab, db.skippedLearn
+        local wasShown = ComradeCraftFrame.shown
+        db.skippedLearn = nil
+        db.ui.sel, db.ui.tab = ns.CharKey(), "plan"
+        ComradeCraftFrame:Show()
+        ns.UpdateNeeds(me, true)
+        ns.RefreshWindow()
+        local hit = me.needs
+        ns.UpdateNeeds(me)
+        assert(me.needs == hit, "C1 precondition: an unforced update reuses the cached plan")
+        local pool, step = ns.UI.pools.steps, nil
+        for i = 1, pool.n or 0 do
+          local s = pool[i]
+          if s.own and s.entry and s.entry.kind == "learn" and s.entry.spell and ns.Recipes[s.entry.spell] then step = s break end
+        end
+        assert(step, "C1: own plan shows a learn step")
+        local spell, before = step.entry.spell, me.needs
+        step.scripts.OnClick(step, "RightButton")
+        assert(db.skippedLearn and db.skippedLearn[spell], "C1: right-click marks the recipe skipped")
+        assert(me.needs ~= before, "C1: skipping a recipe recomputes the plan")
+        local reset
+        for i = 1, ns.UI.pools.actionBtns.n or 0 do
+          local b = ns.UI.pools.actionBtns[i]
+          if b.shown and type(b.text) == "string" and b.text:find("^Reset skipped") then reset = b end
+        end
+        assert(reset and reset.fn, "C1: Reset skipped button shown")
+        before = me.needs
+        reset.fn()
+        assert(not db.skippedLearn[spell] and me.needs ~= before, "C1: Reset skipped recomputes the plan")
+        db.skippedLearn, db.ui.sel, db.ui.tab = savedSkip, savedSel, savedTab
+        ns.UpdateNeeds(me, true)
+        if not wasShown then ComradeCraftFrame:Hide() end
+      end)() end
+
+      -- Audit 2026-12-15 C2: wishlist add / quantity / pin / remove invalidate the current character's plan.
+      do (function()
+        local db, me = ComradeCraftDB, ns.CharData()
+        local savedWl = db.wishlist
+        db.wishlist = {}
+        ns.UpdateNeeds(me, true)
+        local hit = me.needs
+        ns.UpdateNeeds(me)
+        assert(me.needs == hit and not me.needs[0], "C2 precondition: warm cache, no wishlist needs")
+        local e = { id = "c2", char = ns.CharKey(), spell = 2963, item = 2996, qty = 2, pinned = true, created = 1 }
+        db.wishlist[1] = e
+        ns.UpdateNeeds(me)
+        assert(me.needs[0] and me.needs[0].gross[2589] == 4, "C2: added wishlist entry reaches needs[0]")
+        e.qty = 20
+        ns.UpdateNeeds(me)
+        assert(me.needs[0] and me.needs[0].gross[2589] == 40, "C2: wishlist quantity change recomputes needs[0]")
+        local before = me.needs
+        e.pinned = false
+        ns.UpdateNeeds(me)
+        assert(me.needs ~= before, "C2: wishlist pin change recomputes the plan")
+        table.remove(db.wishlist, 1)
+        ns.UpdateNeeds(me)
+        assert(not me.needs[0], "C2: removed wishlist entry leaves needs[0]")
+        db.wishlist = savedWl
+        ns.UpdateNeeds(me, true)
+      end)() end
+
       assert(#__errors == 0, "event handler errors: " .. table.concat(__errors, " / "))
       local n = 0 for _ in pairs(ns.Recipes) do n = n + 1 end
       return n

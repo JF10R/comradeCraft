@@ -468,14 +468,49 @@ function GuildOrders.StageReagentMail(orderID, opts)
   return { ok = true, to = order.claimedBy, items = staged, awaitingHumanSendClick = true }
 end
 
+local MAX_ORDERS, BIG = 200, 2 ^ 31
+
+-- Peer fields through Sync's Num/Str bounds; nil when any present field is out of shape.
+local function CleanIncoming(m)
+  local Num, Str = ns.Sync and ns.Sync.Num, ns.Sync and ns.Sync.Str
+  if not (Num and Str and type(m) == "table" and m.v == PROTO) then return nil end
+  local out, bad = {}, false
+  local function Opt(field, v)
+    if v ~= nil then out[field] = v elseif m[field] ~= nil and m[field] ~= "" then bad = true end
+  end
+  out.id, out.spell = Str(m.id, 48), Num(m.spell, 1, BIG)
+  if not (out.id and out.spell and STATUS_RANK[m.status]) then return nil end
+  out.status = m.status
+  Opt("buyer", Str(m.buyer, 80)) Opt("claimedBy", Str(m.claimedBy, 80)) Opt("node", Str(m.node, 80))
+  Opt("item", Num(m.item, 0, BIG)) Opt("qty", Num(m.qty, 1, 500)) Opt("tip", Num(m.tip, 0, BIG))
+  Opt("matCost", Num(m.matCost, 0, BIG)) Opt("claimExp", Num(m.claimExp, 0, BIG))
+  Opt("ts", Num(m.ts, 0, BIG)) Opt("created", Num(m.created, 0, BIG))
+  Opt("matsMode", (m.matsMode == "buyer" or m.matsMode == "crafter") and m.matsMode or nil)
+  if bad then return nil end
+  out.ts = out.ts or 0 -- ShouldApplyIncoming compares it
+  return out
+end
+
+-- Keeps at most MAX_ORDERS, dropping the least recently updated (local time) first.
+local function CapOrders(db)
+  local list = {}
+  for _, o in pairs(db.orders) do list[#list + 1] = o end
+  if #list <= MAX_ORDERS then return end
+  table.sort(list, function(a, b)
+    if (a.updatedAt or 0) ~= (b.updatedAt or 0) then return (a.updatedAt or 0) < (b.updatedAt or 0) end
+    return tostring(a.id) < tostring(b.id)
+  end)
+  for i = 1, #list - MAX_ORDERS do db.orders[list[i].id] = nil end
+end
+
 -- Receive and merge incoming GUILD order wire packet (LWW Lamport convergence).
 function GuildOrders.OnMessage(text, dist, sender, opts)
   if not GuildOrders.IsEnabled() then return false, "disabled" end
   if dist and dist ~= "GUILD" then return false, "bad_dist" end
   if type(text) ~= "string" or #text > MAX_WIRE_GUILD then return false, "wire_too_large" end
   if type(InCombatLockdown) == "function" and InCombatLockdown() then return false, "combat" end
-  local msg = DecodeWire(text)
-  if not (type(msg) == "table" and msg.id and msg.id ~= "" and msg.spell and msg.spell > 0) then
+  local msg = CleanIncoming(DecodeWire(text))
+  if not msg then
     return false, "malformed"
   end
   local db = EnsureDB()
@@ -504,6 +539,7 @@ function GuildOrders.OnMessage(text, dist, sender, opts)
     updatedAt = now,
     stagedCodCopper = math.max(0, tonumber(msg.tip) or 0) + math.max(0, tonumber(msg.matCost) or 0),
   }
+  CapOrders(db)
   return true, db.orders[msg.id]
 end
 

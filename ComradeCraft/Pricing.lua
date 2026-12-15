@@ -392,7 +392,10 @@ function ns.IsBoP(item)
   if not item or item == 0 then return false end
   if memo then
     local c = memo.bop[item]
-    if c ~= nil then return c ~= NIL and c or nil end
+    if c ~= nil then
+      if c == NIL then return nil end
+      return c -- a memoized false must stay false
+    end
   end
   local get = (C_Item and C_Item.GetItemInfo) or GetItemInfo
   local bind = get and select(14, get(item))

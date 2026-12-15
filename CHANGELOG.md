@@ -2,10 +2,10 @@
 
 ## v0.9.0
 
-A major performance, usability, and accuracy release: ~6x faster plan updates with zero combat stutter, automatic craft/essence-conversion savings, smarter Zone Radar with new Options toggles and low-level friend spam protection, clearer tab & tool names, and critical cooldown, BoP, and recipe-source fixes.
+A major performance, usability, and accuracy release: cached plan updates with zero combat stutter, smarter Zone Radar with new Options toggles and low-level friend spam protection, clearer tab & tool names, and critical cooldown, BoP, and recipe-source fixes.
 
-### Performance & Smooth Gameplay (~6x Faster, -85% Memory Churn)
-- **Instant Plan Caching**: Unrelated looting or bag changes no longer trigger full leveling-route recalculations (`< 0.1 ms` fast path; full recalculation cut from `~319 ms` to `~51 ms` with `85%` less garbage collection).
+### Performance & Smooth Gameplay
+- **Plan Caching**: Plan results are cached and reused when their inputs did not change, so unrelated looting or bag changes no longer trigger full leveling-route recalculations.
 - **Zero Combat & Open-World Stutter**: Heavy plan updates defer automatically while no crafting, AH, bank, mailbox, merchant, or trade window is open, and bag overlays / guild sync stagger smoothly after leaving combat.
 
 ### Smarter Zone Radar & Clearer Options
@@ -16,8 +16,6 @@ A major performance, usability, and accuracy release: ~6x faster plan updates wi
 - **Clearer Module & Tab Names**: Renamed `Planners & Hub` -> `Craft Hub & Tools`, `Raid MRP` -> `Raid Prep`, `Worth-Getting` -> `Recommended Recipes to Learn`, and `LoginCanary` -> `Recipe Auto-Check`.
 
 ### Smarter Pricing, Cooldowns, BoP & Recipe Sources
-- **Cheaper Craft & 3:1 Essence Conversions**: Automatically detects when crafting sub-reagents or converting `3x Lesser <-> 1x Greater` Enchanting Essences beats buying directly on the Auction House, showing exact savings in reagent costs and item tooltips.
-- **Vendor-Price Hotfix Protection**: Guards resale and salvage math against server-side vendor-sell hotfixes not yet reflected in client item data.
 - **Sticky Leveling Plans**: Buying materials along your active route no longer unexpectedly flips your recommended recipe chain mid-shopping unless a strictly cheaper route saves at least `5%` of remaining spend.
 - **Accurate Multi-Day Cooldowns (`Mooncloth`, `Salt Shaker`, Transmutes)**: Fixed false "Ready" alerts on multi-day cooldowns across sessions and reloads.
 - **Strict BoP & Cold-Cache Protection for Friends**: Zone Radar, Merchant, Mail, and Loot tooltips never recommend buying or mailing Bind-on-Pickup (or uncached) patterns for friends.
@@ -138,7 +136,7 @@ A major reliability, data-integrity and performance release: a full codebase aud
 ### Panels, Queue & Gear Upgrades
 - **Full names everywhere**: friends still on an older ComradeCraft show up as *Vezareth Ironcrest* instead of just *Vezareth* in lists, tooltips, requests, search and panels, and the mailbox fills in their full name. Names are learned from your group, guild, friends list or added peers — never polluted by typing or sending mail.
 - **Bank**: closing the bank window no longer wipes your saved bank inventory. Clicking a row or **Move/Withdraw all** smoothly paces multi-stack moves across frames and stops cleanly when your bags or bank are full. Soulbound bank stacks are tracked separately from unbound bag stacks.
-- **Mailbox & Trade**: a stranger with the same first name as a friend (e.g. *Mirandaa Smith* vs *Mirandaa Jenkins*) is no longer mistaken for them; sending with an empty recipient is safely ignored; Trade paces multi-stack placement cleanly and credits delivered items reliably when the trade completes.
+- **Mailbox & Trade**: a stranger with the same first name as a friend (e.g. *Alice Smith* vs *Alice Jenkins*) is no longer mistaken for them; sending with an empty recipient is safely ignored; Trade paces multi-stack placement cleanly and credits delivered items reliably when the trade completes.
 - **Merchant**: buy rows now say `Click: buy 5x (price)`, a quick double click can no longer buy twice, recipes already in your bags/bank/mailbox are skipped, gold and special currency costs are verified, and bulk buys are paced safely.
 - **Auction House & Trainer**: panels attach reliably even when Blizzard's UI loads on demand; the bargain reference price is no longer skewed by duplicate listings; Neutral AH and bid-only listings are handled cleanly; Auctionator shopping lists automatically disambiguate colliding alt names without changing single-character list names.
 - **Profession Step Panel & Craft Queue**: fixed a crash at skill rank caps when your target is higher; multi-yield sub-crafts now queue the right number of crafts (instead of item count); and the **Orders** queue subtracts bag stock across multiple pending requests.

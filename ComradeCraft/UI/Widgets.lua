@@ -374,7 +374,7 @@ local function CreateStep()
       if e.kind == "learn" and self.own and e.spell and ns.Recipes[e.spell] then
         ComradeCraftDB.skippedLearn = ComradeCraftDB.skippedLearn or {}
         ComradeCraftDB.skippedLearn[e.spell] = true
-        ns.UpdateNeeds(ns.CharData())
+        ns.UpdateNeeds(ns.CharData(), true) -- skippedLearn is not in the plan-cache signature
         ns.RefreshWindow()
       end
       return

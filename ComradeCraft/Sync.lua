@@ -1079,18 +1079,16 @@ local function NamesMatchLoose(a, b)
   return fa ~= nil and fa == fb and sa ~= sb
 end
 
-local function MatchPendingAdd(tbl, sender, chars)
+-- Only the server-given sender can answer an invite (a peer's own `chars` list is self-declared),
+-- and only within PENDING_TTL of the last contact; entries without a time count as expired.
+local PENDING_TTL = 7 * 86400
+local function MatchPendingAdd(tbl, sender)
   if type(tbl) ~= "table" then return false end
-  local matched = false
+  local matched, now = false, time()
   for pk, p in pairs(tbl) do
     local pname = (type(p) == "table" and p.name) or pk
-    local hit = NamesMatchLoose(pname, sender)
-    if not hit and type(chars) == "table" then
-      for ck in pairs(chars) do
-        if NamesMatchLoose(pname, ck) then hit = true break end
-      end
-    end
-    if hit then
+    local fresh = type(p) == "table" and type(p.t) == "number" and (now - p.t) <= PENDING_TTL
+    if fresh and NamesMatchLoose(pname, sender) then
       tbl[pk] = nil
       matched = true
     end
@@ -1193,7 +1191,7 @@ function Sync.OnMessage(text, dist, sender)
         n = n + 1
       end
     end
-    if MatchPendingAdd(db.pendingAdd, sender, chars) or MatchPendingAdd(Sync.pendingAdd, sender, chars) then
+    if MatchPendingAdd(db.pendingAdd, sender) or MatchPendingAdd(Sync.pendingAdd, sender) then
       peer.included = true
     end
     -- Character data only from players in the group; others stay a stub (name, last seen).
@@ -1293,17 +1291,30 @@ function Sync.OnMessage(text, dist, sender)
     if not peer.included then
       peer.asked = true -- shown as "wants to join" in the suggestions
     else
+      -- Each key answered once, at most MAX_CHARS records per list (a repeated list must not flood).
+      local seen, n = {}, 0
       for _, key in ipairs(type(msg.k) == "table" and msg.k or {}) do
-        local c = Str(key, 80) and db.chars[key]
-        if c and c.shared then Sync.Send({ t = "D", v = PROTO, id = db.accountId, key = key, rec = Record(c, key) }, "WHISPER", sender) end
+        if n >= MAX_CHARS then break end
+        key = Str(key, 80)
+        local c = key and not seen[key] and db.chars[key]
+        if key then seen[key] = true end
+        if c and c.shared then
+          n = n + 1
+          Sync.Send({ t = "D", v = PROTO, id = db.accountId, key = key, rec = Record(c, key) }, "WHISPER", sender)
+        end
       end
       -- Mesh Sync relay: forward mutually-trusted peers' latest records when asked.
+      local rseen, rn = {}, 0
       for _, rk in ipairs(type(msg.rk) == "table" and msg.rk or {}) do
+        if rn >= MAX_CHARS then break end
         if type(rk) == "table" then
           local origId, key = Str(rk.p, 32), Str(rk.k, 80)
           local origPeer = origId and db.peers[origId]
           local rec = key and db.remote[key]
-          if origPeer and origPeer.included and rec and rec.peer == origId then
+          local dup = origId and key and rseen[origId .. "|" .. key]
+          if origId and key then rseen[origId .. "|" .. key] = true end
+          if not dup and origPeer and origPeer.included and rec and rec.peer == origId then
+            rn = rn + 1
             Sync.Send({ t = "D", v = PROTO, id = db.accountId, orig = origId, key = key, rec = RemoteToWire(rec) },
               "WHISPER", sender)
           end
@@ -1385,11 +1396,6 @@ function Sync.OnMessage(text, dist, sender)
           if origId then rec.relayedBy = id end
           rec.localTargets = have and have.localTargets -- your kit target survives their updates
           db.remote[key] = rec
-          if type(msg.crdt) == "table" and ns.CRDT and ns.CRDT.LWWMap and ns.CRDT.LWWMap.Merge then
-            local baseMap = (type(db.crdtState) == "table" and db.crdtState) or ns.CRDT.LWWMap.New(db.accountId)
-            local okM, merged = pcall(ns.CRDT.LWWMap.Merge, baseMap, msg.crdt, db.accountId)
-            if okM and type(merged) == "table" then db.crdtState = merged end
-          end
           if wasRequested then
             requested[id][key] = nil
             peer.chars = peer.chars or {}

@@ -309,7 +309,7 @@ local function LayoutProfession(y, name, p, c, own, key)
         for sp in pairs(ComradeCraftDB.skippedLearn or {}) do
           if ns.Recipes[sp] and ns.Recipes[sp][1] == line then ComradeCraftDB.skippedLearn[sp] = nil end
         end
-        ns.UpdateNeeds(ns.CharData())
+        ns.UpdateNeeds(ns.CharData(), true) -- skippedLearn is not in the plan-cache signature
         ns.RefreshWindow()
       end)
       rb:SetWidth(140)

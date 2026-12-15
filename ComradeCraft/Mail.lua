@@ -26,7 +26,7 @@ function Mail.IsOpen() return isOpen end
 local function MaxAttachments() return ATTACHMENTS_MAX_SEND or 12 end
 
 -- Group character whose name matches what was typed in the recipient box (handles Forever
--- two-part names with spaces, e.g. "Mirandaa Jenkins" / "First Surname", and bare first names).
+-- two-part names with spaces, e.g. "Alice Jenkins" / "First Surname", and bare first names).
 function Mail.KeyForName(name)
   if type(name) ~= "string" then return nil end
   local norm = name:lower():gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s+", " ")
@@ -195,7 +195,7 @@ function Mail.ItemsFor(to)
       end
     end
   end
-  -- 4. Items manually reserved ("for Mirandaa") by the current character.
+  -- 4. Items manually reserved ("for Alice") by the current character.
   if ns.Reserve and ns.Reserve.ForTarget then
     for _, rv in ipairs(ns.Reserve.ForTarget(to)) do
       local availBags = math.max(0, (bags[rv.item] or 0) - (already[rv.item] or 0))
@@ -320,7 +320,7 @@ function Mail.Recipients()
       end
     end
   end
-  -- 4. Manually reserved items ("for Mirandaa") on the current character.
+  -- 4. Manually reserved items ("for Alice") on the current character.
   local meData = ns.CharData()
   for item, rv in pairs(meData and meData.reserved or {}) do
     if rv and rv.to and rv.to ~= me then

@@ -1821,11 +1821,19 @@ function ns.InvalidateNeedsCache()
   lastPrep = nil
 end
 
-local function BuildNeedsSig(c, watchItems, owned, remStock, mode, groupObj, budget)
+local function BuildNeedsSig(c, watchItems, owned, remStock, mode, groupObj, budget, charKey)
   local db = ComradeCraftDB
-  local ahSkipN, wlN = 0, 0
+  local ahSkipN = 0
   if db and type(db.ahSkip) == "table" then for _ in pairs(db.ahSkip) do ahSkipN = ahSkipN + 1 end end
-  if db and type(db.wishlists) == "table" then for _ in pairs(db.wishlists) do wlN = wlN + 1 end end
+  -- This character's wishlist (what InjectNeeds reads), in list order: spell x qty, pinned.
+  local wl = {}
+  local entries
+  if c.peer then entries = c.wishlist else entries = db and db.wishlist end
+  for _, e in ipairs(type(entries) == "table" and entries or {}) do
+    if type(e) == "table" and (c.peer or e.char == charKey) then
+      wl[#wl + 1] = tostring(e.spell) .. "x" .. tostring(e.qty) .. (e.pinned and "p" or "")
+    end
+  end
   local parts = {
     tostring(needsCacheEpoch),
     tostring(mode or ""),
@@ -1834,7 +1842,7 @@ local function BuildNeedsSig(c, watchItems, owned, remStock, mode, groupObj, bud
     tostring(c.level or 0),
     tostring(ns.PriceSourceName or ""),
     tostring(ns.PriceSource or ""),
-    tostring(ahSkipN) .. ":" .. tostring(wlN),
+    tostring(ahSkipN) .. ":" .. table.concat(wl, ","),
   }
   local pkeys = {}
   for name, p in pairs(c.professions or {}) do
@@ -1927,7 +1935,7 @@ function ns.UpdateNeeds(c, force)
   -- reuse prevNeeds in <0.1ms with 0 heap churn instead of re-running 6-12x ComputeNeeds DP passes!
   local cached = (not force) and needsCache[c] or nil
   if cached and type(prevNeeds) == "table" and next(prevNeeds) ~= nil then
-    local curSig = BuildNeedsSig(c, cached.watchItems, owned, remStock, modeNow, groupObjNow, budgetNow)
+    local curSig = BuildNeedsSig(c, cached.watchItems, owned, remStock, modeNow, groupObjNow, budgetNow, foundKey)
     if curSig == cached.sig then
       return
     end
@@ -2166,7 +2174,7 @@ function ns.UpdateNeeds(c, force)
     end
     needsCache[c] = {
       watchItems = watchItems,
-      sig = BuildNeedsSig(c, watchItems, owned, stockPre, modeNow, groupObjNow, budgetNow),
+      sig = BuildNeedsSig(c, watchItems, owned, stockPre, modeNow, groupObjNow, budgetNow, foundKey),
     }
   end
   if ns.ClearGiveCache then ns.ClearGiveCache() end

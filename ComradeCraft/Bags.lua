@@ -9,7 +9,7 @@ local Bags = {}
 ns.Bags = Bags
 
 local URG_COLOR = {
-  [0] = { 0.78, 0.42, 1.00, 0.98 }, -- manually reserved ("for Mirandaa", vivid violet)
+  [0] = { 0.78, 0.42, 1.00, 0.98 }, -- manually reserved ("for Alice", vivid violet)
   [1] = { 0.15, 1.00, 0.35, 0.95 }, -- now / craft request (vivid green)
   [2] = { 1.00, 0.82, 0.15, 0.90 }, -- soon (gold)
   [3] = { 0.35, 0.78, 1.00, 0.85 }, -- later (sky blue)
@@ -103,7 +103,7 @@ function Bags.BuildIndex(recipient)
       end
     end
   end
-  -- Manually reserved items ("for Mirandaa") in our bags: vivid violet lock badge.
+  -- Manually reserved items ("for Alice") in our bags: vivid violet lock badge.
   for item, rv in pairs(meData.reserved or {}) do
     if (bags[item] or 0) > 0 and rv and rv.to then
       idx[item] = { mode = "reserved", urgency = 0, entry = rv, reserved = true }

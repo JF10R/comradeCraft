@@ -993,7 +993,7 @@ local function CleanBrokenCharKeys()
       end
     end
   end
-  -- Forever migration: upgrade legacy first-name-only keys ("Mirandaa-<realm>", "First-<realm>")
+  -- Forever migration: upgrade legacy first-name-only keys ("Alice-<realm>", "First-<realm>")
   -- to full two-part names using current player, existing 2-word chars, and same-realm guildmates
   -- (never friends list or names belonging to known peers/remote/directory entries).
   if realm and twoPart then

@@ -150,7 +150,7 @@ function Bank.Items()
     end
   end
 
-  -- 3. Manually reserved items ("for Mirandaa") currently stored in bank.
+  -- 3. Manually reserved items ("for Alice") currently stored in bank.
   local resItems = {}
   for item in pairs(c.reserved or {}) do resItems[#resItems + 1] = item end
   table.sort(resItems)
