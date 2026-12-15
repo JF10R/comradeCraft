@@ -2,10 +2,12 @@
 
 ## v0.9.0
 
-A major performance, usability, and accuracy release: cached plan updates with zero combat stutter, smarter Zone Radar with new Options toggles and low-level friend spam protection, clearer tab & tool names, and critical cooldown, BoP, and recipe-source fixes.
+_Not released yet: this is the current state of `master`. The `v0.9.0` tag, and the CurseForge file with it, will follow in the coming days._
+
+A major performance, usability, and accuracy release: cached plan updates with zero combat stutter, smarter Zone Radar with new Options toggles and low-level friend spam protection, clearer tab & tool names, safer group invites, and critical cooldown, BoP, and recipe-source fixes.
 
 ### Performance & Smooth Gameplay
-- **Plan Caching**: Plan results are cached and reused when their inputs did not change, so unrelated looting or bag changes no longer trigger full leveling-route recalculations.
+- **Plan Caching**: Plan results are cached and reused when their inputs did not change, so unrelated looting or bag changes no longer trigger full leveling-route recalculations. Changing your Wishlist or skipping a recipe always recalculates the plan.
 - **Zero Combat & Open-World Stutter**: Heavy plan updates defer automatically while no crafting, AH, bank, mailbox, merchant, or trade window is open, and bag overlays / guild sync stagger smoothly after leaving combat.
 
 ### Smarter Zone Radar & Clearer Options
@@ -14,6 +16,12 @@ A major performance, usability, and accuracy release: cached plan updates with z
   - **Include friends' vendor buys & drops**: Toggle friend recipe/drop alerts separately while keeping your own.
 - **No More Low-Level Cooking / First Aid Friend Spam**: Zone Radar now automatically skips friends' unlevelled secondary professions (*Cooking*, *First Aid*, *Fishing*) and vendor/drop recipes far outside their current skill range, and clearly labels every alert (`For you (Tailoring)` vs `Buy for Friend (Blacksmithing)`).
 - **Clearer Module & Tab Names**: Renamed `Planners & Hub` -> `Craft Hub & Tools`, `Raid MRP` -> `Raid Prep`, `Worth-Getting` -> `Recommended Recipes to Learn`, and `LoginCanary` -> `Recipe Auto-Check`.
+
+### Safer Group Invites & Sync
+- **Only the player you invited can accept**: an invite completes only when the answer comes from that character, within 7 days of the invite or of your last retry. A character list declared by the other player no longer counts.
+- **A first name no longer lets a namesake in**: if you invite *Alice* and *Alice Smith* answers, she now appears as `wants to join` under `Requests and suggestions` (one click to accept) instead of being added automatically; accepting her closes that first-name invite. When exactly one guild-mate, group member, friend, or player already in your group has that first name, the invite goes to their full name. Adding your target, a quick-list entry, or a player from the right-click menu always means that exact player.
+- **Bounded sync replies**: a repeated or oversized record request is answered once per character and capped, and an unused data field sent by other players is no longer stored.
+- **Guild Crafting Orders**: incoming orders with malformed fields are ignored, and the board keeps at most 200 orders (least recently updated dropped first).
 
 ### Smarter Pricing, Cooldowns, BoP & Recipe Sources
 - **Sticky Leveling Plans**: Buying materials along your active route no longer unexpectedly flips your recommended recipe chain mid-shopping unless a strictly cheaper route saves at least `5%` of remaining spend.

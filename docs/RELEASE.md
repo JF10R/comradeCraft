@@ -16,6 +16,8 @@ Steps when ready:
    packaging": the GitHub workflow packages, CurseForge's packager would upload twice.
 4. Tag a version and push it: `git tag v0.1.0 && git push origin v0.1.0`.
    The workflow builds `ComradeCraft-v0.1.0.zip` and uploads it.
+   Before tagging, delete any "Not released yet" line under the version heading in
+   `CHANGELOG.md`: the whole file is shown on CurseForge.
 
 Project description: the packager does not upload it. Paste docs/curseforge-description.html
 in the CurseForge editor's source view; its images point to raw.githubusercontent.com (master),

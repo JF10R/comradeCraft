@@ -31,7 +31,7 @@ Static guides ignore what is already in your bags and bank. Economy addons ignor
 | Missing trainer caps, spec unlocks, or high-ROI recipes | **Recommended Recipes to Learn** (payback + solo danger warnings) + full **75/150/225/300 Unlock & Spec Guide** |
 | Chaotic guild craft requests & raid-night consumable prep | **Guild Crafting Orders Board** (30m claim lock) + **Raid Prep Planner** with `!CC1:` chat/Discord share |
 | AH soft-throttles, combat stutter, or heavy external dependencies | **100% Standalone**, safe opt-in AH pricer (`<= 0.5 q/s`), **cached plan updates** & zero combat lag |
-| Friends on different schedules or switching alts constantly | **Conflict-Free CRDT Sync + Mesh & Guild Relay + Shared Bank Alts** + 1-hour mail in-transit tracking |
+| Friends on different schedules or switching alts constantly | **Conflict-Free Sync + Mesh & Guild Relay + Shared Bank Alts** + 1-hour mail in-transit tracking |
 
 <p align="center">
   <img src="docs/images/plan-window.jpg" alt="ComradeCraft Plan Window: Live Cheapest, Simplest &amp; Profitable Routes, Quality Borders &amp; Collapsible Group Sidebar" width="760">
@@ -64,7 +64,7 @@ Static guides ignore what is already in your bags and bank. Economy addons ignor
 - **0%-Tax Group Barter Cycles & Standing C.O.D. Bids**: Automatically discovers 2-to-4 player circular swaps that clear group reagent needs with **0% AH cut**, plus opt-in 97%-of-AH C.O.D. standing offers (every trade/mail is 100% manual, 1 click = 1 action).
 - **Guild Crafting Orders Board (Opt-In)**: Post, browse, and claim guild craft requests with a 30-minute claim lock so crafters never duplicate work.
 - **Raid Prep Planner (`!CC1:`)**: Plan raid-night consumables and materials across characters and share compact `!CC1:` strings in guild chat or Discord.
-- **Conflict-Free Sync (CRDT) + Mesh & Guild Relay**: Mutually added peers automatically relay up-to-date snapshots for offline friends across timezones with zero conflicts and zero external apps.
+- **Conflict-Free Sync + Mesh & Guild Relay**: Mutually added peers automatically relay up-to-date snapshots for offline friends across timezones with zero conflicts and zero external apps.
 - **Shared Bank Alts & 1-Hour Mail In-Transit Tracking**: Flag any bank alt as shared stock with 1-click item requests; mailed items count right away with live countdowns so nobody double-farms or sends twice.
 - **Item Reservations (`Alt+Right-Click`), Bag Highlights & Reagent Bag 5**: Lock items for a friend with a violet lock badge, anti-sell warning, colored bag borders, native **`ComradeCraft` auto-sort categories** in Baganator & BetterBags, and full **WoW Forever Reagent Bag (`Bag 5`)** support.
 - **Configurable Zone Radar (Zero Friend Spam)**: Trainers, recipe vendors, rare drops, and farmable mats in your current zone with 1-click waypoints — with Options toggles to show/hide Zone Radar or friend alerts, automatic skipping of friends' unlevelled secondary professions, and strict BoP protection.
