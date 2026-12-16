@@ -125,7 +125,7 @@ A major reliability, data-integrity and performance release: a full codebase aud
   - The auction house absorbs only **your realm's share** of the region's sales over two days (three for stackables), fewer when many copies are already listed, and **at most 5 of the same gear piece**. The rest counts at the disenchant or merchant value.
   - Prices seen at a **neutral auction house** (Booty Bay, Gadgetzan, Everlook) no longer count as your market.
   - Disenchanting for **your own enchanter**: the dust it still needs counts at what you would pay for it, extra dust at what it sells for (and a maxed enchanter values dust at resale).
-  - The **enchanter's shopping list** no longer includes the dust your other characters' plans will disenchant for it, and its plan says where it comes from (`Coming from disenchanting, not to buy: 15 Strange Dust (Vezareth)`).
+  - The **enchanter's shopping list** no longer includes the dust your other characters' plans will disenchant for it, and its plan says where it comes from (`Coming from disenchanting, not to buy: 15 Strange Dust (Vezandor)`).
   - With a known sales rate, a slow seller counts the deposits lost while you repost it (up to 5), a fast seller almost none.
   - Group synergies suggest disenchanting only the crafts the plan doesn't sell at the auction house, across the whole plan (not just its first step), and skip BoP and cooldown recipes.
   - Each craft line now says exactly what its resale counts, e.g. `1 at the AH, Disenchant for your enchanting plan (25)`.
@@ -142,7 +142,7 @@ A major reliability, data-integrity and performance release: a full codebase aud
 - **Goldmaking**: fixed the **Restock** button with Auctionator installed, restock now counts owned intermediates and essences, profitable recipes include sub-recipes cleanly, and deep craft-cost lookups never poison the price cache.
 
 ### Panels, Queue & Gear Upgrades
-- **Full names everywhere**: friends still on an older ComradeCraft show up as *Vezareth Ironcrest* instead of just *Vezareth* in lists, tooltips, requests, search and panels, and the mailbox fills in their full name. Names are learned from your group, guild, friends list or added peers — never polluted by typing or sending mail.
+- **Full names everywhere**: friends still on an older ComradeCraft show up as *Vezandor Ironbrook* instead of just *Vezandor* in lists, tooltips, requests, search and panels, and the mailbox fills in their full name. Names are learned from your group, guild, friends list or added peers — never polluted by typing or sending mail.
 - **Bank**: closing the bank window no longer wipes your saved bank inventory. Clicking a row or **Move/Withdraw all** smoothly paces multi-stack moves across frames and stops cleanly when your bags or bank are full. Soulbound bank stacks are tracked separately from unbound bag stacks.
 - **Mailbox & Trade**: a stranger with the same first name as a friend (e.g. *Alice Smith* vs *Alice Jenkins*) is no longer mistaken for them; sending with an empty recipient is safely ignored; Trade paces multi-stack placement cleanly and credits delivered items reliably when the trade completes.
 - **Merchant**: buy rows now say `Click: buy 5x (price)`, a quick double click can no longer buy twice, recipes already in your bags/bank/mailbox are skipped, gold and special currency costs are verified, and bulk buys are paced safely.

@@ -1321,7 +1321,7 @@ def main():
       IsInInstance = function() return false end
       f.onEvent(f, "ZONE_CHANGED_NEW_AREA")
       assert(#sent == 1 and ns.Sync.QueueSize() == 0, "sync: flushed after leaving")
-      -- They upgrade "Vez" to "Vez Ironcrest": your kit target and favorite follow the new key.
+      -- They upgrade "Vez" to "Vez Ironbrook": your kit target and favorite follow the new key.
       ComradeCraftDB.remote["Vez-Realm"].localTargets = { [197] = 60 }
       ComradeCraftDB.favorites = ComradeCraftDB.favorites or {}
       ComradeCraftDB.favorites["Vez-Realm"] = true
@@ -1331,29 +1331,29 @@ def main():
       c.reserved = { [2589] = { to = "Vez-Realm", qty = 3, t = 1 } }
       ComradeCraftDB.shopLists = ComradeCraftDB.shopLists or {}
       ComradeCraftDB.shopLists["Vez-Realm:197"] = "Tailoring"
-      From({ t = "H", v = 1, id = "peerVez", c = { ["Vez Ironcrest-Realm"] = { u = time() + 60, cl = "DRUID", lv = 20 } } }, "Vez")
-      local vi = ComradeCraftDB.remote["Vez Ironcrest-Realm"]
+      From({ t = "H", v = 1, id = "peerVez", c = { ["Vez Ironbrook-Realm"] = { u = time() + 60, cl = "DRUID", lv = 20 } } }, "Vez")
+      local vi = ComradeCraftDB.remote["Vez Ironbrook-Realm"]
       assert(vi and vi.localTargets and vi.localTargets[197] == 60 and not ComradeCraftDB.remote["Vez-Realm"]
-        and ComradeCraftDB.favorites["Vez Ironcrest-Realm"] and not ComradeCraftDB.favorites["Vez-Realm"],
+        and ComradeCraftDB.favorites["Vez Ironbrook-Realm"] and not ComradeCraftDB.favorites["Vez-Realm"],
         "sync: a first-name key upgraded to the full name keeps your target and favorite")
-      assert(ComradeCraftDB.requests["rn-1"].to == "Vez Ironcrest-Realm" and c.reserved[2589].to == "Vez Ironcrest-Realm"
-        and ComradeCraftDB.shopLists["Vez Ironcrest-Realm:197"] and not ComradeCraftDB.shopLists["Vez-Realm:197"],
+      assert(ComradeCraftDB.requests["rn-1"].to == "Vez Ironbrook-Realm" and c.reserved[2589].to == "Vez Ironbrook-Realm"
+        and ComradeCraftDB.shopLists["Vez Ironbrook-Realm:197"] and not ComradeCraftDB.shopLists["Vez-Realm:197"],
         "rename: requests, reservations and shopping lists follow")
       do
       local lateQ = ns.Requests.Clean({ rid = "rn-2", from = "Vez-Realm", to = "Test-Realm", spell = 2963, qty = 1,
         status = "pending", u = 5 })
       local lateR = ns.Sync.CleanRecord({ class = "DRUID", reserved = { [2589] = { t = "Vez-Realm", q = 2 } } })
-      assert(lateQ.from == "Vez Ironcrest-Realm" and lateR.reserved[2589].to == "Vez Ironcrest-Realm",
+      assert(lateQ.from == "Vez Ironbrook-Realm" and lateR.reserved[2589].to == "Vez Ironbrook-Realm",
         "rename: data arriving later with the old name lands on the new one")
       end
-      ComradeCraftDB.requests["rn-1"], c.reserved, ComradeCraftDB.shopLists["Vez Ironcrest-Realm:197"] = nil, nil, nil
-      From({ t = "D", v = 1, id = "peerVez", key = "Vez Ironcrest-Realm", rec = { class = "DRUID", updated = time() + 60 } }, "Vez")
-      assert(ComradeCraftDB.remote["Vez Ironcrest-Realm"].localTargets[197] == 60, "sync: target kept when their record arrives")
+      ComradeCraftDB.requests["rn-1"], c.reserved, ComradeCraftDB.shopLists["Vez Ironbrook-Realm:197"] = nil, nil, nil
+      From({ t = "D", v = 1, id = "peerVez", key = "Vez Ironbrook-Realm", rec = { class = "DRUID", updated = time() + 60 } }, "Vez")
+      assert(ComradeCraftDB.remote["Vez Ironbrook-Realm"].localTargets[197] == 60, "sync: target kept when their record arrives")
       assert(ns.Sync.UpgradedKey("Wo-R", { ["Wo A-R"] = {}, ["Wo B-R"] = {} }, {}) == nil
         and ns.Sync.UpgradedKey("Wo-R", { ["Wox A-R"] = {} }, {}) == nil, "sync: ambiguous or other first name: no rename")
-      ComradeCraftDB.favorites["Vez Ironcrest-Realm"] = nil
+      ComradeCraftDB.favorites["Vez Ironbrook-Realm"] = nil
       From({ t = "H", v = 1, id = "peerVez", c = {} }, "Vez")
-      assert(not ComradeCraftDB.remote["Vez-Realm"] and not ComradeCraftDB.remote["Vez Ironcrest-Realm"],
+      assert(not ComradeCraftDB.remote["Vez-Realm"] and not ComradeCraftDB.remote["Vez Ironbrook-Realm"],
         "sync: a character they stop sharing disappears")
       ns.Sync.Exclude("peerVez")
       assert(not ns.AllChars()["Vez-Realm"], "sync: excluded peer hidden")
@@ -2381,7 +2381,7 @@ def main():
         local savedB, savedBound, savedP = me.bags, me.bound, me.professions
         local savedGet = GetItemInfo
         local savedPS = ns.PriceSource
-        ComradeCraftDB.chars["Acuponctus-Realm"] = {
+        ComradeCraftDB.chars["Acornbrook-Realm"] = {
           class = "MAGE", level = 29, equipped = {},
           professions = { Enchanting = { skillLine = 333, rank = 75, max = 150 } },
         }
@@ -2398,7 +2398,7 @@ def main():
           return savedGet(id)
         end
         ns.PriceSource = function() return 999999 end
-        -- Case 1: holder IS an enchanter -> disenchant (not gear for Acuponctus, not AH sell, no enchanter redirect).
+        -- Case 1: holder IS an enchanter -> disenchant (not gear for Acornbrook, not AH sell, no enchanter redirect).
         me.professions = { Enchanting = { skillLine = 333, rank = 100, max = 150 } }
         me.bags = { [281318] = 1, [281319] = 1 }
         me.bound = { [281319] = true }
@@ -2412,7 +2412,7 @@ def main():
         me.professions = { Tailoring = { skillLine = 197, rank = 115, max = 150 } }
         local adv2 = ns.BagAdvice("Test-Realm")
         assert(#adv2 == 0, "bop advice (non-enchanter): expected 0 entries, got " .. #adv2)
-        ComradeCraftDB.chars["Acuponctus-Realm"] = nil
+        ComradeCraftDB.chars["Acornbrook-Realm"] = nil
         me.bags, me.bound, me.professions = savedB, savedBound, savedP
         GetItemInfo, ns.PriceSource = savedGet, savedPS
       end)()
@@ -2488,21 +2488,21 @@ def main():
         assert(ns.UpgradeFor(99108, frostMage), "wand upgrades empty ranged slot")
         assert(not ns.UpgradeFor(99109, frostMage), "melee sword is not an upgrade for frost mage")
 
-        -- Shield-tank Paladin/Warrior peer (e.g. Vezareth: Bronze Mace + Outrunner's Shield, no synced spec or early Ret talent):
+        -- Shield-tank Paladin/Warrior peer (e.g. Vezandor: Bronze Mace + Outrunner's Shield, no synced spec or early Ret talent):
         -- auto-infers protection, blocks 2H weapons, and honors explicit specOverride when manually set.
         items[2848]  = { "Bronze Mace",        21, 16, "INVTYPE_WEAPON",   2, 4, 2, { ITEM_MOD_STRENGTH_SHORT = 4, ITEM_MOD_DAMAGE_PER_SECOND_SHORT = 14.5 } }
         items[15504] = { "Outrunner's Shield", 22, 17, "INVTYPE_SHIELD",   4, 6, 2, { ITEM_MOD_STAMINA_SHORT = 5, RESISTANCE0_NAME = 410 } }
         items[99111] = { "Heavy 2H Greatsword",25, 20, "INVTYPE_2HWEAPON", 2, 8, 2, { ITEM_MOD_STRENGTH_SHORT = 12, ITEM_MOD_DAMAGE_PER_SECOND_SHORT = 26.0 } }
         items[99112] = { "Knightly 1H Mace",   24, 19, "INVTYPE_WEAPON",   2, 4, 2, { ITEM_MOD_STAMINA_SHORT = 6, ITEM_MOD_STRENGTH_SHORT = 4, ITEM_MOD_DAMAGE_PER_SECOND_SHORT = 18.5 } }
-        local vezareth = { class = "PALADIN", level = 20, equipped = { [16] = 2848, [17] = 15504 } }
-        assert(GS.GetSpec(vezareth) == "protection", "shield paladin peer without spec -> protection, got " .. tostring(GS.GetSpec(vezareth)))
-        assert(not GS.ItemFits(99111, vezareth), "shield paladin peer must NOT fit 2H weapon")
-        assert(not ns.UpgradeFor(99111, vezareth), "shield paladin peer must NOT get 2H weapon upgrade")
-        assert(ns.UpgradeFor(99112, vezareth), "shield paladin peer still gets 1H mace upgrade")
-        vezareth.spec = "Retribution" -- e.g. 5 early points in Benediction while tanking with a shield
-        assert(GS.GetSpec(vezareth) == "protection", "shield paladin with auto Ret talent still infers protection")
-        vezareth.specOverride = "retribution" -- explicit manual override wins
-        assert(GS.GetSpec(vezareth) == "retribution" and GS.ItemFits(99111, vezareth), "manual specOverride=retribution allows 2H")
+        local vezandor = { class = "PALADIN", level = 20, equipped = { [16] = 2848, [17] = 15504 } }
+        assert(GS.GetSpec(vezandor) == "protection", "shield paladin peer without spec -> protection, got " .. tostring(GS.GetSpec(vezandor)))
+        assert(not GS.ItemFits(99111, vezandor), "shield paladin peer must NOT fit 2H weapon")
+        assert(not ns.UpgradeFor(99111, vezandor), "shield paladin peer must NOT get 2H weapon upgrade")
+        assert(ns.UpgradeFor(99112, vezandor), "shield paladin peer still gets 1H mace upgrade")
+        vezandor.spec = "Retribution" -- e.g. 5 early points in Benediction while tanking with a shield
+        assert(GS.GetSpec(vezandor) == "protection", "shield paladin with auto Ret talent still infers protection")
+        vezandor.specOverride = "retribution" -- explicit manual override wins
+        assert(GS.GetSpec(vezandor) == "retribution" and GS.ItemFits(99111, vezandor), "manual specOverride=retribution allows 2H")
 
         -- 4. Audit end-to-end: Frost Mage with unenchanted dagger + off-hand never gets 2H enchant,
         -- gets Spell Power on dagger, gets self BoP robe & guild directory upgrade!
@@ -2673,11 +2673,11 @@ def main():
         me.needs = {}
         ns.Bags.Refresh()
         assert(ns.Bags.ItemState(2589) and ns.Bags.ItemState(2589).urgency == 1, "bags: Bagnon item highlighted with urgency 1")
-        -- #10 Forever two-part names ("Mirandaa Jenkins") + unknown recipe scroll in bags highlighted & mailable!
-        ComradeCraftDB.chars["Mirandaa Jenkins-Realm"] = { class = "HUNTER", level = 25,
+        -- #10 Forever two-part names ("Mirabeth Jenkins") + unknown recipe scroll in bags highlighted & mailable!
+        ComradeCraftDB.chars["Mirabeth Jenkins-Realm"] = { class = "HUNTER", level = 25,
           professions = { Leatherworking = { skillLine = 165, rank = 95, max = 150 } }, known = { [165] = {} } }
-        assert(ns.Mail.KeyForName("Mirandaa Jenkins") == "Mirandaa Jenkins-Realm", "mail: Forever 2-part name matched")
-        assert(ns.Mail.KeyForName("Mirandaa") == "Mirandaa Jenkins-Realm", "mail: first-name fallback matched")
+        assert(ns.Mail.KeyForName("Mirabeth Jenkins") == "Mirabeth Jenkins-Realm", "mail: Forever 2-part name matched")
+        assert(ns.Mail.KeyForName("Mirabeth") == "Mirabeth Jenkins-Realm", "mail: first-name fallback matched")
         -- Find any Leatherworking (165) recipe item from LibProfessionDB to test unknown pattern in bags.
         local lpdb = LibStub("LibProfessionDB-1.0")
         local lwPatternItem
@@ -2686,12 +2686,12 @@ def main():
         end
         assert(lwPatternItem, "test setup: found LW pattern item")
         me.bags[lwPatternItem] = 1
-        local mirItems = ns.Mail.ItemsFor("Mirandaa Jenkins-Realm")
+        local mirItems = ns.Mail.ItemsFor("Mirabeth Jenkins-Realm")
         local foundPat = false
         for _, it in ipairs(mirItems) do if it.item == lwPatternItem and it.recipe then foundPat = true end end
-        assert(foundPat, "mail: unknown LW pattern included in Mail.ItemsFor(Mirandaa)")
+        assert(foundPat, "mail: unknown LW pattern included in Mail.ItemsFor(Mirabeth)")
         assert(ns.Bags.ItemState(lwPatternItem) ~= nil, "bags: unknown LW pattern highlighted in normal mode")
-        assert(ns.Bags.ItemState(lwPatternItem, "Mirandaa Jenkins-Realm") ~= nil, "bags: unknown LW pattern highlighted in focus mode")
+        assert(ns.Bags.ItemState(lwPatternItem, "Mirabeth Jenkins-Realm") ~= nil, "bags: unknown LW pattern highlighted in focus mode")
         me.bags[lwPatternItem] = nil
         -- #11 Bank-only items: flagged as inBank (inBags=0), not highlighted in bags, button disabled.
         local savedBank = me.bank
@@ -2844,42 +2844,42 @@ def main():
           GetRealmName = function() return "" end
           UnitName = function() return "Dorin", "Mage" end
           ComradeCraftDB.chars["Dorin Mage-Mage"] = { class = "MAGE", bags = { [2589] = 21 }, updated = 200 }
-          ComradeCraftDB.chars["Dorin Mage-CAMWOW US1 Realm 3 PvE"] = { class = "MAGE", bank = { [2589] = 36 },
+          ComradeCraftDB.chars["Dorin Mage-CCTEST ZZ9 Realm 9 PvE"] = { class = "MAGE", bank = { [2589] = 36 },
             known = { [197] = { [2963] = true } }, updated = 100 }
           f.onEvent(f, "PLAYER_ENTERING_WORLD")
-          assert(ns.CharKey() == "Dorin Mage-CAMWOW US1 Realm 3 PvE",
+          assert(ns.CharKey() == "Dorin Mage-CCTEST ZZ9 Realm 9 PvE",
             "self-mail fix: RealmName skips bogus surname 'Mage', got " .. tostring(ns.CharKey()))
-          assert(ComradeCraftDB.chars["Dorin Mage-CAMWOW US1 Realm 3 PvE"] and not ComradeCraftDB.chars["Dorin Mage-Mage"],
+          assert(ComradeCraftDB.chars["Dorin Mage-CCTEST ZZ9 Realm 9 PvE"] and not ComradeCraftDB.chars["Dorin Mage-Mage"],
             "self-mail fix: corrupted surname-as-realm key merged cleanly")
-          assert(ComradeCraftDB.chars["Dorin Mage-CAMWOW US1 Realm 3 PvE"].known
-            and ComradeCraftDB.chars["Dorin Mage-CAMWOW US1 Realm 3 PvE"].known[197]
-            and ComradeCraftDB.chars["Dorin Mage-CAMWOW US1 Realm 3 PvE"].bank
-            and ComradeCraftDB.chars["Dorin Mage-CAMWOW US1 Realm 3 PvE"].bank[2589] == 36,
+          assert(ComradeCraftDB.chars["Dorin Mage-CCTEST ZZ9 Realm 9 PvE"].known
+            and ComradeCraftDB.chars["Dorin Mage-CCTEST ZZ9 Realm 9 PvE"].known[197]
+            and ComradeCraftDB.chars["Dorin Mage-CCTEST ZZ9 Realm 9 PvE"].bank
+            and ComradeCraftDB.chars["Dorin Mage-CCTEST ZZ9 Realm 9 PvE"].bank[2589] == 36,
             "self-mail fix: known recipes & bank preserved on merge")
           -- New alt with no usable realm at all: borrows the account's realm instead of never saving.
           UnitName = function() return "Aldric", "Stonebeard" end
           local savedCVar = GetCVar
           GetCVar = function() return "" end
-          ComradeCraftDB.chars["Dorin Mage-CAMWOW US1 Realm 3 PvE"].updated = 2 ^ 40 -- latest character
+          ComradeCraftDB.chars["Dorin Mage-CCTEST ZZ9 Realm 9 PvE"].updated = 2 ^ 40 -- latest character
           ns.ResetRealmCache()
-          assert(ns.CharKey() == "Aldric Stonebeard-CAMWOW US1 Realm 3 PvE",
+          assert(ns.CharKey() == "Aldric Stonebeard-CCTEST ZZ9 Realm 9 PvE",
             "new alt: borrows the account realm, got " .. tostring(ns.CharKey()))
           ns.CharData()
-          assert(ComradeCraftDB.chars["Aldric Stonebeard-CAMWOW US1 Realm 3 PvE"], "new alt: saved")
-          ComradeCraftDB.chars["Aldric Stonebeard-CAMWOW US1 Realm 3 PvE"] = nil
+          assert(ComradeCraftDB.chars["Aldric Stonebeard-CCTEST ZZ9 Realm 9 PvE"], "new alt: saved")
+          ComradeCraftDB.chars["Aldric Stonebeard-CCTEST ZZ9 Realm 9 PvE"] = nil
           -- Friend's DB with only first-name keys and no realm from the game: logging in on
-          -- "Naine Tincelle" upgrades the stale "Naine-<realm>" key instead of never saving.
+          -- "Narel Tindrell" upgrades the stale "Narel-<realm>" key instead of never saving.
           local savedChars = ComradeCraftDB.chars
-          local RLM = "CAMWOW US1 Realm 3 PvE"
-          ComradeCraftDB.chars = { ["Naine-" .. RLM] = { class = "MAGE", shared = true, updated = 50, level = 20 },
+          local RLM = "CCTEST ZZ9 Realm 9 PvE"
+          ComradeCraftDB.chars = { ["Narel-" .. RLM] = { class = "MAGE", shared = true, updated = 50, level = 20 },
             ["Wo-" .. RLM] = { class = "PRIEST", shared = true, updated = 40 } }
-          UnitName = function() return "Naine", "Tincelle" end
+          UnitName = function() return "Narel", "Tindrell" end
           ns.ResetRealmCache()
           f.onEvent(f, "PLAYER_ENTERING_WORLD")
-          local nt = ComradeCraftDB.chars["Naine Tincelle-" .. RLM]
-          assert(nt and nt.shared and not ComradeCraftDB.chars["Naine-" .. RLM] and ComradeCraftDB.chars["Wo-" .. RLM],
+          local nt = ComradeCraftDB.chars["Narel Tindrell-" .. RLM]
+          assert(nt and nt.shared and not ComradeCraftDB.chars["Narel-" .. RLM] and ComradeCraftDB.chars["Wo-" .. RLM],
             "first-name keys: upgraded to the full name on login, others untouched")
-          assert(ns.CharKey() == "Naine Tincelle-" .. RLM and ns.CharData() == nt, "first-name keys: same record kept")
+          assert(ns.CharKey() == "Narel Tindrell-" .. RLM and ns.CharData() == nt, "first-name keys: same record kept")
           ComradeCraftDB.chars = savedChars
           GetCVar = savedCVar
           ns.ResetRealmCache()
@@ -2888,19 +2888,19 @@ def main():
           ComradeCraftDB.peers = ComradeCraftDB.peers or {}
           ComradeCraftDB.peers["p-dup"] = { included = true, name = "Friend" }
           ComradeCraftDB.remote = ComradeCraftDB.remote or {}
-          ComradeCraftDB.remote["Dorin Mage-CAMWOWUS1Realm3PvE"] = { peer = "p-dup", class = "MAGE",
+          ComradeCraftDB.remote["Dorin Mage-CCTESTZZ9Realm9PvE"] = { peer = "p-dup", class = "MAGE",
             needs = { [197] = { name = "Tailoring", items = { [2589] = 215 }, gross = { [2589] = 215 }, when = { [2589] = 2 } } } }
           local allC = ns.AllChars()
-          assert(allC["Dorin Mage-CAMWOW US1 Realm 3 PvE"] and not allC["Dorin Mage-CAMWOWUS1Realm3PvE"],
+          assert(allC["Dorin Mage-CCTEST ZZ9 Realm 9 PvE"] and not allC["Dorin Mage-CCTESTZZ9Realm9PvE"],
             "self-mail fix: remote duplicate shadowed")
-          local glSelf = ns.GiveList("Dorin Mage-CAMWOW US1 Realm 3 PvE")
+          local glSelf = ns.GiveList("Dorin Mage-CCTEST ZZ9 Realm 9 PvE")
           for _, g in ipairs(glSelf) do
-            assert(not ns.IsSameChar(g.to, "Dorin Mage-CAMWOW US1 Realm 3 PvE"), "self-mail fix: never give to self")
+            assert(not ns.IsSameChar(g.to, "Dorin Mage-CCTEST ZZ9 Realm 9 PvE"), "self-mail fix: never give to self")
           end
           -- 3. Owned intermediates in need.used are reserved by Surplus (never marked spare).
           local ic = { bags = { [2996] = 21 }, needs = { [197] = { gross = { [2589] = 215 }, used = { [2996] = 21 } } } }
           assert(ns.Surplus(ic, 2996) == 0, "self-mail fix: owned intermediate in need.used has 0 surplus")
-          ComradeCraftDB.chars["Dorin Mage-CAMWOW US1 Realm 3 PvE"], ComradeCraftDB.remote["Dorin Mage-CAMWOWUS1Realm3PvE"], ComradeCraftDB.peers["p-dup"] = nil, nil, nil
+          ComradeCraftDB.chars["Dorin Mage-CCTEST ZZ9 Realm 9 PvE"], ComradeCraftDB.remote["Dorin Mage-CCTESTZZ9Realm9PvE"], ComradeCraftDB.peers["p-dup"] = nil, nil, nil
         end
         -- #16 Bank companion panel, essence conversion hints, BoE pattern AH search, 1-click chat share.
         do
@@ -3088,25 +3088,25 @@ def main():
           ComradeCraftDB.peers["peerA"], ComradeCraftDB.peers["peerB"], ComradeCraftDB.peers["stranger"] = nil, nil, nil
           Sync.transport = savedTransport
         end
-        -- #18 Item Reserve ("for Mirandaa"), Baganator/BetterBags native categories, Favorites & Preferred Crafters.
+        -- #18 Item Reserve ("for Mirabeth"), Baganator/BetterBags native categories, Favorites & Preferred Crafters.
         do
           local savedBags, savedBank, savedRes = me.bags, me.bank, me.reserved
           me.bags = { [4306] = 15 }
           me.bank = { [4306] = 10 }
           me.reserved = nil
-          ComradeCraftDB.chars["Mirandaa Jenkins-Realm"] = { class = "DRUID", level = 20, shared = true, needs = {} }
-          -- Reserve 12 Silk Cloth for Mirandaa -> violet lock badge, protected from vendor/AH, excluded from other surplus, queued in Mail.
-          assert(ns.Reserve.Set(4306, "Mirandaa Jenkins-Realm", 12), "reserve: set 12 Silk for Mirandaa")
+          ComradeCraftDB.chars["Mirabeth Jenkins-Realm"] = { class = "DRUID", level = 20, shared = true, needs = {} }
+          -- Reserve 12 Silk Cloth for Mirabeth -> violet lock badge, protected from vendor/AH, excluded from other surplus, queued in Mail.
+          assert(ns.Reserve.Set(4306, "Mirabeth Jenkins-Realm", 12), "reserve: set 12 Silk for Mirabeth")
           assert(ns.Reserve.Get(4306).qty == 12, "reserve: stored on char")
           assert(ns.Surplus(me, 4306) == 13, "reserve: 25 owned - 12 reserved = 13 spare for others")
           local st = ns.Bags.ItemState(4306)
           assert(st and st.mode == "reserved" and st.reserved, "reserve: bag highlight uses reserved lock mode")
-          local mItems = ns.Mail.ItemsFor("Mirandaa Jenkins-Realm")
+          local mItems = ns.Mail.ItemsFor("Mirabeth Jenkins-Realm")
           local foundRes
           for _, it in ipairs(mItems) do if it.item == 4306 and it.reserved then foundRes = it end end
-          assert(foundRes and foundRes.inBags == 12, "reserve: auto-queued in Mail for Mirandaa")
+          assert(foundRes and foundRes.inBags == 12, "reserve: auto-queued in Mail for Mirabeth")
           -- Recipient sees IncomingFor before mail is sent!
-          local inc = ns.Reserve.IncomingFor("Mirandaa Jenkins-Realm", 4306)
+          local inc = ns.Reserve.IncomingFor("Mirabeth Jenkins-Realm", 4306)
           assert(#inc == 1 and inc[1].from == ns.CharKey() and inc[1].qty == 12, "reserve: recipient sees incoming reservation")
           -- Keep alert protects reserved items even when nobody has a leveling need for them.
           local wanted = ns.Alerts.Wanted(4306)
@@ -3116,12 +3116,12 @@ def main():
           ns.Reserve.Prune()
           assert(ns.Reserve.Get(4306) == nil, "reserve: auto-pruned once sent")
           -- Favorites & Preferred Crafters.
-          assert(ns.ToggleFavorite("Mirandaa Jenkins-Realm") == true and ns.IsFavorite("Mirandaa Jenkins-Realm"), "favorites: star on")
-          assert(ns.ToggleFavorite("Mirandaa Jenkins-Realm") == false and not ns.IsFavorite("Mirandaa Jenkins-Realm"), "favorites: star off")
+          assert(ns.ToggleFavorite("Mirabeth Jenkins-Realm") == true and ns.IsFavorite("Mirabeth Jenkins-Realm"), "favorites: star on")
+          assert(ns.ToggleFavorite("Mirabeth Jenkins-Realm") == false and not ns.IsFavorite("Mirabeth Jenkins-Realm"), "favorites: star off")
           -- Request full lifecycle: Progress (missing -> craft -> ship) + auto-crafting + auto-shipped on Mail/Trade!
           me.bags = {}
           me.bank = {}
-          local rq = { id = "req-auto-1", from = "Mirandaa Jenkins-Realm", to = ns.CharKey(), fromPeer = "p-m",
+          local rq = { id = "req-auto-1", from = "Mirabeth Jenkins-Realm", to = ns.CharKey(), fromPeer = "p-m",
             spell = 2963, item = 2996, qty = 2, status = "accepted", created = 100, updated = 100 }
           ComradeCraftDB.requests["req-auto-1"] = rq
           local pMiss = ns.Requests.Progress(rq)
@@ -3136,7 +3136,7 @@ def main():
           local pShip = ns.Requests.Progress(rq)
           assert(pShip and pShip.state == "ship", "req progress: ready to ship")
           -- Mailing/trading the item auto-marks request as shipped!
-          assert(ns.Requests.OnItemSent("Mirandaa Jenkins-Realm", 2996, 2) == 1 and rq.status == "shipped",
+          assert(ns.Requests.OnItemSent("Mirabeth Jenkins-Realm", 2996, 2) == 1 and rq.status == "shipped",
             "req auto: OnItemSent auto-marks request as shipped")
           -- Render Overview (Reserved banner), Materials, Upgrades (zebra + ownCrafter), Requests without errors.
           ComradeCraftDB.ui.sel, ComradeCraftDB.ui.groupTab = "group", "overview"
@@ -3168,10 +3168,10 @@ def main():
           ns.Recipes[2963][2], ns.Recipes[2963][3] = savedRec2963[1], savedRec2963[2]
           ComradeCraftDB.recipeBounds, C_TradeSkillUI = nil, nil
           -- ResolveFullName: resolves 1-word legacy peer keys via PostboxDB history, peer names, and RememberFullName.
-          PostboxDB = { config = { recipientHistory = { "Mirandaa Jenkins", "Naine Tincelle" } } }
-          assert(ns.ResolveFullName("Mirandaa") == "Mirandaa Jenkins", "resolve full name: via PostboxDB recipientHistory")
+          PostboxDB = { config = { recipientHistory = { "Mirabeth Jenkins", "Narel Tindrell" } } }
+          assert(ns.ResolveFullName("Mirabeth") == "Mirabeth Jenkins", "resolve full name: via PostboxDB recipientHistory")
           PostboxDB = nil
-          assert(ns.ResolveFullName("Mirandaa") == "Mirandaa Jenkins", "resolve full name: cached in ComradeCraftDB.fullNames")
+          assert(ns.ResolveFullName("Mirabeth") == "Mirabeth Jenkins", "resolve full name: cached in ComradeCraftDB.fullNames")
           ComradeCraftDB.fullNames = nil
           -- Expert Cookbook TomTom waypoint for Alliance (Shandrina, Ashenvale uiMap 1440) even without Questie!
           local wpMap, wpTitle
@@ -3211,10 +3211,10 @@ def main():
           -- Expert Cookbook (16072) rank-book status: known once max >= 225, unknown when max == 150!
           local savedCook = me.professions.Cooking
           me.professions.Cooking = { skillLine = 185, rank = 150, max = 225 }
-          ComradeCraftDB.chars["Naine-Realm"] = { class = "HUNTER", professions = { Cooking = { skillLine = 185, rank = 144, max = 150 } } }
+          ComradeCraftDB.chars["Narel-Realm"] = { class = "HUNTER", professions = { Cooking = { skillLine = 185, rank = 144, max = 150 } } }
           local stBook = ns.Loot.RecipeStatus(16072)
           assert(stBook and stBook.isRankBook and #stBook.known == 1 and stBook.known[1].key == ns.CharKey()
-            and #stBook.unknown == 1 and stBook.unknown[1].key == "Naine-Realm",
+            and #stBook.unknown == 1 and stBook.unknown[1].key == "Narel-Realm",
             "rank book status: max 225 = known, max 150 = unknown")
           -- Embedded Classic drop rates (358 recipes) + optional live connector (ForeverDrops/Lootified).
           local drCount = 0
@@ -3228,13 +3228,13 @@ def main():
           assert(ns.ProfName(185, "Cuisine") == "Cooking", "profname: translates peer French 'Cuisine' -> local 'Cooking'")
           C_TradeSkillUI = nil
           me.professions.Cooking = savedCook
-          ComradeCraftDB.chars["Naine-Realm"] = nil
+          ComradeCraftDB.chars["Narel-Realm"] = nil
           TomTom, UnitFactionGroup = savedTT, savedFac
           ComradeCraftDB.requests["req-auto-1"] = nil
           me.bags, me.bank, me.reserved = savedBags, savedBank, savedRes
-          ComradeCraftDB.chars["Mirandaa Jenkins-Realm"] = nil
+          ComradeCraftDB.chars["Mirabeth Jenkins-Realm"] = nil
         end
-        Bagnon, ComradeCraftDB.chars["Vez-Realm"], ComradeCraftDB.chars["Mirandaa Jenkins-Realm"] = nil, nil, nil
+        Bagnon, ComradeCraftDB.chars["Vez-Realm"], ComradeCraftDB.chars["Mirabeth Jenkins-Realm"] = nil, nil, nil
 
         -- #20 v0.4.0 innovation suite: ForeverDB P2P, ZoneRadar, AH Bargains & Search, Craft Chains.
         do
@@ -4098,12 +4098,12 @@ def main():
 
       do (function() -- Mail: surname-safe name match; hovered rows refresh their tooltip.
         local chars = ComradeCraftDB.chars
-        chars["Mirandaa Jenkins-Realm"] = { class = "HUNTER", level = 25 }
-        assert(ns.Mail.KeyForName("Mirandaa Smith") == nil, "mail name: stranger with same first name not matched")
-        assert(ns.Mail.KeyForName("Mirandaa") == "Mirandaa Jenkins-Realm", "mail name: bare first name still matched")
-        chars["Mirandaa Jenkins-Realm"], chars["Mirandaa-Realm"] = nil, { class = "HUNTER", level = 25 }
-        assert(ns.Mail.KeyForName("Mirandaa Jenkins") == "Mirandaa-Realm", "mail name: pre-surname key still matched")
-        chars["Mirandaa-Realm"] = nil
+        chars["Mirabeth Jenkins-Realm"] = { class = "HUNTER", level = 25 }
+        assert(ns.Mail.KeyForName("Mirabeth Smith") == nil, "mail name: stranger with same first name not matched")
+        assert(ns.Mail.KeyForName("Mirabeth") == "Mirabeth Jenkins-Realm", "mail name: bare first name still matched")
+        chars["Mirabeth Jenkins-Realm"], chars["Mirabeth-Realm"] = nil, { class = "HUNTER", level = 25 }
+        assert(ns.Mail.KeyForName("Mirabeth Jenkins") == "Mirabeth-Realm", "mail name: pre-surname key still matched")
+        chars["Mirabeth-Realm"] = nil
         local saved = { MailFrame, SendMailFrame, PostboxFrame, SendMailNameEditBox, GameTooltip,
           ns.Mail.CurrentRecipient, ns.Mail.ItemsFor, ns.Mail.NextRecipient }
         MailFrame, SendMailFrame, PostboxFrame, SendMailNameEditBox = nil, nil, nil, nil
@@ -4838,15 +4838,15 @@ def main():
       do (function() -- own function: the outer one is at the 200-locals limit
         local db = ComradeCraftDB
         local sR, sP, sF = db.remote, db.peers, db.fullNames
-        db.remote = { ["Vezareth-"] = { peer = "pv", class = "PALADIN" },
-          ["Naine-Realm"] = { peer = "pn", class = "MAGE" }, ["Wo-Realm"] = { peer = "pn" },
-          ["Mini-Realm"] = { peer = "pn" } }
-        db.peers = { pv = { name = "Vezareth Ironcrest", included = true }, pn = { name = "Naine Tincelle", included = true } }
-        db.fullNames = { wo = "Wo Dalf", naine = "Naine Autre" } -- a stale remembered name: their own sender name wins
-        assert(ns.DisplayName("Vezareth-") == "Vezareth Ironcrest" and ns.DisplayName("Naine-Realm") == "Naine Tincelle"
-          and ns.DisplayName("Wo-Realm") == "Wo Dalf" and ns.DisplayName("Mini-Realm") == "Mini"
+        db.remote = { ["Vezandor-"] = { peer = "pv", class = "PALADIN" },
+          ["Narel-Realm"] = { peer = "pn", class = "MAGE" }, ["Wo-Realm"] = { peer = "pn" },
+          ["Mino-Realm"] = { peer = "pn" } }
+        db.peers = { pv = { name = "Vezandor Ironbrook", included = true }, pn = { name = "Narel Tindrell", included = true } }
+        db.fullNames = { wo = "Wo Dalf", narel = "Narel Autre" } -- a stale remembered name: their own sender name wins
+        assert(ns.DisplayName("Vezandor-") == "Vezandor Ironbrook" and ns.DisplayName("Narel-Realm") == "Narel Tindrell"
+          and ns.DisplayName("Wo-Realm") == "Wo Dalf" and ns.DisplayName("Mino-Realm") == "Mino"
           and ns.DisplayName("Dorin Mage-Realm") == "Dorin Mage", "names: full name shown when known")
-        assert(ns.ClassColored("Vezareth-", "PALADIN"):find("Vezareth Ironcrest", 1, true), "names: class-colored label")
+        assert(ns.ClassColored("Vezandor-", "PALADIN"):find("Vezandor Ironbrook", 1, true), "names: class-colored label")
         -- Mail form: the To: box gets the full name.
         local oTP, oBox, oSub, oFrame = ns.TwoPartNames, SendMailNameEditBox, SendMailSubjectEditBox, SendMailFrame
         local function Box() return { text = "", SetText = function(b, t) b.text = t end, GetText = function(b) return b.text end,
@@ -4854,26 +4854,26 @@ def main():
         ns.TwoPartNames = function() return true end
         SendMailNameEditBox, SendMailSubjectEditBox, SendMailFrame = Box(), Box(), Box()
         __frame.onEvent(__frame, "MAIL_SHOW")
-        ns.Mail.SelectRecipient("Vezareth-")
-        assert(SendMailNameEditBox.text == "Vezareth Ironcrest", "mail: full name filled, got " .. tostring(SendMailNameEditBox.text))
+        ns.Mail.SelectRecipient("Vezandor-")
+        assert(SendMailNameEditBox.text == "Vezandor Ironbrook", "mail: full name filled, got " .. tostring(SendMailNameEditBox.text))
         SendMailNameEditBox.text = ""
-        ns.Mail.SelectRecipient("Naine-Realm")
-        assert(SendMailNameEditBox.text == "Naine Tincelle", "mail: full name from the sender, got " .. tostring(SendMailNameEditBox.text))
+        ns.Mail.SelectRecipient("Narel-Realm")
+        assert(SendMailNameEditBox.text == "Narel Tindrell", "mail: full name from the sender, got " .. tostring(SendMailNameEditBox.text))
         __frame.onEvent(__frame, "MAIL_CLOSED")
         ns.TwoPartNames, SendMailNameEditBox, SendMailSubjectEditBox, SendMailFrame = oTP, oBox, oSub, oFrame
         -- Bare names learn their surname: seen in the guild roster, or as the sender of a message.
         local oIG, oN, oR = IsInGuild, GetNumGuildMembers, GetGuildRosterInfo
         IsInGuild, GetNumGuildMembers = function() return true end, function() return 1 end
-        GetGuildRosterInfo = function() return "Mini Bravo-Realm" end
+        GetGuildRosterInfo = function() return "Mino Bravo-Realm" end
         ns.LearnFullNames()
         IsInGuild, GetNumGuildMembers, GetGuildRosterInfo = oIG, oN, oR
-        assert(ns.DisplayName("Mini-Realm") == "Mini Bravo", "names: learned from the guild roster")
-        db.remote["Jesus-Realm"] = { peer = "pn" }
-        ns.Sync.OnMessage(ns.Sync.Encode({ t = "H", v = ns.Sync.PROTO, id = "pjx", c = {} }), "WHISPER", "Jesus Alpha")
-        assert(ns.DisplayName("Jesus-Realm") == "Jesus", "names: a stranger's sender name is not learned")
+        assert(ns.DisplayName("Mino-Realm") == "Mino Bravo", "names: learned from the guild roster")
+        db.remote["Jesko-Realm"] = { peer = "pn" }
+        ns.Sync.OnMessage(ns.Sync.Encode({ t = "H", v = ns.Sync.PROTO, id = "pjx", c = {} }), "WHISPER", "Jesko Alpha")
+        assert(ns.DisplayName("Jesko-Realm") == "Jesko", "names: a stranger's sender name is not learned")
         db.peers.pjx = { included = true, names = {} }
-        ns.Sync.OnMessage(ns.Sync.Encode({ t = "H", v = ns.Sync.PROTO, id = "pjx", c = {} }), "WHISPER", "Jesus Alpha")
-        assert(ns.DisplayName("Jesus-Realm") == "Jesus Alpha", "names: learned from an added player's sender name")
+        ns.Sync.OnMessage(ns.Sync.Encode({ t = "H", v = ns.Sync.PROTO, id = "pjx", c = {} }), "WHISPER", "Jesko Alpha")
+        assert(ns.DisplayName("Jesko-Realm") == "Jesko Alpha", "names: learned from an added player's sender name")
         db.fullNames.wo = "Wo Dalf"
         ns.Sync.OnMessage(ns.Sync.Encode({ t = "H", v = ns.Sync.PROTO, id = "pjx", c = {} }), "WHISPER", "Wo Smith")
         assert(db.fullNames.wo == "Wo Dalf", "names: a known full name is never replaced by a sender")

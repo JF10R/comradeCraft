@@ -235,7 +235,7 @@ local function RecipientList(itemID)
   local chars = ns.AllChars()
   local needTag, needPrio = {}, {}
   if itemID and itemID > 0 then
-    -- 1. Unknown recipe or skill-rank book (e.g. Expert Cookbook -> Naine can learn now).
+    -- 1. Unknown recipe or skill-rank book (e.g. Expert Cookbook -> Narel can learn now).
     local st = ns.Loot and ns.Loot.RecipeStatus and ns.Loot.RecipeStatus(itemID)
     if st and st.unknown then
       for _, u in ipairs(st.unknown) do
