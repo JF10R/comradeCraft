@@ -2,8 +2,6 @@
 
 ## v0.9.0
 
-_Not released yet: this is the current state of `master`. The `v0.9.0` tag, and the CurseForge file with it, will follow in the coming days._
-
 A major performance, usability, and accuracy release: cached plan updates with zero combat stutter, smarter Zone Radar with new Options toggles and low-level friend spam protection, clearer tab & tool names, safer group invites, and critical cooldown, BoP, and recipe-source fixes.
 
 ### Performance & Smooth Gameplay
