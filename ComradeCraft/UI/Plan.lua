@@ -341,7 +341,7 @@ function U.RenderPlan(key, c)
   local why = mode == "profit"
     and L["Picks recipes whose products sell back well. More crafts, so more mats: tooltips, the give list, mail and shopping all follow this route."]
     or mode == "simple" and L["Fewer recipe switches, fewer different mats, fewer recipes to fetch, for a little more gold."]
-    or L["Spends the least on mats."]
+    or L["Spends the least gold, once your crafts are sold to a merchant."]
   if c.peer then why = why .. " " .. L["Chosen by its owner."] end
   if canFoldAll then
     local folded = AllCollapsed(visibleLines)

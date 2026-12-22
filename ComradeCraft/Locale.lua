@@ -271,8 +271,8 @@ translations.frFR = {
     ["Picks recipes whose products sell back well. More crafts, so more mats: tooltips, the give list, mail and shopping all follow this route."] =
       "Choisit les recettes dont les produits se revendent bien. Plus de crafts, donc plus de mats : infobulles, Tu peux donner, courrier et achats suivent cette route.",
     ["Chosen by its owner."] = "Choisi par son propriétaire.",
-    ["Spends the least on mats."] =
-      "Dépense le moins possible en mats.",
+    ["Spends the least gold, once your crafts are sold to a merchant."] =
+      "Dépense le moins d'or, une fois tes objets vendus à un marchand.",
     ["Where to get it: unknown."] =
       "Où l'obtenir : inconnu.",
     ["Where to get it:"] =

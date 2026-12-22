@@ -614,9 +614,16 @@ function UG.GetUpcomingPitStopUnlocks(charData, opts)
         char = c,
       })
       if banner then
+        local mats = {} -- what is still missing for the unlock, as other addons read it
+        for _, m in ipairs(banner.unlock.missingItems or {}) do
+          mats[#mats + 1] = { itemID = m.id, name = m.name, qty = m.qty,
+            fallbackAH = ns.BuyCost and ns.BuyCost(m.id, 1) or nil }
+        end
         out[#out + 1] = {
           skillLine = p.skillLine,
           profName = banner.unlock.profName,
+          profession = banner.unlock.profName,
+          mats = mats,
           severity = banner.severity,
           headline = banner.headline,
           detail = banner.detail,
@@ -1245,6 +1252,9 @@ function UG.RegisterBus()
     end,
     getPitStopUnlocks = function(charData, opts)
       return UG.GetUpcomingPitStopUnlocks(charData, opts)
+    end,
+    getUpcoming = function(level)
+      return UG.GetUpcomingPitStopUnlocks(nil, { playerLevel = tonumber(level) })
     end,
     getSpecializations = function(skillLine, faction)
       return UG.GetSpecializations(skillLine, faction)

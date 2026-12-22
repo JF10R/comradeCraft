@@ -2600,8 +2600,8 @@ local function CmdRcsp(rest)
   ns.Print(("RCSP %s %d->%d: net %s | P50 %s | P90 %s (%d steps)"):format(
     tostring(res.profession or profArg), tonumber(res.sStart) or sFrom, tonumber(res.reached) or sTo,
     FormatCopperSigned(res.totalNetCost or 0),
-    FormatCopperSigned(res.p50NetCost or res.totalNetCost or 0),
-    FormatCopperSigned(res.p90NetCost or res.totalNetCost or 0),
+    FormatCopperSigned(res.p50NetCopper or res.totalNetCost or 0),
+    FormatCopperSigned(res.p90NetCopper or res.totalNetCost or 0),
     #(res.steps or {})))
 end
 

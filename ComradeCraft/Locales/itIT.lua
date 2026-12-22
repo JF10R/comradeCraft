@@ -268,8 +268,8 @@ ns.Translations[loc] = {
     ["Picks recipes whose products sell back well. More crafts, so more mats: tooltips, the give list, mail and shopping all follow this route."] =
       "Sceglie le ricette i cui prodotti si rivendono bene. Più creazioni, quindi più materiali: descrizioni, lista Puoi dare, posta e acquisti seguono questo percorso.",
     ["Chosen by its owner."] = "Scelto dal proprietario.",
-    ["Spends the least on mats."] =
-      "Spende il meno possibile in materiali.",
+    ["Spends the least gold, once your crafts are sold to a merchant."] =
+      "Spende meno oro possibile, una volta venduti gli oggetti creati a un mercante.",
     ["Where to get it: unknown."] =
       "Dove ottenerlo: sconosciuto.",
     ["Where to get it:"] =

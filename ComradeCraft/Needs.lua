@@ -178,6 +178,7 @@ end
 -- Below this many expected points per craft, a recipe is not worth grinding: the
 -- route stops and tells the player to learn a new recipe (0.25 = 1 point per 4 crafts).
 ns.MIN_GAIN = 0.25
+ns.LAST_GAIN = 0.15 -- the least accepted when that is only cheaper, not the only way on
 
 -- owned (optional): { [itemID] = count } the character has; owned intermediates
 -- (e.g. 27 Bolts of Woolen Cloth) replace the raw mats that would have made them.
@@ -192,6 +193,31 @@ ns.MIN_GAIN = 0.25
 -- Ephemeral per-PriceMemo prep cache: DropCostlyBuys / DropShortSteps / AHFallbacks reuse
 -- immutable `producers` + `actions` when banning a non-intermediate spell (zero rebuild / zero GC).
 local lastPrep = nil
+
+-- True when the prices at hand can tell that a mat is not for sale: TSM, Auctionator, or any source
+-- that prices at least PRICE_COVERAGE of the mats these recipes use (a partial AH scan does not).
+ns.PRICE_COVERAGE = 0.9
+-- "profit" trusts only TSM/Auctionator here: with other sources its routes came out dearer.
+local function PricesCover(mode, ...)
+  if not ns.PriceSource then return false end
+  if not ns.PriceSourceIsComplete or ns.PriceSourceIsComplete() then return true end
+  if mode == "profit" then return false end
+  local seen, all, priced = {}, 0, 0
+  for i = 1, select("#", ...) do
+    for spell in pairs(select(i, ...) or {}) do
+      local reag = ns.Recipes[spell] and ns.Recipes[spell][7] or {}
+      for j = 1, #reag, 2 do
+        local item = reag[j]
+        if not seen[item] and not ns.IsVendorItem(item) then
+          seen[item], all = true, all + 1
+          if ns.PriceSource(item) then priced = priced + 1 end
+        end
+      end
+    end
+  end
+  return all >= 10 and priced >= all * ns.PRICE_COVERAGE
+end
+
 local function CanReusePrep(rank, target, known, allKnown, owned, learnable, mode, stock, dropSpell)
   local pm = ns.GetPriceMemo and ns.GetPriceMemo()
   local p = lastPrep
@@ -209,7 +235,9 @@ local function CanReusePrep(rank, target, known, allKnown, owned, learnable, mod
   return p
 end
 
-function ns.ComputeNeeds(rank, target, known, allKnown, owned, learnable, mode, stock, breaks, prepReuse)
+-- opts (optional, from PickRecipes): closed = recipes left out, open = recipes whose price is settled
+-- (not spread again), pick = { [rank] = spell } to use there, flat = ignore the merchant buy-back.
+function ns.ComputeNeeds(rank, target, known, allKnown, owned, learnable, mode, stock, breaks, prepReuse, opts)
   -- A recipe makes an intermediate only when its mats are worth no more than the item
   -- (Bolt of Woolen Cloth 100c <= 3 Wool 99c: craft it; Light Leather 15c < 3 Ruined
   -- Leather Scraps 21c: gather or buy it instead). Values: ns.ItemValue, or the mat's own craft
@@ -218,10 +246,21 @@ function ns.ComputeNeeds(rank, target, known, allKnown, owned, learnable, mode, 
   local ivTbl = pm and pm.iv or nil
   local ban = ns.routeBan -- spells left out of the route (simple route: merged short steps)
   local producers, line, actions
+  local noSale -- { [item] = true }: mats nobody sells (nil when the prices cannot tell)
   if prepReuse then
-    producers, line, actions = prepReuse.producers, prepReuse.line, prepReuse.actions
+    producers, line, actions, noSale = prepReuse.producers, prepReuse.line, prepReuse.actions, prepReuse.noSale
   else
     producers = {}
+    if PricesCover(mode, known, learnable) then noSale = {} end
+    local function NotForSale(item)
+      if not noSale then return false end
+      local v = noSale[item]
+      if v == nil then
+        v = not (ns.IsVendorItem(item) or ns.PriceSource(item))
+        noSale[item] = v
+      end
+      return v
+    end
     local reagSet = {}
     local can, costMemo, costVisit = {}, {}, {}
     for _, set in ipairs({ allKnown or known, learnable or {} }) do for s in pairs(set) do can[s] = true end end
@@ -243,7 +282,7 @@ function ns.ComputeNeeds(rank, target, known, allKnown, owned, learnable, mode, 
           local mats = 0
           for i = 1, #r[7], 2 do mats = mats + r[7][i + 1] * MatValue(r[7][i]) end
           local u = mats / math.max(1, r[6])
-          local ivItem = (ivTbl and ivTbl[item]) or ns.ItemValue(item)
+          local ivItem = NotForSale(item) and math.huge or (ivTbl and ivTbl[item]) or ns.ItemValue(item)
           if u <= ivItem and (not unit[item] or u < unit[item]
             or (u == unit[item] and spell < producers[item])) then
             producers[item], unit[item] = spell, u
@@ -255,14 +294,6 @@ function ns.ComputeNeeds(rank, target, known, allKnown, owned, learnable, mode, 
     -- Learnable recipes can make intermediates too (Bolt of Silk Cloth), but only for items
     -- no known recipe makes; an action using one is available from its required skill on.
     AddProducers(learnable or {})
-    -- Items a known or learnable recipe can make: obtainable even without an AH price.
-    local craftable = {}
-    for _, set in ipairs({ allKnown or known, learnable or {} }) do
-      for spell in pairs(set) do
-        local r = ns.Recipes[spell]
-        if r and r[5] ~= 0 and not (ns.IsCooldownRecipe and ns.IsCooldownRecipe(spell)) then craftable[r[5]] = true end
-      end
-    end
     actions = {}
     local function AddAction(spell, minRank)
       local r = ns.Recipes[spell]
@@ -289,12 +320,14 @@ function ns.ComputeNeeds(rank, target, known, allKnown, owned, learnable, mode, 
         end
         if not liveSub then return end
       end
-      -- A mat you cannot get (no AH price, no merchant, none held): not a route, when prices are
-      -- complete (TSM/Auctionator); a partial AH scan lacks too many items to judge.
-      if ns.PriceSource and (not ns.PriceSourceIsComplete or ns.PriceSourceIsComplete()) then
+      -- A mat nobody sells: only what is held can be used (a.scarce), nothing held = not a route.
+      if noSale then
         for item in pairs(a.raw) do
-          if not ((owned and (owned[item] or 0) > 0) or (stock and (stock[item] or 0) > 0)
-            or craftable[item] or ns.PriceSource(item) or ns.IsVendorItem(item)) then return end
+          if NotForSale(item) then
+            if math.max(owned and owned[item] or 0, stock and stock[item] or 0) <= 0 then return end
+            a.scarce = a.scarce or {}
+            a.scarce[#a.scarce + 1] = item
+          end
         end
       end
       a.learnSubs = {} -- intermediates' recipes to buy first (paid once, in Outlay)
@@ -321,7 +354,16 @@ function ns.ComputeNeeds(rank, target, known, allKnown, owned, learnable, mode, 
       a.stationPrice = a.stationItem and (ns.StationBuyCost and ns.StationBuyCost(focus) or 0) or 0
       a.r = r
       a.pts = math.max(1, r[4])
-      a.cost = mode == "profit" and (a.mats - a.resale) or a.mats
+      -- cheap/simple: a merchant always buys the product back (counted only against real mat prices,
+      -- not against the merchant-price stand-in of ItemValue). Never below 1c: no craft is "free gold".
+      if mode == "profit" then a.cost = a.mats - a.resale
+      else
+        a.priced = ns.PriceSource ~= nil
+        for item in pairs(a.raw) do
+          if not ns.BuyCost(item, 1) then a.priced = false break end
+        end
+        a.cost = a.priced and math.max(math.min(1, a.mats), a.mats - a.back.vendor) or a.mats
+      end
       if mode == "simple" then
         a.buyMats = {} -- mats the shopping list would gain (not sold by a merchant)
         for item in pairs(a.raw) do
@@ -363,7 +405,7 @@ function ns.ComputeNeeds(rank, target, known, allKnown, owned, learnable, mode, 
       lastPrep = {
         pm = pm, rank = rank, target = target, known = known, allKnown = allKnown,
         owned = owned, learnable = learnable, mode = mode, stock = stock,
-        producers = producers, prodSpells = prodSpells, reagSet = reagSet,
+        producers = producers, prodSpells = prodSpells, reagSet = reagSet, noSale = noSale,
         actions = actions, line = line,
       }
     end
@@ -372,7 +414,7 @@ function ns.ComputeNeeds(rank, target, known, allKnown, owned, learnable, mode, 
   local acc, plan = {}, {}
   -- milestones[start] = { mats, points, vendor, de, ah, deMissing, ahMissing }: expected copper
   -- per bracket of the route; *Missing = some products had no such value (sum is partial).
-  local info = { used = {}, milestones = {}, sales = {} }
+  local info = { used = {}, milestones = {}, sales = {}, noSale = noSale }
   -- Resale unit by unit: the AH takes SaleCap units of an item over the whole route; the rest
   -- goes to the merchant or, when one of your characters can (ns.resaleCtx), the disenchanter.
   local ctx, soldAH, capOf = ns.resaleCtx, {}, {}
@@ -599,6 +641,7 @@ function ns.ComputeNeeds(rank, target, known, allKnown, owned, learnable, mode, 
   for item, c in pairs(stock or {}) do preOwned[item] = math.max(preOwned[item] or 0, c) end
   local function TrimStepSales(stepTbl, item, units)
     if units <= 1e-9 then return end
+    if stepTbl then stepTbl.reused = (stepTbl.reused or 0) + units end
     local rem = units
     local function cut(tbl)
       if not tbl then return end
@@ -634,17 +677,27 @@ function ns.ComputeNeeds(rank, target, known, allKnown, owned, learnable, mode, 
   end
   local gains = {}
   local nActions = #actions
+  local closed, open, pick = opts and opts.closed, opts and opts.open, opts and opts.pick
+  local flat = opts and opts.flat
   while cur < target do
     local best, bestCost, bestN, topGain = nil, nil, nil, 0
     for i = 1, nActions do
       local a = actions[i]
-      gains[i] = (not (ban and ban[a.spell]) and cur >= a.minRank) and ActionGainLive(a, cur) or 0
+      gains[i] = (not (ban and ban[a.spell]) and not (closed and closed[a.spell]) and cur >= a.minRank)
+        and ActionGainLive(a, cur) or 0
+      if a.scarce and gains[i] > 0 then
+        for j = 1, #a.scarce do
+          local item = a.scarce[j]
+          if (have[item] or 0) < a.raw[item] / gains[i] - 1e-9 then gains[i] = 0 break end
+        end
+      end
       if gains[i] > topGain then topGain = gains[i] end
     end
     -- "profit" only keeps recipes at least half as fast as the fastest one: a slow recipe
     -- that sells well would otherwise win and multiply the crafts (and the mats). Not "simple":
     -- on real recipes it pushed it to more recipes and mats (Engineering 1-300: +74% gold).
-    local floor = mode == "profit" and math.max(ns.MIN_GAIN, topGain * ns.PROFIT_SPEED) or ns.MIN_GAIN
+    local floor = mode == "profit" and math.max(ns.MIN_GAIN, topGain * ns.PROFIT_SPEED)
+      or opts and opts.floor or ns.MIN_GAIN
     -- "simple": the recipe of the last step, while it still levels well enough to stay on.
     local stay
     if mode == "simple" and plan[#plan] then
@@ -678,7 +731,7 @@ function ns.ComputeNeeds(rank, target, known, allKnown, owned, learnable, mode, 
             stationPerPt = stPrice / span
           end
         end
-        local cost = a.cost * n + a.fixed + stationPerPt
+        local cost = (flat and a.mats or a.cost) * n + (open and open[a.spell] and 0 or a.fixed) + stationPerPt
         if mode == "profit" then cost = a.mats * n + a.fixed + stationPerPt - (Marginal(a, n)) end
         local uncovRaw = nil
         if left then
@@ -726,6 +779,7 @@ function ns.ComputeNeeds(rank, target, known, allKnown, owned, learnable, mode, 
           end
         end
         local better
+        if pick and pick[cur] == a.spell then best, bestCost, bestN = a, cost, n break end
         if left then -- free stock: near-equal costs go to the faster recipe
           better = not best or cost < bestCost - 1e-6
             or (cost <= bestCost + 1e-6 and (n < bestN or (n == bestN and a.spell < best.spell)))
@@ -796,7 +850,7 @@ function ns.ComputeNeeds(rank, target, known, allKnown, owned, learnable, mode, 
     local last = plan[#plan]
     if not (last and last.spell == best.spell and not (breaks and breaks[cur])) then
       last = { spell = best.spell, from = cur, crafts = 0, subs = {},
-        learn = best.learn or nil, req = best.learn and best.minRank or nil }
+        learn = best.learn or nil, req = best.learn and best.minRank or nil, unpriced = best.priced == false or nil }
       plan[#plan + 1] = last
     end
     last.to, last.crafts = cur + 1, last.crafts + bestN
@@ -1515,8 +1569,192 @@ end
 -- Shared bank alts never reserve materials for leveling: all of their stock is group surplus.
 -- Deducts consumed stock across multiple professions on the same character so shared mats
 -- (e.g. Tailoring + First Aid cloth, Blacksmithing + Engineering bars) are never double-counted.
--- Gold a route costs: mats at their value plus recipes to learn, minus what its crafts sell back
--- in "profit" mode. all: every recipe the character knows (any profession: Mining smelts too).
+-- Copper to learn a recipe: merchant or AH pattern, else the price seen at a trainer.
+local function LearnPrice(spell)
+  local v = ns.RecipeLearnCost and ns.RecipeLearnCost(spell)
+  if v then return v end
+  local t = ComradeCraftDB and ComradeCraftDB.trainer and ComradeCraftDB.trainer[spell]
+  return type(t) == "table" and type(t.cost) == "number" and t.cost or 0
+end
+
+-- Which recipes to learn, and which to use at each point, chosen together: a recipe's price counts
+-- once against all the points it would serve (the point-by-point pass can only spread it on a guess).
+-- Starts from what costs nothing to learn, then adds, drops or swaps a recipe while that saves gold.
+-- "simple" also counts the friction of each recipe, and of each switch. Returns opts for ComputeNeeds.
+local PICK_TRIES = 12
+-- skip (optional): { [spell] = true } recipes to do without.
+local function PickRecipes(prep, rank, target, mode, floor, skip)
+  local simple = mode == "simple"
+  local acts, base, opened = {}, {}, {}
+  for _, a in ipairs(prep.actions) do
+    if not a.scarce and not (skip and skip[a.spell]) then
+      local price = a.learn and LearnPrice(a.spell) or 0
+      for _, s in ipairs(a.learnSubs) do price = price + LearnPrice(s) end
+      price = price + (a.stationPrice or 0)
+      local w, lo, hi = {}, math.max(rank, a.minRank), nil
+      for cur = lo, target - 1 do
+        local g = ActionGain(a, prep.line, cur)
+        if g < floor then break end
+        w[cur], hi = a.cost / g, cur
+      end
+      if hi then
+        local x = { spell = a.spell, w = w, lo = lo, hi = hi, price = price, hop = 0 }
+        if simple then
+          local ref = a.mats
+          x.hop = math.max(ns.SIMPLE_SWITCH * ref, ns.SIMPLE_SWITCH_MIN)
+          local fetch = #(a.buyMats or {}) * math.max(ns.SIMPLE_NEW_MAT * ref, ns.SIMPLE_NEW_MAT_MIN)
+          if a.learnKind then fetch = fetch + math.max(ns.SIMPLE_LEARN[a.learnKind] * ref, ns.SIMPLE_LEARN_MIN) end
+          x.price = price + x.hop + fetch
+        end
+        acts[#acts + 1] = x
+        if x.price <= 0 then
+          x.open = true
+          for cur = lo, hi do if not base[cur] or w[cur] < base[cur] then base[cur] = w[cur] end end
+        end
+      end
+    end
+  end
+  -- Recipes to pay that can win somewhere; the others are never worth their price.
+  local paid = {}
+  for _, x in ipairs(acts) do
+    if not x.open then
+      for cur = x.lo, x.hi do
+        if not base[cur] or x.w[cur] < base[cur] then paid[#paid + 1] = x break end
+      end
+    end
+  end
+  table.sort(paid, function(a, b) return a.spell < b.spell end)
+  -- A point no open recipe gives counts as three times its fairest price: enough to be filled first.
+  local hole = {}
+  for _, x in ipairs(acts) do
+    local share = x.price / (x.hi - x.lo + 1)
+    for cur = x.lo, x.hi do
+      local v = 3 * (x.w[cur] + share) + 1
+      if not hole[cur] or v < hole[cur] then hole[cur] = v end
+    end
+  end
+  local best, second, owner = {}, {}, {}
+  local function Scan() -- the cheapest and next open recipe per point; returns the route's cost
+    local sum = 0
+    for cur = rank, target - 1 do
+      best[cur], second[cur], owner[cur] = math.min(base[cur] or math.huge, hole[cur] or 0), hole[cur] or 0, false
+    end
+    for _, x in ipairs(paid) do
+      if x.open then
+        sum = sum + x.price
+        local w = x.w
+        for cur = x.lo, x.hi do
+          local v = w[cur]
+          if v < best[cur] then best[cur], second[cur], owner[cur] = v, best[cur], x
+          elseif v < second[cur] then second[cur] = v end
+        end
+      end
+    end
+    for cur = rank, target - 1 do sum = sum + best[cur] end
+    return sum
+  end
+  local function Gain(x) -- what opening x saves
+    local v, w = -x.price, x.w
+    for cur = x.lo, x.hi do if w[cur] < best[cur] then v = v + best[cur] - w[cur] end end
+    return v
+  end
+  local function Settle(locked) -- add the best, then drop the useless, until neither helps
+    local sum = Scan()
+    for _ = 1, 80 do
+      local bx, bg = nil, 1
+      for _, x in ipairs(paid) do
+        if x ~= locked then
+          local g
+          if x.open then
+            g = x.price
+            for cur = x.lo, x.hi do if owner[cur] == x then g = g - (second[cur] - best[cur]) end end
+          else g = Gain(x) end
+          if g > bg then bx, bg = x, g end
+        end
+      end
+      if not bx then break end
+      bx.open = not bx.open
+      sum = Scan()
+    end
+    return sum
+  end
+  local total = Settle()
+  local function Save() local t = {} for i, x in ipairs(paid) do t[i] = x.open end return t end
+  local function Load(t) for i, x in ipairs(paid) do x.open = t[i] end end
+  -- Then try the route without each of its dearest recipes, and with each one left out.
+  local keep = Save()
+  local tries = {}
+  for _, x in ipairs(paid) do
+    if x.open then tries[#tries + 1] = { x, x.price * 1e6 }
+    else tries[#tries + 1] = { x, Gain(x) } end
+  end
+  table.sort(tries, function(a, b) if a[2] ~= b[2] then return a[2] > b[2] end return a[1].spell < b[1].spell end)
+  for i = 1, math.min(#tries, PICK_TRIES) do
+    local x = tries[i][1]
+    x.open = not x.open
+    local t = Settle(x)
+    if t < total - 1 then total, keep = t, Save() else Load(keep) end
+  end
+  Scan()
+  for cur = rank, target - 1 do -- no hole left where some recipe can give the point
+    if not base[cur] and not owner[cur] then
+      local bx, bv
+      for _, x in ipairs(paid) do
+        local v = x.w[cur] and x.w[cur] + x.price / (x.hi - x.lo + 1)
+        if v and (not bv or v < bv) then bx, bv = x, v end
+      end
+      if bx then
+        bx.open = true
+        Scan()
+      end
+    end
+  end
+  local closed = {}
+  for _, x in ipairs(paid) do if x.open then opened[x.spell] = true end end
+  for _, x in ipairs(acts) do if not x.open then closed[x.spell] = true end end
+  if not simple then return { open = opened, closed = closed, floor = floor } end
+  -- Simple: the cheapest chain through the open recipes, each switch counted.
+  local set = {}
+  for _, x in ipairs(acts) do if x.open then set[#set + 1] = x end end
+  local cost, from = {}, {}
+  for i = 1, #set do cost[i] = 0 end
+  local prevBest, prevI = 0, 0
+  for cur = rank, target - 1 do
+    local row, nb, ni = {}, math.huge, 0
+    local nc = {}
+    for i, x in ipairs(set) do
+      local w = x.w[cur]
+      local v = math.huge
+      if w then
+        if cur > rank and cost[i] <= prevBest + x.hop then v, row[i] = cost[i] + w, i
+        else v, row[i] = prevBest + (cur > rank and x.hop or 0) + w, prevI end
+      end
+      nc[i] = v
+      if v < nb then nb, ni = v, i end
+    end
+    if ni == 0 then break end
+    cost, from[cur], prevBest, prevI = nc, row, nb, ni
+  end
+  local pick, i, last = {}, prevI, target - 1
+  while last >= rank and not from[last] do last = last - 1 end
+  for cur = last, rank, -1 do
+    pick[cur] = set[i].spell
+    i = from[cur][i]
+  end
+  return { open = opened, closed = closed, floor = floor, pick = pick }
+end
+
+-- What a merchant pays for a step's crafts (units a later step uses are not sold).
+local function MerchantBack(st)
+  local r = ns.Recipes[st.spell]
+  local item = r and r[5]
+  if not item or item == 0 or not st.crafts or st.unpriced or not ns.PriceSource then return 0 end
+  return math.max(0, st.crafts * math.max(1, r[6]) - (st.reused or 0)) * ns.ResaleOptions(item).vendor
+end
+
+-- Gold a route costs: mats at their value plus recipes to learn, minus what its crafts sell back:
+-- the best way in "profit" mode, to a merchant in the others.
+-- all: every recipe the character knows (any profession: Mining smelts too).
 function ns.RouteNetCost(gross, plan, all, mode)
   local v = 0
   for item, k in pairs(gross or {}) do
@@ -1533,10 +1771,10 @@ function ns.RouteNetCost(gross, plan, all, mode)
     for _, s in ipairs(spells) do
       if not all[s] and not seen[s] then
         seen[s] = true
-        v = v + (ns.RecipeLearnCost and ns.RecipeLearnCost(s) or 0)
+        v = v + LearnPrice(s)
       end
     end
-    if mode == "profit" then v = v - (st.back or 0) end
+    v = v - (mode == "profit" and (st.back or 0) or MerchantBack(st))
   end
   return v
 end
@@ -1582,7 +1820,7 @@ end
 -- The greedy spreads a bought recipe's price over its points, so it may buy one used for only a
 -- few: retry without each (dearest per point first) and keep a cheaper route that reaches as far.
 local MAX_DROP_TRIES = 6
-function ns.DropCostlyBuys(rank, target, known, all, owned, learnable, mode, stock, breaks, gross, reached, plan, info)
+function ns.DropCostlyBuys(rank, target, known, all, owned, learnable, mode, stock, breaks, gross, reached, plan, info, opts)
   local function Cost(g, pl) return ns.RouteNetCost(g, pl, all or known, mode) end
   local cost, tried, tries, dropped = Cost(gross, plan), {}, 0, nil
   local baseLearn, droppedBan = learnable, nil
@@ -1617,7 +1855,7 @@ function ns.DropCostlyBuys(rank, target, known, all, owned, learnable, mode, sto
         if droppedBan then for x in pairs(droppedBan) do tBan[x] = true end end
         tBan[cd.spell] = true
         ns.routeBan = tBan
-        g2, r2, p2, i2 = ns.ComputeNeeds(rank, target, known, all, owned, baseLearn, mode, stock, breaks, prep)
+        g2, r2, p2, i2 = ns.ComputeNeeds(rank, target, known, all, owned, baseLearn, mode, stock, breaks, prep, opts)
         ns.routeBan = savedBan
       else
         l2 = {}
@@ -1653,7 +1891,7 @@ function ns.DropCostlyBuys(rank, target, known, all, owned, learnable, mode, sto
 end
 
 -- The other route types of a need, for the comparison: computed on first use, kept on the need
--- until it is recomputed (no recipe dropping: a cheaper summary). need.alt: saved by v0.5.0.
+-- until it is recomputed (no one-by-one recipe dropping: a cheaper summary). need.alt: saved by v0.5.0.
 -- Inputs kept outside the need (never saved: functions, stock copies), dropped with it.
 local altArgsOf = setmetatable({}, { __mode = "k" })
 function ns.NeedAlts(need)
@@ -1667,8 +1905,8 @@ function ns.NeedAlts(need)
     local out = {}
     for _, om in ipairs(ns.ROUTES) do
       if om ~= need.mode then
-        local g, r, pl, info = ns.ComputeNeeds(a.rank, a.target, a.known, a.all, a.owned, a.learnable, om,
-          a.stock, a.breaks)
+        local g, r, pl, info = ns.BestRoute(a.rank, a.target, a.known, a.all, a.owned, a.learnable, om,
+          a.stock, a.breaks, true)
         -- Missing mats against the stock before this route's share (no Lesser/Greater conversion).
         local items = {}
         for item, n in pairs(g) do
@@ -1706,7 +1944,7 @@ end)
 -- Returns the route and the ban (ns.routeBan) the later recomputes of this route must keep.
 ns.SIMPLE_MERGE_POINTS, ns.SIMPLE_MERGE, ns.SIMPLE_MERGE_MIN = 4, 0.12, 2000
 local MAX_MERGE_TRIES = 4
-function ns.DropShortSteps(rank, target, known, all, owned, learnable, mode, stock, breaks, gross, reached, plan, info)
+function ns.DropShortSteps(rank, target, known, all, owned, learnable, mode, stock, breaks, gross, reached, plan, info, opts)
   -- Real outlay (toBuy): mats already held cost nothing, so a step running on them is not merged
   -- away for a route that has to buy new mats.
   local function Cost(g, pl)
@@ -1744,7 +1982,7 @@ function ns.DropShortSteps(rank, target, known, all, owned, learnable, mode, sto
       else
         ns.routeBan = b2
       end
-      local g2, r2, p2, i2 = ns.ComputeNeeds(rank, target, known, all, owned, learnable, mode, stock, breaks, prep)
+      local g2, r2, p2, i2 = ns.ComputeNeeds(rank, target, known, all, owned, learnable, mode, stock, breaks, prep, opts)
       ns.routeBan = saved
       -- A step whose mats are all already held is dropped only if the replacement outlay is no higher.
       local covered, crafts = true, 0
@@ -1772,6 +2010,50 @@ function ns.DropShortSteps(rank, target, known, all, owned, learnable, mode, sto
   return gross, reached, plan, info, ban
 end
 
+-- The route shown: the point-by-point route and the one built on PickRecipes, whichever needs less
+-- gold for what is not held yet ("simple": without more than SIMPLE_MORE_STEPS extra steps).
+-- quick: without retrying the bought recipes and short steps one by one (route comparison).
+-- Returns gross, reached, plan, info, learnable, skipped recipes, ban of the merged steps.
+ns.SIMPLE_MORE_STEPS = 2
+function ns.BestRoute(rank, target, known, all, owned, learnable, mode, stock, breaks, quick)
+  local gross, reached, plan, info = ns.ComputeNeeds(rank, target, known, all, owned, learnable, mode, stock, breaks)
+  local opts
+  -- A slow recipe may finish a route that gets there anyway: a few more crafts can cost far less
+  -- than a pattern bought for the last point.
+  local floor = reached >= target and math.min(ns.LAST_GAIN, ns.MIN_GAIN) or ns.MIN_GAIN
+  local prep = mode ~= "profit" and ns.PriceSource and CanReusePrep(rank, target, known, all, owned, learnable, mode, stock)
+  if prep then
+    local function Outlay(g, pl)
+      local toBuy = {}
+      for item, k in pairs(g) do
+        local h = math.max(owned and owned[item] or 0, stock and stock[item] or 0)
+        if k > h then toBuy[item] = k - h end
+      end
+      return ns.RouteNetCost(toBuy, pl, all or known, mode)
+    end
+    local cost, steps = Outlay(gross, plan), #plan
+    local function Try(o)
+      local g2, r2, p2, i2 = ns.ComputeNeeds(rank, target, known, all, owned, learnable, mode, stock, breaks, prep, o)
+      local c2 = Outlay(g2, p2)
+      if r2 > reached or (r2 == reached and c2 < cost and (mode ~= "simple" or #p2 <= steps + ns.SIMPLE_MORE_STEPS)) then
+        gross, reached, plan, info, cost, opts = g2, r2, p2, i2, c2, o
+      end
+    end
+    if mode == "simple" then Try({ flat = true }) end
+    Try(PickRecipes(prep, rank, target, mode, floor))
+  end
+  if quick then return gross, reached, plan, info, learnable end
+  opts = opts or { floor = floor }
+  local skipped, ban
+  gross, reached, plan, info, learnable, skipped = ns.DropCostlyBuys(rank, target, known, all, owned,
+    learnable, mode, stock, breaks, gross, reached, plan, info, opts)
+  if mode == "simple" then
+    gross, reached, plan, info, ban = ns.DropShortSteps(rank, target, known, all, owned,
+      learnable, mode, stock, breaks, gross, reached, plan, info, opts)
+  end
+  return gross, reached, plan, info, learnable, skipped, ban
+end
+
 -- AH-bought recipes of the route (the pattern may not be listed): the route without each, so
 -- the step can name what replaces it. { [spell] = { spell = replacement|nil, extra = copper, reached } }
 local MAX_AH_FALLBACKS = 2
@@ -1793,7 +2075,8 @@ function ns.AHFallbacks(rank, target, known, all, owned, learnable, mode, stock,
         if prep.baseBan then for x in pairs(prep.baseBan) do tBan[x] = true end end
         tBan[s] = true
         ns.routeBan = tBan
-        g2, r2, p2 = ns.ComputeNeeds(rank, target, known, all, owned, learnable, mode, stock, breaks, prep)
+        local opts = mode ~= "profit" and PickRecipes(prep, rank, target, mode, math.min(ns.LAST_GAIN, ns.MIN_GAIN), tBan) or nil
+        g2, r2, p2 = ns.ComputeNeeds(rank, target, known, all, owned, learnable, mode, stock, breaks, prep, opts)
         ns.routeBan = savedBan
       else
         local l2 = {}
@@ -1989,16 +2272,10 @@ function ns.UpdateNeeds(c, force)
     local mode = ns.RouteMode(c)
     ns.resaleCtx = ns.ResaleContext(c, foundKey, prevNeeds)
     local _, kReached, _, kInfo = ns.ComputeNeeds(p.rank, target, known, all, remOwned, nil, mode, remStock, breaks)
-    local gross, reached, plan, info = ns.ComputeNeeds(p.rank, target, known, all, remOwned, learnable, mode, remStock, breaks)
-    local skippedBuys
-    gross, reached, plan, info, learnable, skippedBuys = ns.DropCostlyBuys(p.rank, target, known, all, remOwned,
-      learnable, mode, remStock, breaks, gross, reached, plan, info)
-    -- Simple route: short steps merged; the later recomputes of this route keep the same ban.
-    local routeBan
-    if mode == "simple" then
-      gross, reached, plan, info, routeBan = ns.DropShortSteps(p.rank, target, known, all, remOwned,
-        learnable, mode, remStock, breaks, gross, reached, plan, info)
-    end
+    -- routeBan (simple route, short steps merged): the later recomputes of this route keep it.
+    local gross, reached, plan, info, skippedBuys, routeBan
+    gross, reached, plan, info, learnable, skippedBuys, routeBan = ns.BestRoute(p.rank, target, known, all, remOwned,
+      learnable, mode, remStock, breaks)
     -- Monotonicity guard: while shopping/looting mail at the same rank, target, route, known set,
     -- group objective, and budget, never mutate to a different recipe chain unless it strictly cuts
     -- personal remaining buy outlay by >= 5% (prevents buying mats from moving the goalposts!).
@@ -2014,6 +2291,10 @@ function ns.UpdateNeeds(c, force)
       local prevUsedOk = true
       for iid, u in pairs(prev.used or {}) do
         if (remOwned[iid] or 0) < (u or 0) then prevUsedOk = false break end
+      end
+      -- A saved route that needs a mat nobody sells is never kept.
+      for iid, q in pairs(info.noSale and prev.gross or {}) do
+        if info.noSale[iid] and q > (remOwned[iid] or 0) then prevUsedOk = false break end
       end
       if prevUsedOk then
         local function PlanSig(pl)
@@ -2033,8 +2314,13 @@ function ns.UpdateNeeds(c, force)
         end
         local prevMissCost = MissingBuyCost(prev.gross)
         local newMissCost = MissingBuyCost(gross)
+        local least = prevMissCost * 0.05 -- what a switch must save
+        if mode ~= "profit" then -- net of the merchant's buy-back and of the recipes to buy, as when choosing
+          prevMissCost = prevMissCost + ns.RouteNetCost(nil, prev.plan, all, mode)
+          newMissCost = newMissCost + ns.RouteNetCost(nil, plan, all, mode)
+        end
         local sameExactSteps = (PlanSig(plan) == PlanSig(prev.plan))
-        if (not sameExactSteps and newMissCost >= prevMissCost * 0.95) or (newMissCost > prevMissCost + 1) then
+        if (not sameExactSteps and newMissCost >= prevMissCost - least) or (newMissCost > prevMissCost + 1) then
           gross = prev.gross
           reached = prev.reached
           plan = prev.plan
@@ -2458,11 +2744,8 @@ function ns.SimulateShoppingPlan(charKey, profLine, targetOverride, routeOverrid
           if not learnable[spell] then learnable[spell] = req end
         end
         ns.resaleCtx = ns.ResaleContext(c, charKey, c.needs)
-        local gross, reached, plan, info = ns.ComputeNeeds(p.rank, target, known, allKnown, remOwned, learnable, mode, remStock, breaks)
-        gross, reached, plan, info, learnable = ns.DropCostlyBuys(p.rank, target, known, allKnown, remOwned, learnable, mode, remStock, breaks, gross, reached, plan, info)
-        if mode == "simple" then
-          gross, reached, plan, info = ns.DropShortSteps(p.rank, target, known, allKnown, remOwned, learnable, mode, remStock, breaks, gross, reached, plan, info)
-        end
+        local gross, reached, plan, info
+        gross, reached, plan, info, learnable = ns.BestRoute(p.rank, target, known, allKnown, remOwned, learnable, mode, remStock, breaks)
         if includeEntry and #selectedEntries == 1 then reachedSkill = reached or (p.rank or 0) end
 
         if includeEntry then

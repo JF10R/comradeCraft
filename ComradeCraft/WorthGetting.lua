@@ -437,6 +437,10 @@ function WG.Scan(opts)
             local share = ns.GOLD_SHARE or 0.30
             local maxBatch = ns.GOLD_BATCH or 20
             local dailyCrafts = (velocity and velocity > 0) and math_min(velocity * share / math_max(1, expYield), maxBatch) or nil
+            -- A cooldown recipe (Mooncloth, transmutes): never more crafts than its cooldown allows.
+            local cdPerDay = ns.IsCooldownRecipe and ns.IsCooldownRecipe(spellID)
+              and ns.CooldownCraftsPerDay and ns.CooldownCraftsPerDay(spellID)
+            if dailyCrafts and cdPerDay then dailyCrafts = math_min(dailyCrafts, cdPerDay) end
             local dailyProfit = (netProfit and netProfit > 0 and dailyCrafts) and math_floor(netProfit * dailyCrafts + 0.5) or nil
 
             local recipeItem = lib and lib.GetRecipeItem and lib:GetRecipeItem(spellID) or nil

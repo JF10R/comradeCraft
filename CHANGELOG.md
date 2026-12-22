@@ -1,5 +1,23 @@
 # ComradeCraft
 
+## Next version
+
+Cheaper leveling routes, cooldowns that other addons can read, and honest gold-per-day figures for cooldown recipes.
+
+### Cheaper Leveling Routes (`Cheapest` and `Simplest`)
+- **What a merchant pays back now counts**: a recipe that costs a little more but whose product sells to a merchant can win, as it should. On the 12 leveling routes we compared with the cheapest possible one, the typical extra cost fell from about 30% to 4% (`Cheapest`) and from about 40% to 3% (`Simplest`).
+- **Recipes to buy are weighed over the whole route**: a pattern's price is compared with everything it saves, not with its first few points. No more expensive pattern for the last skill point when a few extra crafts do the job.
+- **No more routes built on a mat nobody sells**: when your prices cover at least 90% of the mats, a mat with no price is treated as not for sale, unless you already hold it.
+- **Your current route switches when the new one really is cheaper**: the comparison now includes recipes left to learn and what the crafts sell back for. Small differences still never flip a route in progress.
+- `Profitable` routes are unchanged.
+
+### Fixes
+- **Recommended Recipes to Learn**: gold per day for cooldown recipes (*Mooncloth*, transmutes) no longer exceeds what the cooldown allows.
+- **`/cc rcsp`**: the P50 and P90 costs now show the simulated values instead of repeating the net cost.
+
+### For Addon Authors
+- The shared bus port `craft.unlock@1` now answers `get` (cooldown crafts your characters know, with the time each one is ready) and `getUpcoming` (next profession unlocks with their mats).
+
 ## v0.9.0
 
 A major performance, usability, and accuracy release: cached plan updates with zero combat stutter, smarter Zone Radar with new Options toggles and low-level friend spam protection, clearer tab & tool names, safer group invites, and critical cooldown, BoP, and recipe-source fixes.

@@ -442,6 +442,18 @@ function ns.ResalePrice(item)
   return best
 end
 
+-- Merchant sell price of an item: the live client's, else the one this addon recorded in game, else
+-- the shipped table (some of its values differ from the live game).
+function ns.MerchantSell(item)
+  local get = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+  local v = get and select(11, get(item))
+  if type(v) == "number" and v > 0 then return v end
+  v = ComradeCraftDB and ComradeCraftDB.vendorSell and ComradeCraftDB.vendorSell[item]
+  if type(v) == "number" and v > 0 then return v end
+  local p = ns.ItemPrices and ns.ItemPrices[item]
+  return p and p[1] or 0
+end
+
 -- What one crafted item brings back, three ways: merchant sell price, disenchant (AH value
 -- of its mats; nil if unknown), auction house (price - 5% cut - expected deposit loss; nil
 -- without a price source or for BoP items). deposit = the full deposit, for display.
@@ -452,12 +464,7 @@ function ns.ResaleOptions(item)
     local c = memo.opts[item]
     if c ~= nil then return c end
   end
-  local p = ns.ItemPrices and ns.ItemPrices[item]
-  local vendor = p and p[1] or 0
-  if vendor == 0 then
-    local get = (C_Item and C_Item.GetItemInfo) or GetItemInfo
-    vendor = (get and select(11, get(item))) or 0
-  end
+  local vendor = ns.MerchantSell(item)
   -- Bind unknown (nil: not cached yet) counts as not sellable at the AH, until it loads.
   local ah = ns.IsBoP(item) == false and ns.ResalePrice(item) or nil
   local de = ns.DisenchantPrice and ns.DisenchantPrice(item)

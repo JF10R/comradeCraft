@@ -396,6 +396,175 @@ Case("FX7 Salt Shaker item-use CD, swap vs fresh-alt payback, and 1-unit phi cor
   C_Container, GetTime = oCCont, oGT
 end)
 
+-- 20-28. Leveling routes against the cheapest one, merchant buy-back, bought recipes, unlisted mats,
+-- assumed depth, cooldown rows on the bus.
+-- Recipe rows: { line, yellow, grey, points, output item, output count, { mat, count, ... } }.
+local function RouteFixture(recipes, prices, learnCost, sells)
+  local rows = {}
+  for sp, r in pairs(savedRecipes) do rows[sp] = r end
+  for sp, r in pairs(recipes) do rows[sp] = r end
+  ns.Recipes = rows
+  ns.ItemPrices = setmetatable(sells or {}, { __index = savedItemPrices })
+  ns.PriceSource = function(item) return prices[item] end
+  ns.RecipeLearnCost = function(sp) return learnCost and learnCost[sp] or nil end
+  ns.resaleCtx, ns.routeBan = nil, nil
+  ns.InvalidateProducers()
+end
+local savedLearnCost, savedComplete = ns.RecipeLearnCost, ns.PriceSourceIsComplete
+local function RouteCase(name, fn)
+  Case(name, function()
+    local ok, err = pcall(fn)
+    if ns.EndPriceMemo then ns.EndPriceMemo() end
+    ns.RecipeLearnCost, ns.PriceSourceIsComplete = savedLearnCost, savedComplete
+    if not ok then error(err, 0) end
+  end)
+end
+-- The whole pass on a fresh character of one profession (197); prev: a saved need to start from.
+local function Route(rank, target, known, learn, mode, prev)
+  local oT, oV, oA = ns.TrainerRecipes, ns.VendorRecipes, ns.AuctionRecipes
+  ns.TrainerRecipes = function() return {} end
+  ns.VendorRecipes = function() local o = {} for s, rq in pairs(learn or {}) do o[s] = rq end return o end
+  ns.AuctionRecipes = function() return {} end
+  local c = { class = "MAGE", level = 60, bags = {}, bank = {}, mail = {}, route = mode ~= "cheap" and mode or nil,
+    known = { [197] = known }, targets = { [197] = target }, needs = prev and { [197] = prev } or nil,
+    professions = { Tailoring = { skillLine = 197, rank = rank, max = 300 } } }
+  local ok, err = pcall(ns.UpdateNeeds, c, true)
+  ns.TrainerRecipes, ns.VendorRecipes, ns.AuctionRecipes = oT, oV, oA
+  if not ok then error(err, 0) end
+  return c.needs[197]
+end
+local function Uses(need, spell)
+  local pts = 0
+  for _, st in ipairs(need.plan) do if st.spell == spell then pts = pts + st.to - st.from end end
+  return pts
+end
+
+RouteCase("Route: what a merchant pays back counts in Cheapest and Simplest", function()
+  -- A: 100c of mats, worthless product. B: 120c of mats, a merchant pays 90c for the product.
+  RouteFixture({ [997001] = { 197, 200, 220, 1, 997101, 1, { 997201, 1 } },
+    [997002] = { 197, 200, 220, 1, 997102, 1, { 997202, 1 } } },
+    { [997201] = 10000, [997202] = 12000 }, nil, { [997101] = { 0, 0 }, [997102] = { 9000, 0 } })
+  for _, mode in ipairs({ "cheap", "simple" }) do
+    local n = Route(100, 150, { [997001] = true, [997002] = true }, nil, mode)
+    assert(n.reached == 150 and Uses(n, 997002) == 50, mode .. ": the sellable product wins, got "
+      .. Uses(n, 997002) .. " points")
+  end
+end)
+
+RouteCase("Route: a bought recipe is weighed over every point it serves", function()
+  -- Known 100c a point; bought 50c a point from 100 to 180 for 20s: saves 40s - 20s. The old spread
+  -- (price over yellow - required = 5 points) saw 400c + 50c a point and never bought it.
+  RouteFixture({ [997003] = { 197, 200, 220, 1, 0, 0, { 997201, 1 } },
+    [997004] = { 197, 105, 1000, 1, 0, 0, { 997202, 1 } } },
+    { [997201] = 100, [997202] = 50 }, { [997004] = 2000 })
+  for _, mode in ipairs({ "cheap", "simple" }) do
+    local n = Route(100, 180, { [997003] = true }, { [997004] = 100 }, mode)
+    assert(n.reached == 180 and Uses(n, 997004) >= 70, mode .. ": bought recipe used, got " .. Uses(n, 997004))
+  end
+  -- Too dear for what it saves: left alone.
+  RouteFixture({ [997003] = { 197, 200, 220, 1, 0, 0, { 997201, 1 } },
+    [997004] = { 197, 105, 1000, 1, 0, 0, { 997202, 1 } } },
+    { [997201] = 100, [997202] = 50 }, { [997004] = 6000 })
+  assert(Uses(Route(100, 180, { [997003] = true }, { [997004] = 100 }, "cheap"), 997004) == 0, "too dear: not bought")
+end)
+
+RouteCase("Route: a few more crafts beat a pattern bought for the last point", function()
+  -- Known: 20% at 299 (5 crafts of 1s). Bought: sure, but 40g.
+  RouteFixture({ [997005] = { 197, 275, 305, 1, 0, 0, { 997201, 1 } },
+    [997006] = { 197, 300, 330, 1, 0, 0, { 997202, 1 } } },
+    { [997201] = 100, [997202] = 100 }, { [997006] = 400000 })
+  local n = Route(280, 300, { [997005] = true }, { [997006] = 285 }, "cheap")
+  assert(n.reached == 300 and Uses(n, 997006) == 0, "40g pattern bought for " .. Uses(n, 997006) .. " point(s)")
+end)
+
+RouteCase("Route: a mat nobody sells is not planned when prices cover the rest", function()
+  local recipes, prices, known = {}, {}, {}
+  for i = 1, 20 do
+    recipes[997020 + i] = { 197, 200, 220, 1, 0, 0, { 997220 + i, 1 } }
+    prices[997220 + i], known[997020 + i] = 1000 + i, true
+  end
+  recipes[997019] = { 197, 200, 220, 1, 0, 0, { 997219, 1 } } -- unlisted; a merchant would pay 1c for it
+  known[997019] = true
+  RouteFixture(recipes, prices, nil, { [997219] = { 1, 0 } })
+  ns.PriceSourceIsComplete = function() return false end
+  local n = Route(100, 110, known, nil, "cheap")
+  assert(n.reached == 110 and Uses(n, 997019) == 0, "route built on a mat that is not for sale")
+  for i = 11, 20 do prices[997220 + i] = nil end -- half the mats unpriced: a partial scan proves nothing
+  assert(Uses(Route(100, 110, known, nil, "cheap"), 997019) == 10, "partial scan: route kept")
+end)
+
+RouteCase("Route: the saved route gives way to one that costs less once crafts are sold", function()
+  RouteFixture({ [997001] = { 197, 200, 220, 1, 997101, 1, { 997201, 1 } },
+    [997002] = { 197, 200, 220, 1, 997102, 1, { 997202, 1 } } },
+    { [997201] = 10000 }, nil, { [997101] = { 0, 0 }, [997102] = { 9000, 0 } })
+  local both = { [997001] = true, [997002] = true }
+  ns.PriceSource = function(item) return item == 997201 and 10000 or item == 997202 and 90000 or nil end
+  local old = Route(100, 150, both, nil, "cheap")
+  assert(Uses(old, 997001) == 50, "fixture: the first route uses A")
+  ns.PriceSource = function(item) return item == 997201 and 10000 or item == 997202 and 12000 or nil end
+  assert(Uses(Route(100, 150, both, nil, "cheap", old), 997002) == 50, "switches: dearer to buy, far cheaper in the end")
+  ns.PriceSource = function(item) return item == 997201 and 10000 or item == 997202 and 18800 or nil end
+  assert(Uses(Route(100, 150, both, nil, "cheap", old), 997001) == 50, "2% saved: the route in progress stays")
+end)
+
+-- The addon's bus methods for a port, registered on a bus that only records them.
+local function BusMethods(port)
+  local oB, oD, oE, oW, m = LibComradeBus, ns.DetectPriceSource, ns.DisenchantPrice, ns._busPriceWrapped, {}
+  LibComradeBus = { RegisterAddon = function() end, HasProvider = function() return false end,
+    Provide = function(p, _, fns) if p == port then for k, f in pairs(fns) do m[k] = f end end end }
+  ns.BusRegister.Register()
+  ns.UnlockGuide.RegisterBus()
+  LibComradeBus, ns.DetectPriceSource, ns.DisenchantPrice, ns._busPriceWrapped = oB, oD, oE, oW
+  ns.UnregisterExternalProvider("LibComradeBus")
+  return m
+end
+
+Case("Bus: cooldown crafts of characters who know the recipe, with their ready time", function()
+  local get = BusMethods("craft.unlock@1").get
+  assert(get, "craft.unlock@1 has get")
+  local now = 1790000000
+  time = function() return now end
+  GetServerTime = time
+  ComradeCraftDB = { chars = {
+    ["Aa-Test"] = { known = { [197] = { [18560] = true, [2963] = true } }, cooldowns = { [18560] = now + 7200 }, bags = {} },
+    ["Bb-Test"] = { known = { [197] = { [2963] = true } }, bags = {} },
+    ["Cc-Test"] = { known = { [197] = { [18560] = true } }, bags = {} } } }
+  local rows = get()
+  assert(type(rows) == "table" and #rows == 2, "one row per character who knows it, got " .. tostring(rows and #rows))
+  assert(rows[1].charKey == "Cc-Test" and rows[1].ready and rows[1].remainingSec == 0 and rows[1].spellID == 18560
+    and rows[1].outputItem == 14342 and rows[1].known, "ready first")
+  assert(rows[2].charKey == "Aa-Test" and not rows[2].ready and rows[2].remainingSec == 7200
+    and rows[2].readyAt == now + 7200 and rows[2].net_copper == 0, "on cooldown: ready time")
+  ComradeCraftDB = { chars = { ["Bb-Test"] = { known = { [197] = { [2963] = true } }, bags = {} } } }
+  assert(#get() == 0, "no recipe: nothing")
+end)
+
+Case("Bus: upcoming unlocks list their missing items as mats", function()
+  local getUpcoming = BusMethods("craft.unlock@1").getUpcoming
+  assert(getUpcoming, "craft.unlock@1 has getUpcoming")
+  ComradeCraftDB = { chars = { [ns.CharKey()] = { level = 40, bags = {}, known = {},
+    professions = { FirstAid = { skillLine = 129, rank = 150, max = 150 } } } } }
+  local up = getUpcoming(40)
+  assert(type(up) == "table" and up[1] and up[1].profession and up[1].mats[1]
+    and up[1].mats[1].itemID == 16084 and up[1].mats[1].qty == 1, "Expert First Aid book listed")
+end)
+
+RouteCase("Recommended recipes: a cooldown caps the crafts per day", function()
+  RouteFixture({}, { [14256] = 1000, [14342] = 500000, [14047] = 100 })
+  local oS, oB = ns.SalesPerDay, ns.IsBoP
+  ns.SalesPerDay = function() return 1000 end
+  ns.IsBoP = function() return false end
+  local char = { level = 60, bags = {}, known = { [197] = { [18560] = true } },
+    professions = { Tailoring = { skillLine = 197, rank = 300, max = 300 } } }
+  local ok, res = pcall(ns.WorthGetting.Scan, { skillLine = 197, rank = 300, char = char, filter = "all", limit = 1000 })
+  ns.SalesPerDay, ns.IsBoP = oS, oB
+  assert(ok, res)
+  local e
+  for _, x in ipairs(res.entries or res.rows or res) do if (x.spellID or x.spell) == 18560 then e = x end end
+  assert(e and e.dailyProfit and e.dailyProfit <= e.netProfit * 0.26, "Mooncloth: one per 95 h, got "
+    .. tostring(e and e.dailyProfit) .. " a day for " .. tostring(e and e.netProfit) .. " each")
+end)
+
 if #failures > 0 then
   error("solver tests failed (" .. #failures .. "/" .. count .. "):\n  " .. table.concat(failures, "\n  "))
 end

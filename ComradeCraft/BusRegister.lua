@@ -100,6 +100,64 @@ local function WrapPriceDetection(bus)
   end
 end
 
+-- What one cast of a cooldown craft earns now, read again at most once a minute.
+local _cdNet, _cdNetAt = {}, 0
+local function CooldownNet(spell, now)
+  if now - _cdNetAt >= 60 or now < _cdNetAt then _cdNet, _cdNetAt = {}, now end
+  local v = _cdNet[spell]
+  if v == nil then
+    local ok, e = pcall(ns.Solver.EvaluateCooldownSpell, spell)
+    v = ok and type(e) == "table" and e or false
+    _cdNet[spell] = v
+  end
+  return v or nil
+end
+
+-- Long-cooldown crafts of your own characters (Mooncloth, transmutes, a Salt Shaker held), the ready
+-- ones first: { charKey, spellID, name, profID, outputItem, known, ready, remainingSec, readyAt,
+-- netProfitC, net_copper }. A character without the recipe has no row.
+local function CooldownCrafts()
+  local db = G.ComradeCraftDB
+  local now = (G.GetServerTime and G.GetServerTime()) or time()
+  local rows = {}
+  if not (db and type(db.chars) == "table" and ns.IsCooldownRecipe and ns.Solver) then return rows end
+  for key, c in pairs(db.chars) do
+    if type(c) == "table" then
+      local cds = type(c.cooldowns) == "table" and c.cooldowns
+        or type(db.cooldowns) == "table" and type(db.cooldowns[key]) == "table" and db.cooldowns[key] or {}
+      local function Add(spell, line)
+        local e = CooldownNet(spell, now)
+        local r = ns.Recipes and ns.Recipes[spell]
+        local readyAt = tonumber(cds[spell]) or 0
+        local left = math.max(0, readyAt - now)
+        local net = e and math.floor(e.netPerCast + 0.5) or nil
+        rows[#rows + 1] = {
+          charKey = key, spellID = spell, name = ns.SpellName and ns.SpellName(spell) or (e and e.name),
+          profID = line, outputItem = r and r[5] or (e and e.outputItem), known = true,
+          ready = left <= 0, remainingSec = left, readyAt = readyAt,
+          netProfitC = net, net_copper = left <= 0 and net or 0,
+        }
+      end
+      for line, set in pairs(type(c.known) == "table" and c.known or {}) do
+        for spell in pairs(type(set) == "table" and set or {}) do
+          if type(spell) == "number" and ns.Recipes[spell] and ns.IsCooldownRecipe(spell) then Add(spell, line) end
+        end
+      end
+      for item, icd in pairs(ns.ITEM_COOLDOWNS or {}) do
+        if (c.bags and c.bags[item] or 0) + (c.bank and c.bank[item] or 0) > 0 then Add(icd.spell, icd.line) end
+      end
+    end
+  end
+  table.sort(rows, function(a, b)
+    if a.ready ~= b.ready then return a.ready end
+    if a.ready and (a.netProfitC or 0) ~= (b.netProfitC or 0) then return (a.netProfitC or 0) > (b.netProfitC or 0) end
+    if a.remainingSec ~= b.remainingSec then return a.remainingSec < b.remainingSec end
+    if a.charKey ~= b.charKey then return a.charKey < b.charKey end
+    return a.spellID < b.spellID
+  end)
+  return rows
+end
+
 local function RegisterWithBus()
   local bus = GetBus()
   if not bus then return false end
@@ -132,6 +190,7 @@ local function RegisterWithBus()
   }, { priority = 80 })
 
   bus.Provide("craft.unlock@1", "ComradeCraft", {
+    get = CooldownCrafts,
     reqSkill = function(spellID)
       return ns.Solver and ns.Solver.RecipeReqSkill and ns.Solver.RecipeReqSkill(spellID) or nil
     end,
