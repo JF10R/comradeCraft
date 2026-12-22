@@ -3873,7 +3873,7 @@ def main():
         -- 4. Shared lock: one toast; first run after upgrade: past cooldowns seeded silently.
         local st4 = ComradeCraftDB.alerts
         local savedCd, savedAl, savedSeed = me.cooldowns, st4.cdAlerted, st4.cdSeeded
-        me.cooldowns, st4.cdAlerted, st4.cdSeeded = { [17187] = now - 10, [25146] = now - 10 }, {}, nil
+        me.cooldowns, st4.cdAlerted, st4.cdSeeded = { [17187] = now - 1000, [25146] = now - 1000 }, {}, nil
         notes = {}
         ns.Alerts.Notify = function(t) notes[#notes + 1] = t end
         ns.Alerts.CheckCooldowns()

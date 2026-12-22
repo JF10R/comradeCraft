@@ -27,7 +27,7 @@ Static guides ignore what is already in your bags and bank. Economy addons ignor
 | Static guides waste gold ignoring mats in your bags, bank & alts | **Live `Cheapest` / `Simplest` / `Profitable` routes** with sticky plans, Make-vs-Buy & **3x Lesser <-> 1x Greater** essence math |
 | Paying 5–15% AH cuts when friends/guildmates already have what you need | **0%-Tax Group Barter Cycles** (2–4 player balanced swaps) + opt-in **97% AH C.O.D. Standing Bids** |
 | No idea what you can craft right now without spending gold | **Craft Hub & Tools**: `Craftable Now` multi-alt **0g** hub + **Shopping Plan Simulator** before spending 1c |
-| Guessing which crafts sell or forgetting `Mooncloth` / `Salt Shaker` CDs | **Real Goldmaking** (realm sales pace) + **Multi-Alt Cooldown Portfolio** with reliable multi-day timers & 2h heads-up |
+| Guessing which crafts sell or forgetting `Mooncloth` / `Salt Shaker` CDs | **Real Goldmaking** (realm sales pace) + **Multi-Alt Cooldown Portfolio** with reliable multi-day timers & 30-min heads-up |
 | Missing trainer caps, spec unlocks, or high-ROI recipes | **Recommended Recipes to Learn** (payback + solo danger warnings) + full **75/150/225/300 Unlock & Spec Guide** |
 | Chaotic guild craft requests & raid-night consumable prep | **Guild Crafting Orders Board** (30m claim lock) + **Raid Prep Planner** with `!CC1:` chat/Discord share |
 | AH soft-throttles, combat stutter, or heavy external dependencies | **100% Standalone**, safe opt-in AH pricer (`<= 0.5 q/s`), **cached plan updates** & zero combat lag |
@@ -57,7 +57,7 @@ Static guides ignore what is already in your bags and bank. Economy addons ignor
 - **Craftable Now (Multi-Alt `0g` Hub)**: View everything you can craft right now at `0c` outlay across all your characters and banks, with cross-alt reagent routing and 1-click mailbox staging.
 - **Shopping Plan Simulator**: Preview exact missing reagent lists and total costs before buying for any character, profession, and route.
 - **Goldmaking & Recommended Recipes to Learn**: Repeat goldmakers ranked by realistic gold/day at realm sales pace, risk-free vendor flips, and high-ROI unlearned recipes with payback count and solo-danger warnings (e.g., *Annora*). **Queue** and **Restock** send batches straight to your craft queue in 1 click.
-- **Multi-Alt Cooldown Portfolio**: Tracks **Mooncloth**, **Salt Shaker**, **Arcanite**, Transmutes, and **Legionite** across all alts with reliable multi-day timers across reloads/reboots and 2-hour heads-up alerts.
+- **Multi-Alt Cooldown Portfolio**: Tracks **Mooncloth**, **Salt Shaker**, **Arcanite**, Transmutes, and **Legionite** across all alts with reliable multi-day timers across reloads/reboots and 30-minute heads-up alerts (can be turned off).
 - **Tools & Crafting Stations**: Flags required tools (*Blacksmith Hammer*, *Philosopher's Stone*) and stations (*Anvil*, *Forge*, *Alchemy Lab*, *Moonwell*) with 1-click waypoints.
 
 ### 3. Co-Op Group Economy, 0%-Tax Barter & Guild Tools

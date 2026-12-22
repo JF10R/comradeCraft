@@ -2,6 +2,7 @@
 -- turned off in Manage group > Options; "a group member can craft your upgrade" is opt-in.
 --   mats      your bags now hold everything for the next craft of a profession step
 --   cooldown  a profession cooldown (Mooncloth, transmutes...) is ready on one of your characters
+--   cooldownSoon  the same, 30 min before it is ready (needs "cooldown" on)
 --   requests  a craft request arrived or changed (printed by Requests.lua)
 --   upgrade   a group member's character can craft an upgrade for you (opt-in)
 --   keep      at a merchant or the AH: bag items the group needs; buy back one just sold
@@ -11,7 +12,7 @@ local L = ns.L
 local Alerts = {}
 ns.Alerts = Alerts
 
-local DEFAULTS = { mats = true, cooldown = true, requests = true, upgrade = false, keep = true, zone = true }
+local DEFAULTS = { mats = true, cooldown = true, cooldownSoon = true, requests = true, upgrade = false, keep = true, zone = true }
 local LONG_CD = 600 -- seconds: shorter cooldowns (the global one) are not profession cooldowns
 local TOAST_TIME = 12
 
@@ -393,14 +394,15 @@ local function CooldownCouponSuffix(spell)
     ns.Money(math.floor(val.couponPerDay + 0.5)))
 end
 
--- Announces each cooldown that became ready (once per ready time) OR is within 2h of ready.
+-- Announces each cooldown that became ready (once per ready time) OR is within 30 min of ready.
 -- When isLogin == true (fired on PLAYER_LOGIN), guarantees a once-per-login reminder for any
--- currently ready or soon (<2h) tracked profession cooldown across all alts.
+-- currently ready tracked profession cooldown across all alts.
 function Alerts.CheckCooldowns(isLogin)
   if not (ComradeCraftDB and ComradeCraftDB.chars and Alerts.On("cooldown")) then return end
   local st = State()
   local seeding = not st.cdSeeded -- first run after the upgrade: past cooldowns are old news
   st.cdSeeded = true
+  local soonOn = Alerts.On("cooldownSoon")
   local nowS = Now()
   -- Merge ComradeCraftDB.chars[key].cooldowns (authoritative when present) and ComradeCraftDB.cooldowns.
   local function NormSpell(id)
@@ -452,7 +454,7 @@ function Alerts.CheckCooldowns(isLogin)
       else
         local rem = readyAt - nowS
         local trackedCD = ns.IsCooldownRecipe and ns.IsCooldownRecipe(spell)
-        if trackedCD and rem <= CD_SOON_WINDOW then
+        if soonOn and trackedCD and rem <= CD_SOON_WINDOW then
           local freshSoon = not SameCycle(st.cdSoonAlerted[id], readyAt)
           if freshSoon then st.cdSoonAlerted[id] = readyAt end
           local shouldSoon = (not seeding and freshSoon)

@@ -584,6 +584,8 @@ ns.Translations[loc] = {
       "Una línea en el chat y un breve aviso en la parte superior de la pantalla.",
     ["Your bags hold the mats for your next craft."] =
       "Tus bolsas tienen los materiales para tu próxima fabricación.",
+    ["30 minutes before a profession cooldown is ready (only if the notice above is on)."] =
+      "30 minutos antes de que una reutilización de profesión esté lista (solo si el aviso anterior está activado).",
     ["A profession cooldown is ready on one of your characters."] =
       "Una reutilización de profesión está lista en uno de tus personajes.",
     ["A craft request arrives or changes."] =

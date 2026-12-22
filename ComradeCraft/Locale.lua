@@ -462,6 +462,8 @@ translations.frFR = {
       "Une ligne dans le chat et un court avis en haut de l'écran.",
     ["Your bags hold the mats for your next craft."] =
       "Tes sacs ont les mats pour ton prochain craft.",
+    ["30 minutes before a profession cooldown is ready (only if the notice above is on)."] =
+      "30 minutes avant qu'un cooldown de profession soit prêt (seulement si l'avis ci-dessus est activé).",
     ["A profession cooldown is ready on one of your characters."] =
       "Un cooldown de profession est prêt sur un de tes persos.",
     ["A craft request arrives or changes."] =

@@ -191,8 +191,8 @@ Case("SolveSkillPath Bellman MDP minimizes net sink and recycles intermediates",
   ns.ItemPrices[999740], ns.ItemPrices[999743], ns.ItemPrices[999747] = nil, nil, nil
 end)
 
--- 8. Cooldown Bond Valuation & Guaranteed Login + 2h-Soon Alert (chars & ComradeCraftDB.cooldowns).
-Case("EvaluateCooldownPortfolio and Alerts login/2h-soon notifications", function()
+-- 8. Cooldown Bond Valuation & Guaranteed Login + 30-min-Soon Alert (chars & ComradeCraftDB.cooldowns).
+Case("EvaluateCooldownPortfolio and Alerts login/30-min-soon notifications", function()
   local nowS = 1800000000
   time = function() return nowS end
   GetServerTime = function() return nowS end
@@ -209,7 +209,7 @@ Case("EvaluateCooldownPortfolio and Alerts login/2h-soon notifications", functio
       ["TailorAlt-Realm"] = { class = "MAGE", cooldowns = { [18560] = nowS - 60 } }, -- Mooncloth READY
     },
     cooldowns = {
-      ["AlchAlt-Realm"] = { [17187] = nowS + 3600 }, -- Arcanite ready in 60m (<2h)
+      ["AlchAlt-Realm"] = { [17187] = nowS + 1500 }, -- Arcanite ready in 25m (<30m)
     },
     alerts = { cdSeeded = true, cdAlerted = { ["TailorAlt-Realm|18560"] = nowS - 60 }, cdSoonAlerted = {} },
   }
@@ -224,9 +224,31 @@ Case("EvaluateCooldownPortfolio and Alerts login/2h-soon notifications", functio
   local sawReady, sawSoon = false, false
   for _, n in ipairs(fired) do
     if n.title:find("Cooldown ready:", 1, true) and n.text:find("/d)", 1, true) then sawReady = true end
-    if n.title:find("Cooldown ready soon:", 1, true) and n.text:find("60 min", 1, true) then sawSoon = true end
+    if n.title:find("Cooldown ready soon:", 1, true) and n.text:find("25 min", 1, true) then sawSoon = true end
   end
-  assert(sawReady and sawSoon, "login check fires BOTH ready Mooncloth (with coupon) AND within-2h Arcanite from ComradeCraftDB.cooldowns")
+  assert(sawReady and sawSoon, "login check fires BOTH ready Mooncloth (with coupon) AND within-30-min Arcanite from ComradeCraftDB.cooldowns")
+  local function Count(soonOn, arcaniteIn)
+    ns.Alerts.Set("cooldownSoon", soonOn)
+    ComradeCraftDB.cooldowns["AlchAlt-Realm"][17187] = nowS + arcaniteIn
+    ComradeCraftDB.alerts.cdAlerted, ComradeCraftDB.alerts.cdSoonAlerted = {}, {}
+    fired = {}
+    ns.Alerts.CheckCooldowns()
+    local ready, soon = 0, 0
+    for _, n in ipairs(fired) do
+      if n.title:find("Cooldown ready:", 1, true) then ready = ready + 1 end
+      if n.title:find("Cooldown ready soon:", 1, true) then soon = soon + 1 end
+    end
+    return ready, soon
+  end
+  local r1, s1 = Count(true, 1500)
+  local r2, s2 = Count(true, 3600)
+  local r3, s3 = Count(false, 1500)
+  assert(r1 == 1 and s1 == 1, "early notice on: ready + soon")
+  assert(r2 == 1 and s2 == 0, "60 min before: no early notice yet")
+  assert(r3 == 1 and s3 == 0, "early notice off: the ready notice still fires")
+  ns.Alerts.Set("cooldown", false)
+  local r4, s4 = Count(true, 1500)
+  assert(r4 == 0 and s4 == 0, "cooldown notices off: neither fires")
 end)
 
 -- 9. Slash commands (/cc path, /cc dag, /cc cd) & Goldmaking integration.

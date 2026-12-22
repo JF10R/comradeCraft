@@ -459,6 +459,8 @@ ns.Translations[loc] = {
       "Строка в чате и короткое уведомление вверху экрана.",
     ["Your bags hold the mats for your next craft."] =
       "В твоих сумках есть материалы для следующего создания.",
+    ["30 minutes before a profession cooldown is ready (only if the notice above is on)."] =
+      "За 30 минут до восстановления способности профессии (только если включено уведомление выше).",
     ["A profession cooldown is ready on one of your characters."] =
       "У одного из твоих персонажей восстановилась способность профессии.",
     ["A craft request arrives or changes."] =

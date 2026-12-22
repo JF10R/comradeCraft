@@ -15,6 +15,10 @@ Cheaper leveling routes, cooldowns that other addons can read, and honest gold-p
 - **Recommended Recipes to Learn**: gold per day for cooldown recipes (*Mooncloth*, transmutes) no longer exceeds what the cooldown allows.
 - **`/cc rcsp`**: the P50 and P90 costs now show the simulated values instead of repeating the net cost.
 
+### Quieter Cooldown Alerts
+- **The early notice comes 30 minutes before a cooldown is ready** instead of 2 hours, and has its own checkbox in `Manage group > Options > Alerts`.
+- **No more repeated notices for the same cooldown** when the game reports its end a few seconds or minutes apart.
+
 ### For Addon Authors
 - The shared bus port `craft.unlock@1` now answers `get` (cooldown crafts your characters know, with the time each one is ready) and `getUpcoming` (next profession unlocks with their mats).
 

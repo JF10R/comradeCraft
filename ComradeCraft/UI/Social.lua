@@ -315,6 +315,7 @@ function U.RenderManage()
   y = Section(y - 6, L["Alerts"], L["A chat line and a short notice at the top of the screen."])
   for _, a in ipairs({ { "mats", L["Your bags hold the mats for your next craft."] },
     { "cooldown", L["A profession cooldown is ready on one of your characters."] },
+    { "cooldownSoon", L["30 minutes before a profession cooldown is ready (only if the notice above is on)."] },
     { "requests", L["A craft request arrives or changes."] },
     { "keep", L["At a merchant or the auction house: items in your bags that your group needs."] },
     { "zone", L["Zone Radar: popups when entering a zone with local vendors, rare drops, or patterns for you/friends."] },
