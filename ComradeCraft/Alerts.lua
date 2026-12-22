@@ -25,6 +25,19 @@ local function State()
   return a
 end
 local loginCdNotified = {} -- [charKey .. "|" .. spell] notified this session on login
+local CD_JITTER_TOL = 600 -- seconds: timestamps within 10m belong to the same cooldown cycle
+local CD_WRITE_TOL  = 180 -- seconds: ignore minor clock drift when refreshing stored cooldowns
+local function SameCycle(prev, cur)
+  return type(prev) == "number" and type(cur) == "number" and math.abs(prev - cur) <= CD_JITTER_TOL
+end
+local function StoreCooldown(tbl, spell, newReady)
+  local prev = tbl[spell]
+  if type(prev) ~= "number" or math.abs(newReady - prev) > CD_WRITE_TOL then
+    tbl[spell] = newReady
+    return true
+  end
+  return false
+end
 
 function Alerts.On(kind)
   local s = ComradeCraftDB and ComradeCraftDB.settings and ComradeCraftDB.settings.alerts
@@ -108,6 +121,7 @@ function ShowNext()
   toast.text:SetText(t.text or "")
   toast.item = t.item
   toast.onDismiss = t.onDismiss
+  toast.dedupKey = t.dedupKey
   for i, b in ipairs(toast.buttons) do
     local spec = t.buttons and t.buttons[i]
     b.fn = spec and spec[2]
@@ -127,8 +141,14 @@ function ShowNext()
   end
 end
 
--- Chat line + toast { title, text, icon, item, buttons = { { label, fn } }, sticky }.
+-- Chat line + toast { title, text, icon, item, buttons = { { label, fn } }, sticky, dedupKey }.
 function Alerts.Notify(t)
+  if t.dedupKey then
+    if toast and toast:IsShown() and toast.dedupKey == t.dedupKey then return end
+    for i = 1, #queue do
+      if queue[i].dedupKey == t.dedupKey then return end
+    end
+  end
   ns.Print(t.title .. (t.text and t.text ~= "" and (" - " .. t.text) or ""))
   queue[#queue + 1] = t
   if not (toast and toast:IsShown()) then ShowNext() end
@@ -285,7 +305,7 @@ function Alerts.ScanCooldowns()
       if not duration then
         -- unknown now (secret value or unloaded spell cache): keep what we had
       elseif duration > LONG_CD then
-        c.cooldowns[spell] = math.floor(nowS + RemainingCooldown(start, duration, nowG))
+        StoreCooldown(c.cooldowns, spell, math.floor(nowS + RemainingCooldown(start, duration, nowG)))
         local k = start .. ":" .. duration
         long[spell], shared[k] = { start, duration, k }, (shared[k] or 0) + 1
       end
@@ -304,7 +324,7 @@ function Alerts.ScanCooldowns()
       if not duration then
         -- secret value in combat or uncached item: keep existing timestamp
       elseif duration > LONG_CD then
-        c.cooldowns[sp] = math.floor(nowS + RemainingCooldown(start, duration, nowG))
+        StoreCooldown(c.cooldowns, sp, math.floor(nowS + RemainingCooldown(start, duration, nowG)))
         local k = "item:" .. itemID .. ":" .. start .. ":" .. duration
         long[sp], shared[k] = { start, duration, k }, 1
       end
@@ -348,8 +368,9 @@ function Alerts.ScanTradeSkillCooldowns()
       if spell then
         local cd = tonumber(GetTradeSkillCooldown(i))
         if cd and cd > LONG_CD then
-          c.cooldowns[spell] = math.floor(nowS + cd + 0.5)
-          changed = true
+          if StoreCooldown(c.cooldowns, spell, math.floor(nowS + cd + 0.5)) then
+            changed = true
+          end
         elseif (not cd or cd <= 0) and c.cooldowns[spell] and c.cooldowns[spell] > nowS + 60 then
           -- Authoritative confirmation from the open TradeSkill window that this recipe has no cooldown.
           c.cooldowns[spell] = nowS
@@ -361,7 +382,7 @@ function Alerts.ScanTradeSkillCooldowns()
   if changed then MirrorCooldownsToDB(c) end
 end
 
-local CD_SOON_WINDOW = 7200 -- 2 hours pre-ready heads-up for tracked profession cooldowns
+local CD_SOON_WINDOW = 1800 -- 30 min pre-ready heads-up for tracked profession cooldowns
 
 local function CooldownCouponSuffix(spell)
   if not (ns.Solver and ns.Solver.EvaluateCooldownSpell) then return "" end
@@ -419,39 +440,59 @@ function Alerts.CheckCooldowns(isLogin)
     for spell, readyAt in pairs(cdMap) do
       local id = key .. "|" .. spell
       if readyAt <= nowS then
-        local fresh = st.cdAlerted[id] ~= readyAt
+        local fresh = not SameCycle(st.cdAlerted[id], readyAt)
         if fresh then st.cdAlerted[id] = readyAt end
         local shouldFire = (not seeding and fresh) or (isLogin and not loginCdNotified[id])
         if shouldFire then
           loginCdNotified[id] = true
-          if not readyGroups[readyAt] or spell < readyGroups[readyAt] then readyGroups[readyAt] = spell end
+          if not readyGroups[readyAt] or spell < readyGroups[readyAt].spell then
+            readyGroups[readyAt] = { spell = spell, id = id }
+          end
         end
       else
         local rem = readyAt - nowS
         local trackedCD = ns.IsCooldownRecipe and ns.IsCooldownRecipe(spell)
         if trackedCD and rem <= CD_SOON_WINDOW then
-          local freshSoon = st.cdSoonAlerted[id] ~= readyAt
+          local freshSoon = not SameCycle(st.cdSoonAlerted[id], readyAt)
           if freshSoon then st.cdSoonAlerted[id] = readyAt end
-          local shouldSoon = (not seeding and freshSoon) or (isLogin and not loginCdNotified[id .. ":soon"])
+          local shouldSoon = (not seeding and freshSoon)
           if shouldSoon then
             loginCdNotified[id .. ":soon"] = true
-            if not soonGroups[readyAt] or spell < soonGroups[readyAt] then soonGroups[readyAt] = spell end
+            if not soonGroups[readyAt] or spell < soonGroups[readyAt].spell then
+              soonGroups[readyAt] = { spell = spell, id = id }
+            end
           end
         end
       end
     end
-    for _, spell in pairs(readyGroups) do
+    for readyAt, entry in pairs(readyGroups) do
+      local spell, id = entry.spell, entry.id
       local dispName, dispIcon, dispItem = CooldownDisplayInfo(spell)
-      Alerts.Notify({ title = L["Cooldown ready: %s"]:format(dispName),
+      Alerts.Notify({
+        title = L["Cooldown ready: %s"]:format(dispName),
         text = L["on %s"]:format(ns.DisplayName(key)) .. CooldownCouponSuffix(spell),
-        icon = dispIcon, item = dispItem })
+        icon = dispIcon, item = dispItem,
+        dedupKey = id .. ":ready",
+        onDismiss = function()
+          st.cdAlerted[id] = readyAt
+          loginCdNotified[id] = true
+        end,
+      })
     end
-    for readyAt, spell in pairs(soonGroups) do
+    for readyAt, entry in pairs(soonGroups) do
+      local spell, id = entry.spell, entry.id
       local dispName, dispIcon, dispItem = CooldownDisplayInfo(spell)
       local mins = math.max(1, math.ceil((readyAt - nowS) / 60))
-      Alerts.Notify({ title = L["Cooldown ready soon: %s"]:format(dispName),
+      Alerts.Notify({
+        title = L["Cooldown ready soon: %s"]:format(dispName),
         text = L["on %s (%d min)"]:format(ns.DisplayName(key), mins) .. CooldownCouponSuffix(spell),
-        icon = dispIcon, item = dispItem })
+        icon = dispIcon, item = dispItem,
+        dedupKey = id .. ":soon",
+        onDismiss = function()
+          st.cdSoonAlerted[id] = readyAt
+          loginCdNotified[id .. ":soon"] = true
+        end,
+      })
     end
   end
 end
