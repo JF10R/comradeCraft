@@ -540,9 +540,9 @@ end
 -- ============================================================================
 -- 5. Formal Simplest / Cheapest / Profitable Route Contract Checker (323 H2)
 -- ============================================================================
-local function EvalRouteSummary(startRank, targetRank, known, allKnown, owned, learnable, mode, stock, breaks)
+local function EvalRouteSummary(startRank, targetRank, known, allKnown, owned, learnable, mode, stock, breaks, opts)
   if type(ns.ComputeNeeds) ~= "function" then return nil end
-  local gross, reached, plan, info = ns.ComputeNeeds(startRank, targetRank, known, allKnown, owned, learnable, mode, stock, breaks)
+  local gross, reached, plan, info = ns.ComputeNeeds(startRank, targetRank, known, allKnown, owned, learnable, mode, stock, breaks, nil, opts)
   local grossCost = 0
   local toBuyCost = 0
   for item, qty in pairs(gross or {}) do
@@ -590,9 +590,9 @@ function LC.CheckRouteContracts(spec)
     for k, v in pairs(ow) do
       if v > (simpleStock[k] or 0) then simpleStock[k] = v end
     end
-    simple = EvalRouteSummary(sr, tr, kn, ak, ow, lr, "simple", simpleStock, br)
-    cheap  = EvalRouteSummary(sr, tr, kn, ak, ow, lr, "cheap",  spec.stock, br)
-    profit = EvalRouteSummary(sr, tr, kn, ak, ow, lr, "profit", spec.stock, br)
+    simple = EvalRouteSummary(sr, tr, kn, ak, ow, lr, "simple", simpleStock, br, spec.opts)
+    cheap  = EvalRouteSummary(sr, tr, kn, ak, ow, lr, "cheap",  spec.stock, br, spec.opts)
+    profit = EvalRouteSummary(sr, tr, kn, ak, ow, lr, "profit", spec.stock, br, spec.opts)
   end
 
   local checks = {}

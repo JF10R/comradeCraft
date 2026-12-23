@@ -421,6 +421,13 @@ function ns.ComputeNeeds(rank, target, known, allKnown, owned, learnable, mode, 
   -- Treasury: what the route has spent on mats and recipes, what earlier crafts sold back.
   -- With a budget, a recipe is only taken when the gold at hand covers its next point.
   local budget = ctx and ctx.budget
+  if type(opts) == "table" then
+    if opts.unlimited == true or opts.fullPath == true then
+      budget = nil
+    elseif opts.budget ~= nil then
+      budget = opts.budget
+    end
+  end
   local spent, income, bought, stationPaid, short = 0, 0, {}, {}, nil
   -- Mats already held (bags, bank, mail, group stock) cost nothing; used up along the route.
   local have = {}
@@ -1443,15 +1450,55 @@ function ns.GroupStock(c)
 end
 
 -- Leveling budget for a character, in copper (nil = no limit). Stored on your side, also for a
--- friend's character (a kit is paid with your gold).
-function ns.BudgetFor(key)
-  return key and ComradeCraftDB and ComradeCraftDB.budgets and ComradeCraftDB.budgets[key] or nil
+-- friend's character (a kit is paid with your gold). When unset/nil and liquid gold is known,
+-- defaults to max(0, liquidGold - reserveFloor) where reserveFloor = db.reserveCopper or
+-- min(10g, 25% liquid). Pass opts.unlimited == true (or store -1) for full-path preview.
+function ns.BudgetFor(key, profOrOpts, maybeOpts)
+  local profName, opts
+  if type(profOrOpts) == "table" then
+    opts = profOrOpts
+    profName = opts.profName or opts.profession
+  else
+    profName = profOrOpts
+    opts = type(maybeOpts) == "table" and maybeOpts or {}
+  end
+  if opts.unlimited == true or opts.fullPath == true then return nil end
+  local db = ComradeCraftDB
+  local stored
+  if db and type(db.budgets) == "table" then
+    if key and profName and db.budgets[key .. ":" .. tostring(profName)] ~= nil then
+      stored = db.budgets[key .. ":" .. tostring(profName)]
+    elseif profName and db.budgets[profName] ~= nil then
+      stored = db.budgets[profName]
+    elseif key and db.budgets[key] ~= nil then
+      stored = db.budgets[key]
+    end
+  end
+  if stored == -1 then return nil end
+  if type(stored) == "number" and stored >= 0 then return stored end
+  local liquidGold = opts.liquidGold ~= nil and tonumber(opts.liquidGold) or nil
+  if liquidGold == nil and type(GetMoney) == "function" then
+    local ok, m = pcall(GetMoney)
+    if ok and type(m) == "number" then liquidGold = m end
+  end
+  if liquidGold == nil then return nil end
+  local reserveFloor = (opts.reserveCopper ~= nil and tonumber(opts.reserveCopper))
+    or (opts.reserveFloor ~= nil and tonumber(opts.reserveFloor))
+    or (db and tonumber(db.reserveCopper))
+  if reserveFloor == nil then
+    reserveFloor = math.min(100000, math.floor(liquidGold * 0.25))
+  end
+  return math.max(0, math.floor(liquidGold - reserveFloor))
 end
 function ns.SetBudget(key, gold)
   if not (key and ComradeCraftDB) then return end
   gold = tonumber(gold)
   ComradeCraftDB.budgets = ComradeCraftDB.budgets or {}
-  ComradeCraftDB.budgets[key] = gold and gold > 0 and math.floor(gold * 10000) or nil
+  if gold == -1 then
+    ComradeCraftDB.budgets[key] = -1
+  else
+    ComradeCraftDB.budgets[key] = gold and gold > 0 and math.floor(gold * 10000) or nil
+  end
   local c = ns.AllChars()[key]
   if c then ns.UpdateNeeds(c) end
   ns.RequestRefresh()
@@ -1521,7 +1568,7 @@ function ns.DENeedFor(ec, mat, key)
 end
 
 -- prevNeeds: c's needs before this pass (its own Enchanting need until recomputed).
-function ns.ResaleContext(c, key, prevNeeds)
+function ns.ResaleContext(c, key, prevNeeds, opts)
   local pool, list = {}, {}
   if c.peer then
     for k, x in pairs(ns.AllChars and ns.AllChars() or {}) do if x.peer == c.peer then pool[k] = x end end
@@ -1558,7 +1605,7 @@ function ns.ResaleContext(c, key, prevNeeds)
     needs[k] = f
     return f or nil
   end
-  return { budget = ns.BudgetFor(key), deNeed = DENeed, deBy = function(item)
+  return { budget = ns.BudgetFor(key, opts), deNeed = DENeed, deBy = function(item)
     local req = ns.DisenchantSkill and ns.DisenchantSkill(item)
     if not req then return nil end
     for _, e in ipairs(list) do if e.rank >= req then return e.key end end
@@ -1782,7 +1829,7 @@ end
 -- Quest-reward recipes are never part of the route (the quest may be out of reach), but one
 -- that would make it clearly cheaper is offered as an alternative: { spell, quest, save }.
 local MAX_ALT_TRIES, MAX_ALTS = 4, 2
-function ns.QuestAlternatives(p, target, known, all, owned, learnable, mode, stock, breaks, base)
+function ns.QuestAlternatives(p, target, known, all, owned, learnable, mode, stock, breaks, base, opts)
   local lib = LibStub and LibStub("LibProfessionDB-1.0", true)
   if not (lib and lib.GetRecipeSources and ns.PriceSource) then return nil end
   local cands = {}
@@ -1802,7 +1849,7 @@ function ns.QuestAlternatives(p, target, known, all, owned, learnable, mode, sto
     local l2 = {}
     for s, rq in pairs(learnable) do l2[s] = rq end
     l2[a.spell] = a.req
-    local g2, r2, p2 = ns.ComputeNeeds(p.rank, target, known, all, owned, l2, mode, stock, breaks)
+    local g2, r2, p2 = ns.ComputeNeeds(p.rank, target, known, all, owned, l2, mode, stock, breaks, nil, opts)
     local uses = false
     for _, st in ipairs(p2) do if st.spell == a.spell or (st.subs and st.subs[a.spell]) then uses = true end end
     if uses and r2 >= base.reached then
@@ -1860,7 +1907,7 @@ function ns.DropCostlyBuys(rank, target, known, all, owned, learnable, mode, sto
       else
         l2 = {}
         for s, rq in pairs(learnable) do if s ~= cd.spell then l2[s] = rq end end
-        g2, r2, p2, i2 = ns.ComputeNeeds(rank, target, known, all, owned, l2, mode, stock, breaks)
+        g2, r2, p2, i2 = ns.ComputeNeeds(rank, target, known, all, owned, l2, mode, stock, breaks, nil, opts)
       end
       local c2 = Cost(g2, p2)
       if r2 >= reached and c2 < cost then
@@ -2014,10 +2061,19 @@ end
 -- gold for what is not held yet ("simple": without more than SIMPLE_MORE_STEPS extra steps).
 -- quick: without retrying the bought recipes and short steps one by one (route comparison).
 -- Returns gross, reached, plan, info, learnable, skipped recipes, ban of the merged steps.
+local function MergeRouteOpts(baseOpts, extraOpts)
+  if type(baseOpts) ~= "table" then return extraOpts end
+  if type(extraOpts) ~= "table" then return baseOpts end
+  local m = {}
+  for k, v in pairs(baseOpts) do m[k] = v end
+  for k, v in pairs(extraOpts) do m[k] = v end
+  return m
+end
+
 ns.SIMPLE_MORE_STEPS = 2
-function ns.BestRoute(rank, target, known, all, owned, learnable, mode, stock, breaks, quick)
-  local gross, reached, plan, info = ns.ComputeNeeds(rank, target, known, all, owned, learnable, mode, stock, breaks)
-  local opts
+function ns.BestRoute(rank, target, known, all, owned, learnable, mode, stock, breaks, quick, routeOpts)
+  local gross, reached, plan, info = ns.ComputeNeeds(rank, target, known, all, owned, learnable, mode, stock, breaks, nil, routeOpts)
+  local opts = routeOpts
   -- A slow recipe may finish a route that gets there anyway: a few more crafts can cost far less
   -- than a pattern bought for the last point.
   local floor = reached >= target and math.min(ns.LAST_GAIN, ns.MIN_GAIN) or ns.MIN_GAIN
@@ -2033,17 +2089,18 @@ function ns.BestRoute(rank, target, known, all, owned, learnable, mode, stock, b
     end
     local cost, steps = Outlay(gross, plan), #plan
     local function Try(o)
-      local g2, r2, p2, i2 = ns.ComputeNeeds(rank, target, known, all, owned, learnable, mode, stock, breaks, prep, o)
+      local merged = MergeRouteOpts(routeOpts, o)
+      local g2, r2, p2, i2 = ns.ComputeNeeds(rank, target, known, all, owned, learnable, mode, stock, breaks, prep, merged)
       local c2 = Outlay(g2, p2)
       if r2 > reached or (r2 == reached and c2 < cost and (mode ~= "simple" or #p2 <= steps + ns.SIMPLE_MORE_STEPS)) then
-        gross, reached, plan, info, cost, opts = g2, r2, p2, i2, c2, o
+        gross, reached, plan, info, cost, opts = g2, r2, p2, i2, c2, merged
       end
     end
     if mode == "simple" then Try({ flat = true }) end
     Try(PickRecipes(prep, rank, target, mode, floor))
   end
   if quick then return gross, reached, plan, info, learnable end
-  opts = opts or { floor = floor }
+  opts = MergeRouteOpts(routeOpts, opts or { floor = floor })
   local skipped, ban
   gross, reached, plan, info, learnable, skipped = ns.DropCostlyBuys(rank, target, known, all, owned,
     learnable, mode, stock, breaks, gross, reached, plan, info, opts)
@@ -2057,7 +2114,7 @@ end
 -- AH-bought recipes of the route (the pattern may not be listed): the route without each, so
 -- the step can name what replaces it. { [spell] = { spell = replacement|nil, extra = copper, reached } }
 local MAX_AH_FALLBACKS = 2
-function ns.AHFallbacks(rank, target, known, all, owned, learnable, mode, stock, breaks, gross, plan)
+function ns.AHFallbacks(rank, target, known, all, owned, learnable, mode, stock, breaks, gross, plan, routeOpts)
   local out, n = nil, 0
   local cost = ns.RouteNetCost(gross, plan, all or known, mode)
   for _, st in ipairs(plan) do
@@ -2075,13 +2132,14 @@ function ns.AHFallbacks(rank, target, known, all, owned, learnable, mode, stock,
         if prep.baseBan then for x in pairs(prep.baseBan) do tBan[x] = true end end
         tBan[s] = true
         ns.routeBan = tBan
-        local opts = mode ~= "profit" and PickRecipes(prep, rank, target, mode, math.min(ns.LAST_GAIN, ns.MIN_GAIN), tBan) or nil
-        g2, r2, p2 = ns.ComputeNeeds(rank, target, known, all, owned, learnable, mode, stock, breaks, prep, opts)
+        local pickOpts = mode ~= "profit" and PickRecipes(prep, rank, target, mode, math.min(ns.LAST_GAIN, ns.MIN_GAIN), tBan) or nil
+        local merged = MergeRouteOpts(routeOpts, pickOpts)
+        g2, r2, p2 = ns.ComputeNeeds(rank, target, known, all, owned, learnable, mode, stock, breaks, prep, merged)
         ns.routeBan = savedBan
       else
         local l2 = {}
         for sp, rq in pairs(learnable) do if sp ~= s then l2[sp] = rq end end
-        g2, r2, p2 = ns.ComputeNeeds(rank, target, known, all, owned, l2, mode, stock, breaks)
+        g2, r2, p2 = ns.ComputeNeeds(rank, target, known, all, owned, l2, mode, stock, breaks, nil, routeOpts)
       end
       local repl
       for _, s2 in ipairs(p2) do
@@ -2155,7 +2213,7 @@ local function BuildNeedsSig(c, watchItems, owned, remStock, mode, groupObj, bud
   return table.concat(parts, ";")
 end
 
-function ns.UpdateNeeds(c, force)
+function ns.UpdateNeeds(c, force, updateOpts)
   local prevNeeds = c.needs
   if c.bankAlt then
     c.needs = {}
@@ -2196,7 +2254,7 @@ function ns.UpdateNeeds(c, force)
 
   local modeNow = ns.RouteMode(c)
   local groupObjNow = ns.GroupObjective()
-  local budgetNow = foundKey and ns.BudgetFor and ns.BudgetFor(foundKey) or nil
+  local budgetNow = foundKey and ns.BudgetFor and ns.BudgetFor(foundKey, updateOpts) or nil
   local baseStock = groupObjNow == "group" and ns.GroupStock(c) or nil
   local remOwned, remStock = {}, nil
   for item, n in pairs(owned) do remOwned[item] = n end
@@ -2270,12 +2328,14 @@ function ns.UpdateNeeds(c, force)
     local unprunedLearnable = {}
     for s, rq in pairs(learnable) do unprunedLearnable[s] = rq end
     local mode = ns.RouteMode(c)
-    ns.resaleCtx = ns.ResaleContext(c, foundKey, prevNeeds)
-    local _, kReached, _, kInfo = ns.ComputeNeeds(p.rank, target, known, all, remOwned, nil, mode, remStock, breaks)
+    local profOpts = MergeRouteOpts(updateOpts, { profName = name })
+    ns.resaleCtx = ns.ResaleContext(c, foundKey, prevNeeds, profOpts)
+    local routeOpts = MergeRouteOpts(profOpts, { budget = ns.resaleCtx and ns.resaleCtx.budget or nil })
+    local _, kReached, _, kInfo = ns.ComputeNeeds(p.rank, target, known, all, remOwned, nil, mode, remStock, breaks, nil, routeOpts)
     -- routeBan (simple route, short steps merged): the later recomputes of this route keep it.
     local gross, reached, plan, info, skippedBuys, routeBan
     gross, reached, plan, info, learnable, skippedBuys, routeBan = ns.BestRoute(p.rank, target, known, all, remOwned,
-      learnable, mode, remStock, breaks)
+      learnable, mode, remStock, breaks, false, routeOpts)
     -- Monotonicity guard: while shopping/looting mail at the same rank, target, route, known set,
     -- group objective, and budget, never mutate to a different recipe chain unless it strictly cuts
     -- personal remaining buy outlay by >= 5% (prevents buying mats from moving the goalposts!).
@@ -2344,7 +2404,7 @@ function ns.UpdateNeeds(c, force)
         kp[st.spell] = true
         for sub in pairs(st.subs or {}) do kp[sub] = true end
       end
-      local _, r2, p2 = ns.ComputeNeeds(reached, target, kp, all, {}, learnable, mode, nil, breaks)
+      local _, r2, p2 = ns.ComputeNeeds(reached, target, kp, all, {}, learnable, mode, nil, breaks, nil, { unlimited = true })
       ns.resaleCtx = saved
       for _, st in ipairs(p2) do st.over = true end
       if #p2 > 0 then overPlan, overReached = p2, r2 end
@@ -2360,9 +2420,9 @@ function ns.UpdateNeeds(c, force)
     local altArgs = { rank = p.rank, target = target, known = known, all = all, owned = Copy(remOwned),
       learnable = unprunedLearnable, stock = Copy(remStock), breaks = breaks, ctx = ns.resaleCtx }
     local alternatives = ns.QuestAlternatives(p, target, known, all, remOwned, learnable, mode, remStock, breaks,
-      { reached = reached, cost = ns.RouteNetCost(gross, plan, all, mode) })
+      { reached = reached, cost = ns.RouteNetCost(gross, plan, all, mode) }, routeOpts)
     local ahFallback = ns.AHFallbacks(p.rank, target, known, all, remOwned, learnable, mode, remStock, breaks,
-      gross, plan)
+      gross, plan, routeOpts)
     -- Other routes' missing mats, against what is left before this route takes its share
     -- (no Lesser/Greater conversion: close enough for the comparison).
     ns.resaleCtx, ns.routeBan = nil, nil
@@ -2645,6 +2705,7 @@ function ns.SimulateShoppingPlan(charKey, profLine, targetOverride, routeOverrid
 
   local selectedEntries = {}
   local matchesActiveNeeds = (mode == activeMode) and type(c.needs) == "table"
+    and (opts.fullPath ~= true) and (opts.unlimited ~= true) and (opts.budget == nil) and (opts.liquidGold == nil)
   for _, e in ipairs(profEntriesAll) do
     if profLine == nil or e.p.skillLine == profLine then
       selectedEntries[#selectedEntries + 1] = e
@@ -2743,9 +2804,10 @@ function ns.SimulateShoppingPlan(charKey, profLine, targetOverride, routeOverrid
         for spell, req in pairs(ns.AuctionRecipes(p.skillLine, target, known)) do
           if not learnable[spell] then learnable[spell] = req end
         end
-        ns.resaleCtx = ns.ResaleContext(c, charKey, c.needs)
+        local simOpts = MergeRouteOpts(opts, { profName = entry.name })
+        ns.resaleCtx = ns.ResaleContext(c, charKey, c.needs, simOpts)
         local gross, reached, plan, info
-        gross, reached, plan, info, learnable = ns.BestRoute(p.rank, target, known, allKnown, remOwned, learnable, mode, remStock, breaks)
+        gross, reached, plan, info, learnable = ns.BestRoute(p.rank, target, known, allKnown, remOwned, learnable, mode, remStock, breaks, false, simOpts)
         if includeEntry and #selectedEntries == 1 then reachedSkill = reached or (p.rank or 0) end
 
         if includeEntry then
