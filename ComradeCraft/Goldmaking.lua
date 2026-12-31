@@ -117,7 +117,8 @@ function ns.CraftEconomics(spell, can, mine, memo)
   local cost = ns.RecipeMatsCost(spell, can, memo)
   if not cost then return nil end
   local q = math.max(1, r[6])
-  local unit = price * 0.95 - ns.AuctionDeposit(r[5]) * ns.DepositLoss(r[5])
+  local keep = (ns.AHCutMultiplier and ns.AHCutMultiplier()) or ((ns.IsNeutralAH and ns.IsNeutralAH()) and 0.85 or 0.95)
+  local unit = price * keep - ns.AuctionDeposit(r[5]) * ns.DepositLoss(r[5])
   local e = { spell = spell, item = r[5], cost = cost, net = unit * q - cost, subs = {} }
   for i = 1, #r[7], 2 do
     local _, via = ns.UnitCost(r[7][i], can, memo)

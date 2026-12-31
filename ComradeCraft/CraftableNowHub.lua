@@ -103,8 +103,10 @@ local function LookupNetExitPrice(itemID, opts)
     end
   end
   local p = LookupUnitPrice(itemID, opts)
-  if p and p > 0 then return math.floor(p * 0.95) end
-  return 0
+  local keep = (ns.AHCutMultiplier and ns.AHCutMultiplier()) or ((ns.IsNeutralAH and ns.IsNeutralAH()) and 0.85 or 0.95)
+  local ahNet = (p and p > 0) and math.floor(p * keep) or 0
+  local extSell = (ns.GetExternalVendorSell and ns.GetExternalVendorSell(itemID)) or 0
+  return math.max(ahNet, extSell)
 end
 
 local function GetCharsMap(opts)

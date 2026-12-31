@@ -259,8 +259,12 @@ function ns.BagAdvice(key)
       local enchanter = EnchanterFor(reqSkill, bound)
       local de = (ns.DisenchantPrice and ns.DisenchantPrice(item)) or DisenchantValue(cand.yield)
       local ah = not bound and ((ns.ResalePrice and ns.ResalePrice(item)) or (ns.PriceSource and ns.PriceSource(item))) or nil
-      if ah and ns.AuctionDeposit then ah = ah * 0.95 - ns.AuctionDeposit(item) * ns.DepositLoss(item) end
+      if ah and ns.AuctionDeposit then
+        local keep = (ns.AHCutMultiplier and ns.AHCutMultiplier()) or ((ns.IsNeutralAH and ns.IsNeutralAH()) and 0.85 or 0.95)
+        ah = ah * keep - ns.AuctionDeposit(item) * ns.DepositLoss(item)
+      end
       local vendor = f.sellPrice or 0
+      if vendor <= 0 and ns.MerchantSell then vendor = ns.MerchantSell(item) or 0 end
       if ah and ah > math.max(de or 0, vendor) * SELL_RATIO and (de or vendor > 0) then
         entry.verdict, entry.ah, entry.de = "sell", ah, de
       elseif enchanter and (not de or de >= vendor) then

@@ -51,11 +51,15 @@ local function ItemCraftCost(itemID)
   return best, bestSpell
 end
 
-local _busFloorMemo, _busDeMemo = {}, {}
+local BUS_FLOOR_TTL = 5
+local _busFloorMemo, _busFloorMemoT, _busDeMemo = {}, {}, {}
+local function BusNow()
+  return (type(G.GetTime) == "function" and G.GetTime()) or (type(time) == "function" and time()) or 0
+end
 if type(ns.On) == "function" then
-  ns.On("AUCTION_HOUSE_CLOSED", function() _busFloorMemo, _busDeMemo = {}, {} end)
-  ns.On("COMMODITY_SEARCH_RESULTS_UPDATED", function(iid) if iid then _busFloorMemo[iid] = nil end end)
-  ns.On("ITEM_SEARCH_RESULTS_UPDATED", function(ik) if type(ik) == "table" and ik.itemID then _busFloorMemo[ik.itemID] = nil end end)
+  ns.On("AUCTION_HOUSE_CLOSED", function() _busFloorMemo, _busFloorMemoT, _busDeMemo = {}, {}, {} end)
+  ns.On("COMMODITY_SEARCH_RESULTS_UPDATED", function(iid) if iid then _busFloorMemo[iid], _busFloorMemoT[iid] = nil, nil end end)
+  ns.On("ITEM_SEARCH_RESULTS_UPDATED", function(ik) if type(ik) == "table" and ik.itemID then _busFloorMemo[ik.itemID], _busFloorMemoT[ik.itemID] = nil, nil end end)
 end
 local function WrapPriceDetection(bus)
   if ns._busPriceWrapped or type(ns.DetectPriceSource) ~= "function" then return end
@@ -70,13 +74,16 @@ local function WrapPriceDetection(bus)
         if not item then return nil end
         local live = ns.LiveAHPrice and ns.LiveAHPrice(item, 6 * 3600)
         if live and live > 0 then return live end
+        local now = BusNow()
         local m = _busFloorMemo[item]
-        if m == nil then
+        local mt = _busFloorMemoT[item]
+        if m == nil or mt == nil or now < mt or (now - mt) >= BUS_FLOOR_TTL then
           local bp = bus.Query("price.floor@1", "get", item)
           if type(bp) == "number" and bp > 0 then m = bp
           elseif prevFn then m = prevFn(item) or false
           else m = false end
           _busFloorMemo[item] = m
+          _busFloorMemoT[item] = now
         end
         return m or nil
       end

@@ -4,6 +4,7 @@ Usage: python -X utf8 tools/gen_recipes.py [--build 1.60.1.70888]
 Colors: yellow = TrivialSkillLineRankLow, grey = TrivialSkillLineRankHigh, green = midpoint.
 """
 import argparse
+import concurrent.futures
 import csv
 import html
 import json
@@ -18,7 +19,56 @@ CACHE = os.path.join(ROOT, "tools", ".cache")
 OUT = os.path.join(ROOT, "ComradeCraft", "Data", "Recipes.lua")
 META_OUT = os.path.join(ROOT, "ComradeCraft", "Data", "ItemMeta.lua")
 UA = {"User-Agent": "comradecraft-gen/0.1"}
+EG_HOTFIX_URL = (
+    "https://raw.githubusercontent.com/JIVESCORP/eg-link-output-wowf/main/"
+    "data/wowf/{build}/item_hotfixes.enUS.json"
+)
 CREATE_ITEM = "24"
+PTBR_PREFIXES = ("Receita:", "Molde:", "Fórmula:", "Instruções:", "Diagrama:", "Projeto:")
+
+
+def eg_item_hotfixes(build):
+    """Clean enUS item names from efficient.games (CC BY 4.0) for the given build."""
+    os.makedirs(CACHE, exist_ok=True)
+    path = os.path.join(CACHE, f"eg-item-hotfixes-enUS-{build}.json")
+    if not os.path.exists(path):
+        url = EG_HOTFIX_URL.format(build=build)
+        req = urllib.request.Request(url, headers=UA)
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                raw = r.read()
+            with open(path, "wb") as f:
+                f.write(raw)
+        except Exception as exc:
+            print(f"WARN: failed to fetch EG item_hotfixes.enUS.json for {build}: {exc}")
+            return {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+        items_obj = doc.get("items") if isinstance(doc, dict) else {}
+        out = {}
+        for k, v in (items_obj or {}).items():
+            if not isinstance(v, dict) or v.get("status") != "valid":
+                continue
+            nm = str(v.get("name") or "").strip()
+            if nm and not nm.startswith(PTBR_PREFIXES):
+                out[int(k)] = nm
+        print(f"EG item_hotfixes.enUS ({build}): {len(out)} clean enUS names loaded")
+        return out
+    except Exception as exc:
+        print(f"WARN: failed to parse EG item_hotfixes.enUS.json: {exc}")
+        return {}
+
+
+def _is_polluted_locale(val, prev_val):
+    if not isinstance(val, str) or not val:
+        return False
+    if val.startswith(PTBR_PREFIXES):
+        return True
+    # Guard against crowdsourced ptBR/non-enUS wago hotfix strings replacing clean ASCII CSV names.
+    if prev_val and prev_val.isascii() and not val.isascii():
+        return True
+    return False
 
 
 def latest_build():
@@ -27,28 +77,42 @@ def latest_build():
         return json.load(r)["wowf"][0]["version"]
 
 
+MAX_HOTFIX_PAGES = 120
+
+
+def _fetch_hotfix_page(num, name, page):
+    q = urllib.parse.urlencode({"search": f"{num} {name.lower()}", "page": page})
+    req = urllib.request.Request(f"https://wago.tools/hotfixes?{q}", headers=UA)
+    with urllib.request.urlopen(req, timeout=30) as r:
+        body = r.read().decode("utf-8")
+    return json.loads(html.unescape(re.search(r'data-page="([^"]*)"', body).group(1)))["props"]["hotfixes"]
+
+
 def hotfixes(name, build):
     """Server hotfixes for one table ({record: values or None if removed}); the CSV export lacks them."""
     path = os.path.join(CACHE, f"hotfix-{name}-{build}.json")
     if os.path.exists(path):
         with open(path, encoding="utf-8") as f:
             return {int(k): v for k, v in json.load(f).items()}
-    num, page, last, best = int(build.split(".")[-1]), 1, 1, {}
-    while page <= last:
-        q = urllib.parse.urlencode({"search": f"{num} {name.lower()}", "page": page})
-        req = urllib.request.Request(f"https://wago.tools/hotfixes?{q}", headers=UA)
-        with urllib.request.urlopen(req) as r:
-            body = r.read().decode("utf-8")
-        hf = json.loads(html.unescape(re.search(r'data-page="([^"]*)"', body).group(1)))["props"]["hotfixes"]
-        last = hf["last_page"]
-        for h in hf["data"]:
+    num, best = int(build.split(".")[-1]), {}
+    hf1 = _fetch_hotfix_page(num, name, 1)
+    last = int(hf1["last_page"])
+    if last > MAX_HOTFIX_PAGES:
+        print(f"{name}: {last} hotfix pages (> {MAX_HOTFIX_PAGES}); using CSV export directly")
+        return {}
+    pages_data = [hf1["data"]]
+    if last > 1:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            futs = [pool.submit(_fetch_hotfix_page, num, name, p) for p in range(2, last + 1)]
+            for fut in futs:
+                pages_data.append(fut.result()["data"])
+    for rows_page in pages_data:
+        for h in rows_page:
             if h["table_name"] != name or h["build"] != num or h["status"] not in (1, 2):
                 continue  # status 1 = valid, 2 = record removed (3 invalid, 4 not public)
             old = best.get(h["record_id"])
             if not old or h["push_id"] > old[0]:
                 best[h["record_id"]] = (h["push_id"], h["data"] if h["status"] == 1 else None)
-        page += 1
-        time.sleep(0.3)  # be gentle with wago.tools
     out = {rec: v for rec, (_, v) in best.items()}
     with open(path, "w", encoding="utf-8") as f:
         json.dump(out, f)
@@ -81,7 +145,15 @@ def table(name, build, hotfix=True):
             if len(vals) != len(cols):
                 print(f"  {name} hotfix {rec}: {len(vals)} fields vs {len(cols)} columns, skipped")
                 continue
-            rows[rec] = {c: str(v) for c, v in zip(cols, vals)}
+            prev_row = rows.get(rec) or {}
+            merged = {c: str(v) for c, v in zip(cols, vals)}
+            for col in ("Name_lang", "Display_lang"):
+                if col in merged and _is_polluted_locale(merged[col], prev_row.get(col, "")):
+                    if prev_row.get(col):
+                        merged[col] = prev_row[col]
+                    else:
+                        merged[col] = ""
+            rows[rec] = merged
             applied += 1
         print(f"{name}: {applied} server hotfixes applied")
     return list(rows.values())
@@ -139,8 +211,13 @@ def main():
         items.update(int(m) for m in re.findall(r"^\[\d+\]=(\d+),", f.read(), re.M))
     prices, reps = {}, {}
     tool_items, meta = {}, {}
-    for r in table("ItemSparse", build, hotfix=False):  # ~100k hotfix rows per build: not fetched
+    eg_names = eg_item_hotfixes(build)
+    eg_overlaid = 0
+    for r in table("ItemSparse", build, hotfix=False):  # ~100k wago hotfix rows (mixed ptBR): never fetched
         i = int(r["ID"])
+        if i in eg_names:
+            r["Display_lang"] = eg_names[i]
+            eg_overlaid += 1
         slots = int(r["ContainerSlots"] or 0)
         if i in items or int(r["TotemCategoryID"] or 0) > 0:  # tools too: the hammer's price
             bp_raw = int(r["BuyPrice"] or 0)
@@ -153,6 +230,7 @@ def main():
         if i in prices or slots > 0:  # facts GetItemInfo lacks on a cold cache; bag fields only for bags
             m = [int(r[k] or 0) for k in ("Bonding", "OverallQualityID", "ItemLevel", "RequiredLevel", "Stackable")]
             meta[i] = m + [slots, int(r["BagFamily"] or 0)] if slots > 0 else m
+    print(f"ItemSparse: {eg_overlaid} clean enUS names overlaid from EG item_hotfixes")
 
     # Tools (hammer, runed rod) and stations (anvil, loom) a recipe needs.
     tools, focus = {}, {}

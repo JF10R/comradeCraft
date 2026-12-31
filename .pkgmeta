@@ -9,6 +9,7 @@ ignore:
   - tools
   - docs
   - .github
+  - .claude
   - .env.example
   - .gitignore
   - THIRD_PARTY.md

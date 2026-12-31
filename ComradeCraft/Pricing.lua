@@ -64,17 +64,24 @@ ns.AH_PRICE_TTL = AH_PRICE_TTL
 local NEUTRAL_MAPS = { [1434] = true, [1446] = true, [1452] = true }
 local neutralAH = false
 ns.On("AUCTION_HOUSE_SHOW", function()
+  local prev = neutralAH
   local f = UnitFactionGroup and UnitFactionGroup("npc")
   neutralAH = (f ~= "Alliance" and f ~= "Horde" and UnitExists and UnitExists("npc")) and true or false
   local map = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
   if map and NEUTRAL_MAPS[map] then neutralAH = true end
+  if neutralAH ~= prev and ns.ClearPriceMemo then ns.ClearPriceMemo() end
 end)
 ns.On("AUCTION_HOUSE_CLOSED", function()
   neutralAH = false
   if ns.InvalidateNeedsCache then ns.InvalidateNeedsCache() end
 end)
 function ns.IsNeutralAH() return neutralAH end
+-- Net proceeds multiplier after AH cut: 15% on Neutral AH (#117), 5% on faction AH.
+function ns.AHCutMultiplier()
+  return (ns.IsNeutralAH and ns.IsNeutralAH()) and 0.85 or 0.95
+end
 local AH_REF_TTL = 7 * 86400 -- scanned prices kept this long as deal benchmarks (ns.ReferencePrice)
+ns.AH_REF_TTL = AH_REF_TTL
 
 -- Records live merchant sell price into standalone ComradeCraftDB.vendorSell[itemID].
 function ns.RecordVendorSell(itemID, sellPrice)
@@ -172,6 +179,7 @@ function ns.DetectPriceSource(justRecordedLive)
   local hasLive = false
   if prices and justRecordedLive and lastPrunePricesTbl == prices and (now - lastPrunePricesT) < 600 then
     hasLive = true
+    lastHasLive = true
   elseif prices and lastPrunePricesTbl == prices and (now - lastPrunePricesT) < 600 then
     -- Fast check on small tables (<64 keys) so unit tests mutating ahPrices in-place stay exact.
     local n, smallSweep, liveHit = 0, true, false
@@ -181,7 +189,12 @@ function ns.DetectPriceSource(justRecordedLive)
       local age = now - (type(e) == "table" and e.t or 0)
       if age > AH_REF_TTL then prices[id] = nil elseif age <= AH_PRICE_TTL then liveHit = true end
     end
-    hasLive = smallSweep and liveHit or lastHasLive
+    if smallSweep then
+      hasLive = liveHit
+      lastHasLive = liveHit
+    else
+      hasLive = lastHasLive
+    end
   else
     -- Drop scans past the benchmark window; only fresh ones make "AH" a price source.
     local count = 0
@@ -450,12 +463,16 @@ function ns.MerchantSell(item)
   if type(v) == "number" and v > 0 then return v end
   v = ComradeCraftDB and ComradeCraftDB.vendorSell and ComradeCraftDB.vendorSell[item]
   if type(v) == "number" and v > 0 then return v end
+  if ns.GetExternalVendorSell then
+    v = ns.GetExternalVendorSell(item)
+    if type(v) == "number" and v > 0 then return v end
+  end
   local p = ns.ItemPrices and ns.ItemPrices[item]
   return p and p[1] or 0
 end
 
 -- What one crafted item brings back, three ways: merchant sell price, disenchant (AH value
--- of its mats; nil if unknown), auction house (price - 5% cut - expected deposit loss; nil
+-- of its mats; nil if unknown), auction house (price - 5% cut [15% neutral] - expected deposit loss; nil
 -- without a price source or for BoP items). deposit = the full deposit, for display.
 local EMPTY_RESALE = { vendor = 0 }
 function ns.ResaleOptions(item)
@@ -472,7 +489,8 @@ function ns.ResaleOptions(item)
   local o = { vendor = vendor, de = de }
   if ah and ah > 0 then
     o.deposit = ns.AuctionDeposit(item)
-    o.ah = ah * 0.95 - o.deposit * ns.DepositLoss(item)
+    local keep = ns.AHCutMultiplier and ns.AHCutMultiplier() or 0.95
+    o.ah = ah * keep - o.deposit * ns.DepositLoss(item)
   end
   if memo then memo.opts[item] = o end
   return o

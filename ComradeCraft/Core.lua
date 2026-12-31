@@ -6,6 +6,29 @@ ns.LOGO = "Interface\\AddOns\\ComradeCraft\\Media\\Logo" -- 64x64 TGA (minimap, 
 local frame = CreateFrame("Frame")
 ns.frame = frame
 
+-- Lazy output itemID -> { spellID, ... } index over ns.Recipes.
+local recipesByOutput, recipesByOutputSrc, recipesByOutputBuild
+function ns.InvalidateRecipesByOutput()
+  recipesByOutput, recipesByOutputSrc, recipesByOutputBuild = nil, nil, nil
+end
+function ns.RecipesByOutput(itemID)
+  local src = ns.Recipes
+  if not src then return nil end
+  if not recipesByOutput or recipesByOutputSrc ~= src or recipesByOutputBuild ~= ns.RecipesBuild then
+    local idx = {}
+    for spell, r in pairs(src) do
+      local out = type(r) == "table" and r[5]
+      if type(out) == "number" and out > 0 then
+        local list = idx[out]
+        if list then list[#list + 1] = spell else idx[out] = { spell } end
+      end
+    end
+    recipesByOutput, recipesByOutputSrc, recipesByOutputBuild = idx, src, ns.RecipesBuild
+  end
+  if itemID ~= nil then return recipesByOutput[itemID] end
+  return recipesByOutput
+end
+
 local LOG_MAX = 250 -- lines kept in ComradeCraftDB.log (oldest dropped)
 
 -- Appends a plain-text line to the SavedVariables log (written to disk on /reload or logout).
@@ -1747,7 +1770,7 @@ commands.planners = function()
 end
 
 -- SavedVariables slimming (Wave 1):
--- 1. Skip persisting redundant ahPrices/ahSeen/ahBook when LibComradeBus provides price.floor@1.
+-- 1. TTL-prune stale ahPrices/ahSeen/ahBook entries on logout (never wipe live scan data).
 -- 2. Keep remote peer snapshots compressed (!E1: C_EncodingUtil/Deflate) on disk until viewed.
 local function GetPriceBus()
   if type(LibStub) == "table" and type(LibStub.GetLibrary) == "function" then
@@ -1864,13 +1887,30 @@ function ns.HydrateAllRemoteSnapshots(db)
   return n
 end
 
+local function PruneTableByTTL(tbl, ttl, now, dropUndated)
+  if type(tbl) ~= "table" then return end
+  for k, e in pairs(tbl) do
+    if type(e) ~= "table" then
+      tbl[k] = nil
+    else
+      local t = tonumber(e.t)
+      if not t then
+        if dropUndated then tbl[k] = nil end
+      elseif (now - t) > ttl then
+        tbl[k] = nil
+      end
+    end
+  end
+end
+
 function ns.SlimSavedVariables(db)
   db = db or ComradeCraftDB
   if type(db) ~= "table" then return end
-  if ns.HasExternalPriceBus() then
-    db.ahPrices = nil
-    db.ahSeen = nil
-    db.ahBook = nil
+  local now = (type(time) == "function" and time()) or 0
+  if now > 0 then
+    PruneTableByTTL(db.ahPrices, ns.AH_REF_TTL or (7 * 86400), now, true)
+    PruneTableByTTL(db.ahSeen, ns.AH_SEEN_TTL or (30 * 86400), now, true)
+    PruneTableByTTL(db.ahBook, ns.AH_PRICE_TTL or 86400, now, false)
   end
   if type(db.remote) == "table" and next(db.remote) ~= nil then
     local packed = type(db.remotePacked) == "table" and db.remotePacked or {}

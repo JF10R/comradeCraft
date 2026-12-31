@@ -567,8 +567,13 @@ local function ApplySendMailCodCopper(copper)
   local pb, pbSend = PostboxSend()
   if pb and pbSend then
     if pbSend.CODButton then
+      local isChecked = false
+      if pbSend.CODButton.GetChecked then
+        local ok, v = pcall(pbSend.CODButton.GetChecked, pbSend.CODButton)
+        isChecked = ok and v and true or false
+      end
+      if not isChecked and pbSend.CODButton.Click then pcall(pbSend.CODButton.Click, pbSend.CODButton) end
       if pbSend.CODButton.SetChecked then pcall(pbSend.CODButton.SetChecked, pbSend.CODButton, true) end
-      if pbSend.CODButton.Click then pcall(pbSend.CODButton.Click, pbSend.CODButton) end
     end
     if pbSend.MoneyFrame and MoneyInputFrame_SetCopper then
       pcall(MoneyInputFrame_SetCopper, pbSend.MoneyFrame, copper)
@@ -737,7 +742,7 @@ local function ItemReason(it, toKey)
   end
   if it.codUnit and not it.codBid then
     local codTag = L["97%% AH C.O.D.: %s/u"]:format(ns.Money(it.codUnit))
-    return base ~= "" and (base .. " · " .. codTag) or codTag
+    return base ~= "" and (base .. " | " .. codTag) or codTag
   end
   return base
 end
